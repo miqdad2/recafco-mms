@@ -12,12 +12,20 @@ import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
 const CREATE_USER_ERRORS = new Set([
   "duplicate-email",
   "duplicate-employee-number",
+  "invalid-employee-number",
+  "employee-id-matches-login-name",
+  "invalid-login-email",
+  "email-name-matches-employee-id",
   "create-user-failed",
 ]);
 
 const ERROR_LABELS: Record<string, string> = {
   "duplicate-email": "That username / email is already in use.",
-  "duplicate-employee-number": "That employee number is already in use.",
+  "duplicate-employee-number": "Employee ID already in use.",
+  "invalid-employee-number": "Invalid Employee ID. Use letters, numbers, hyphens, dots or slashes only (no @), up to 40 characters.",
+  "employee-id-matches-login-name": "That Employee ID equals another user's email name, so sign-in would be ambiguous.",
+  "invalid-login-email": "Enter a valid email address, or a user name of letters, numbers, dots, hyphens or underscores.",
+  "email-name-matches-employee-id": "The part of that email before \"@\" equals another user's Employee ID, so sign-in would be ambiguous.",
   "create-user-failed": "Failed to create the user account. Please try again.",
   "update-failed": "Failed to save changes.",
   "not-found": "User not found.",
@@ -26,7 +34,7 @@ const ERROR_LABELS: Record<string, string> = {
 };
 
 const SUCCESS_LABELS: Record<string, string> = {
-  "user-created": "User account created successfully.",
+  "user-created": "User created successfully. Initial password: 123. The employee must change it on first login.",
   "user-deleted": "User Deleted — the user account has been permanently deleted.",
 };
 

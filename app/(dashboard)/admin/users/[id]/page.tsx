@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   DollarSign,
-  KeyRound,
   Lock,
   LogOut,
   RotateCcw,
@@ -28,9 +27,10 @@ import {
   unlockUserAccountAction,
   updateUserCostAccessAction
 } from "@/app/actions/user-access";
-import { resetUserPasswordAction } from "@/app/actions/admin";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { DeleteUserDialog } from "@/components/admin/delete-user-dialog";
+import { EditProfileCard } from "@/components/admin/edit-profile-card";
+import { ResetPasswordCard } from "@/components/admin/reset-password-card";
 import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
@@ -134,7 +134,7 @@ export default async function UserDetailPage({
     deactivated: "Account deactivated and all sessions revoked.",
     unlocked: "Account unlocked.",
     "sessions-revoked": "All active sessions revoked.",
-    "password-reset": "Temporary password set. User must change it on next login.",
+    "password-reset": "Password reset to 123 and all sessions signed out. The user must change it after signing in.",
     "password-change-forced": "User will be required to change their password on next login.",
     "cost-access-updated": "Cost access updated."
   };
@@ -148,6 +148,7 @@ export default async function UserDetailPage({
     "cannot-reset-own-password": "Use /change-password to change your own password.",
     "cannot-force-own-password-change": "You cannot force a password change on your own account.",
     "no-login-account": "This profile has no login account.",
+    "user-archived": "Archived users cannot be reset. Restore the account first.",
     "cannot-delete-self": "You cannot delete your own account.",
     "cannot-delete-last-admin": "Cannot delete the last System Administrator.",
     "has-linked-records": "This user has linked system records, so permanent delete is not allowed. Use Archive to disable the account while keeping history safe."
@@ -217,19 +218,22 @@ export default async function UserDetailPage({
           {/* Left: Profile details + Auth + Password reset */}
           <div className="space-y-4">
 
-            <Card title="Profile details">
-              <DetailRow label="Full name" value={profile.full_name} />
-              {profile.employee_number && (
-                <DetailRow label="Employee number" value={profile.employee_number} />
-              )}
-              {profile.phone && (
-                <DetailRow label="Phone" value={profile.phone} />
-              )}
-              <DetailRow
-                label="Account type"
-                value={profile.roles?.slug === "super_admin" ? "System Administrator" : "Normal User"}
-              />
-            </Card>
+            <EditProfileCard
+              profileId={profileId}
+              fullName={profile.full_name}
+              email={auth?.email ?? null}
+              employeeNumber={profile.employee_number}
+              extraRows={[
+                ...(profile.phone ? [{ label: "Phone", value: profile.phone }] : []),
+                { label: "Account type", value: profile.roles?.slug === "super_admin" ? "System Administrator" : "Normal User" }
+              ]}
+              canEdit={!profile.deleted_at && !(isTargetSuperAdmin && !isSuperAdminViewer && !isOwnAccount)}
+              cannotEditReason={
+                profile.deleted_at
+                  ? "Archived users cannot be edited. Restore the account first."
+                  : "Only System Administrators can edit another System Administrator."
+              }
+            />
 
             {auth && (
               <Card title="Account activity">
@@ -260,7 +264,7 @@ export default async function UserDetailPage({
                 {auth.must_reset_password && (
                   <DetailRow
                     label="Password status"
-                    value="Temporary — user must change on next login"
+                    value="Must change password at next sign-in"
                     highlight="amber"
                   />
                 )}
@@ -274,38 +278,15 @@ export default async function UserDetailPage({
                     To change your own password, log out and log back in, or ask another System Administrator to reset it.
                   </p>
                 ) : (
-                  <form action={resetUserPasswordAction} className="space-y-3">
-                    <input type="hidden" name="profile_id" value={profileId} />
+                  isTargetSuperAdmin && !isSuperAdminViewer ? (
                     <p className="text-sm text-[#4B5563]">
-                      Sets a temporary password. The user must change it on next login. All active sessions are revoked immediately.
+                      Only System Administrators can reset another System Administrator&apos;s password.
                     </p>
-                    <label className="block">
-                      <span className="text-xs font-bold uppercase text-[#4B5563]">New temporary password</span>
-                      <input
-                        className="focus-ring mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2 font-mono text-sm tracking-wider"
-                        type="password"
-                        name="new_password"
-                        autoComplete="new-password"
-                        minLength={8}
-                        required
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="text-xs font-bold uppercase text-[#4B5563]">Confirm password</span>
-                      <input
-                        className="focus-ring mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2 font-mono text-sm tracking-wider"
-                        type="password"
-                        name="confirm_new_password"
-                        autoComplete="new-password"
-                        minLength={8}
-                        required
-                      />
-                    </label>
-                    <Button type="submit" variant="secondary" className="gap-2 border-orange-300 text-orange-700 hover:bg-orange-50">
-                      <KeyRound className="h-4 w-4" aria-hidden="true" />
-                      Set temporary password
-                    </Button>
-                  </form>
+                  ) : profile.deleted_at ? (
+                    <p className="text-sm text-[#4B5563]">Archived users cannot sign in. Restore the account first.</p>
+                  ) : (
+                    <ResetPasswordCard profileId={profileId} fullName={profile.full_name} />
+                  )
                 )}
               </Card>
             ) : (

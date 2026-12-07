@@ -178,7 +178,10 @@ export async function requireUser(opts?: { skipPasswordChangeCheck?: boolean }) 
   const context = await getCurrentUserContext();
 
   if (!context) {
-    redirect("/login");
+    // A cookie without a valid session (revoked by a password reset or
+    // "Revoke sessions", account deactivated, or expired): clear it first,
+    // otherwise /login would send the cookie holder straight back here.
+    redirect((await getSessionToken()) ? "/api/auth/session-ended" : "/login");
   }
 
   if (!opts?.skipPasswordChangeCheck && context.mustResetPassword) {

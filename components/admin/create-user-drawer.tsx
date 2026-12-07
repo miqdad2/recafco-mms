@@ -1,17 +1,17 @@
 "use client";
 
-import { Eye, EyeOff, Plus, Save, X } from "lucide-react";
+import { Plus, Save, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useFormStatus } from "react-dom";
 
 import { createLocalUserAction } from "@/app/actions/admin";
 import { Button } from "@/components/ui/button";
+import { DEFAULT_PASSWORD } from "@/lib/auth/default-password";
 import { ACCOUNT_TYPES, ACCOUNT_TYPE_HELP } from "@/lib/users/account-types";
 
 export function CreateUserDrawer({ initialOpen = false }: { initialOpen?: boolean }) {
   const [open, setOpen] = useState(initialOpen);
   const [accountType, setAccountType] = useState<string>("maintenance_data_entry");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
 
   // Close on Escape key
   useEffect(() => {
@@ -97,41 +97,14 @@ export function CreateUserDrawer({ initialOpen = false }: { initialOpen?: boolea
                 />
               </label>
 
-              <label className="block">
-                <span className="text-sm font-semibold">
-                  Temporary password <span className="text-[#ED1C24]">*</span>
-                </span>
-                <div className="mt-1 flex gap-1.5">
-                  <input
-                    className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 font-mono text-sm tracking-wider"
-                    type={showPassword ? "text" : "password"}
-                    name="password"
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#E5E7EB] text-[#4B5563] transition-colors hover:border-[#111827] hover:text-[#111827]"
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                  >
-                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => { setPassword("123"); setShowPassword(true); }}
-                  className="mt-1.5 text-xs font-bold text-[#2563EB] hover:underline"
-                >
-                  Use temporary password 123
-                </button>
-                <p className="mt-1.5 text-xs text-[#4B5563]">
-                  A simple temporary password like <span className="font-mono font-semibold">123</span> is fine — the
-                  user will be asked to change this password on first login and cannot use the dashboard until they do.
+              <div className="rounded-md border border-[#E5E7EB] bg-[#F8FAFC] p-3 text-xs text-[#374151]">
+                <p className="font-bold text-[#111827]">Initial password: <span className="font-mono">{DEFAULT_PASSWORD}</span></p>
+                <p className="mt-1">
+                  Set automatically. The employee signs in with their email or Employee ID and{" "}
+                  <span className="font-mono font-semibold">{DEFAULT_PASSWORD}</span>, and must choose their own password
+                  before anything else opens.
                 </p>
-              </label>
+              </div>
 
               <label className="block">
                 <span className="text-sm font-semibold">
@@ -146,11 +119,14 @@ export function CreateUserDrawer({ initialOpen = false }: { initialOpen?: boolea
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block">
-                  <span className="text-sm font-semibold">Employee number</span>
+                  <span className="text-sm font-semibold">Employee ID</span>
                   <input
-                    className="focus-ring mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
+                    className="focus-ring mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm uppercase"
                     name="employee_number"
+                    maxLength={60}
+                    autoComplete="off"
                   />
+                  <span className="mt-1 block text-xs text-[#4B5563]">Optional. Also used to sign in.</span>
                 </label>
                 <label className="block">
                   <span className="text-sm font-semibold">Phone</span>
@@ -191,14 +167,21 @@ export function CreateUserDrawer({ initialOpen = false }: { initialOpen?: boolea
               <Button type="button" variant="secondary" onClick={() => setOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" className="gap-2">
-                <Save className="h-4 w-4" aria-hidden="true" />
-                Create User
-              </Button>
+              <SubmitButton />
             </div>
           </form>
         </aside>
       </div>
     </>
+  );
+}
+
+function SubmitButton() {
+  const { pending } = useFormStatus();
+  return (
+    <Button type="submit" className="gap-2" disabled={pending}>
+      <Save className="h-4 w-4" aria-hidden="true" />
+      {pending ? "Creating..." : "Create User"}
+    </Button>
   );
 }

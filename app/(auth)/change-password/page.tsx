@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { changePasswordAction } from "@/app/actions/auth";
 import { Button } from "@/components/ui/button";
 import { requireUser } from "@/lib/auth/context";
+import { PASSWORD_RULES_TEXT } from "@/lib/auth/password-policy";
 
 export const dynamic = "force-dynamic";
 
@@ -12,6 +13,8 @@ const errorMessages: Record<string, string> = {
   "passwords-mismatch": "New password and confirmation do not match.",
   "wrong-current-password": "Current password is incorrect.",
   "same-as-current": "New password must be different from the current password.",
+  "weak-password": `Choose a stronger password. ${PASSWORD_RULES_TEXT}`,
+  "rate-limited": "Too many attempts. Wait 15 minutes and try again.",
   "no-account": "Login account not found. Contact your administrator.",
 };
 
@@ -39,8 +42,8 @@ export default async function ChangePasswordPage({
         </div>
         <h1 className="text-2xl font-black text-[#111827]">Set a new password</h1>
         <p className="mt-2 text-sm text-[#4B5563]">
-          Your account is using a temporary password set by an administrator.
-          You must choose a new password before continuing.
+          Your account has the default password or your administrator asked you
+          to change it. Choose your own password to continue.
         </p>
       </div>
 
@@ -65,7 +68,7 @@ export default async function ChangePasswordPage({
         <div className="space-y-5 p-6">
           <label className="block">
             <span className="text-sm font-semibold text-[#111827]">
-              Current (temporary) password <span className="text-[#ED1C24]">*</span>
+              Current password (123 if it was just created or reset) <span className="text-[#ED1C24]">*</span>
             </span>
             <input
               className="focus-ring mt-1.5 w-full rounded-md border border-[#E5E7EB] px-3 py-2.5 font-mono text-sm tracking-wider"
@@ -88,8 +91,11 @@ export default async function ChangePasswordPage({
               type="password"
               name="new_password"
               autoComplete="new-password"
+              minLength={8}
               required
+              aria-describedby="password-rules"
             />
+            <span id="password-rules" className="mt-1.5 block text-xs text-[#4B5563]">{PASSWORD_RULES_TEXT}</span>
           </label>
 
           <label className="block">

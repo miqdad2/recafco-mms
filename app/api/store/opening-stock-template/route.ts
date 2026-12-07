@@ -29,6 +29,7 @@ const EXAMPLE_ROW = {
 export async function GET() {
   const context = await getCurrentUserContext();
   if (!context) return new NextResponse("Unauthorized", { status: 401 });
+  if (context.mustResetPassword) return new NextResponse("Password change required", { status: 403 });
   const canImport = canManageOfflineInventory(context);
   if (!canImport) return new NextResponse("Forbidden", { status: 403 });
 

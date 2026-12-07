@@ -13,8 +13,9 @@ type LoginPageProps = {
 };
 
 const errorMessages: Record<string, string> = {
-  "invalid-input": "Enter a valid email address and password.",
-  "invalid-credentials": "The email or password is incorrect.",
+  "invalid-input": "Enter your email or employee ID and password.",
+  "invalid-credentials": "Invalid email, employee ID, or password.",
+  "session-ended": "Your session has ended. Please sign in again.",
   "inactive-profile": "This application profile is inactive. Contact the system administrator.",
   locked: "This account is temporarily locked. Contact the system administrator.",
   "reset-admin-managed": "Password reset is managed by the system administrator in this local deployment.",
@@ -47,16 +48,16 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         <input type="hidden" name="next" value={params?.next ?? "/dashboard"} />
         <div>
           <label htmlFor="login-email" className="text-sm font-semibold text-[#0F172A]">
-            Email
+            Email or Employee ID
           </label>
           <span className="mt-2 flex h-[52px] items-center gap-3 rounded-xl border border-[#D7DDE6] bg-white px-4 transition-[border-color,box-shadow] duration-150 focus-within:border-[#ED1C24] focus-within:shadow-[0_0_0_3px_rgba(237,28,36,0.14)] motion-reduce:transition-none">
             <Mail className="h-5 w-5 shrink-0 text-[#6B7280]" aria-hidden="true" />
             <input
               id="login-email"
               className="h-full min-h-0 w-full border-0 bg-transparent text-[15px] text-[#0F172A] outline-none placeholder:text-[#8A94A6]"
-              // Plain text, not type="email": sign-in also accepts the part
-              // of the email before "@" (signInAction), which the browser's
-              // email check would block. Still an email keyboard on phones.
+              // Plain text, not type="email": sign-in also accepts an
+              // Employee ID or the part of the email before "@"
+              // (signInAction), which the browser's email check would block.
               type="text"
               inputMode="email"
               name="email"
@@ -65,7 +66,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
-              placeholder="Enter your email"
+              placeholder="Enter your email or employee ID"
             />
           </span>
         </div>

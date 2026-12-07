@@ -28,7 +28,7 @@ const SUCCESS_MAP: Record<string, ToastMessage> = {
   "user-created": {
     tone: "success",
     title: "User created",
-    description: "Temporary password set. User must change password on first login."
+    description: "Initial password: 123. The employee must change it on first login."
   },
   "role-changed":         { tone: "success", title: "Role updated" },
   "department-changed":   { tone: "success", title: "Department updated" },
@@ -86,7 +86,11 @@ const SUPPRESSED_SUCCESS_CODES = new Set<string>([
 const ERROR_MAP: Record<string, ToastMessage> = {
   // User management
   "duplicate-email":            { tone: "error",   title: "Email already exists",          description: "An account with this email address already exists. Use a different email." },
-  "duplicate-employee-number":  { tone: "error",   title: "Employee number already in use", description: "That employee number is assigned to another profile." },
+  "invalid-login-email":        { tone: "error",   title: "Invalid email", description: "Enter a valid email address, or a user name of letters, numbers, dots, hyphens or underscores." },
+  "email-name-matches-employee-id": { tone: "error", title: "Email matches another user's Employee ID", description: "The part before \"@\" equals another user's Employee ID, so sign-in would be ambiguous. Use a different email." },
+  "invalid-employee-number":    { tone: "error",   title: "Invalid Employee ID", description: "Use letters, numbers, hyphens, dots or slashes only (no @), up to 40 characters." },
+  "employee-id-matches-login-name": { tone: "error", title: "Employee ID matches another user's sign-in name", description: "Another account signs in with this as its email name. Use a different Employee ID so sign-in is never ambiguous." },
+  "duplicate-employee-number":  { tone: "error",   title: "Employee ID already in use", description: "That employee number is assigned to another profile." },
   "create-user-failed":         { tone: "error",   title: "Failed to create user",          description: "A database error occurred. Check System Health → Error Logs for details." },
   "active-role-required":       { tone: "error",   title: "Role required",                  description: "Active users must have a role assigned." },
   "cannot-change-own-super-admin": { tone: "error", title: "Cannot change own Super Admin role" },

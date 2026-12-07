@@ -78,3 +78,17 @@ export function checkLoginEmailRateLimit(email: string): RateLimitResult {
 export function resetLoginEmailRateLimit(email: string): void {
   buckets.delete(`login:email:${email.toLowerCase()}`);
 }
+
+/**
+ * Per-account limit for the login action, counted after the sign-in field is
+ * matched to an account. Email, short name and Employee ID each have their own
+ * identifier bucket, so this one stops attempts that switch between them. Same
+ * size as the identifier limit.
+ */
+export function checkLoginAccountRateLimit(userId: string): RateLimitResult {
+  return checkRateLimit(`login:account:${userId}`, LOGIN_EMAIL_MAX, LOGIN_EMAIL_WINDOW_MS);
+}
+
+export function resetLoginAccountRateLimit(userId: string): void {
+  buckets.delete(`login:account:${userId}`);
+}

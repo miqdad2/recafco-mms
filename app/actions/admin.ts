@@ -5,6 +5,11 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 
+import { employeeIdProblem, loginEmailProblem, normalizeEmployeeId, normalizeLoginEmail } from "@/lib/auth/login-identifier";
+import { findEmployeeIdConflict, findLoginEmailConflict, isEmployeeIdUniqueViolation } from "@/lib/auth/login-lookup";
+import { DEFAULT_PASSWORD } from "@/lib/auth/default-password";
+import { resetLoginAccountRateLimit } from "@/lib/security/rate-limit";
+import type { EditIdentityState } from "@/lib/users/credential-state";
 import { requirePermission, requireUser } from "@/lib/auth/context";
 import { hashPassword } from "@/lib/auth/password";
 import { writeAuditLog } from "@/lib/audit/log";
@@ -17,6 +22,25 @@ import { canManageJobCardIndirectCostSetting } from "@/lib/security/permissions"
 
 
 const checkbox = z.preprocess((value) => value === "on" || value === "true", z.boolean());
+
+// Employee ID (profiles.employee_number), also used to sign in. A changed
+// value is saved in its normal form after checking it; a value submitted
+// unchanged (forms re-send it on every save) is kept exactly as stored.
+async function employeeIdForSave(
+  raw: string | undefined,
+  stored: string | null,
+  profileId: string | null
+): Promise<{ ok: true; value: string | null } | { ok: false; error: string }> {
+  const typed = (raw ?? "").trim();
+  if (!typed) return { ok: true, value: null };
+  if (stored !== null && typed === stored.trim()) return { ok: true, value: stored };
+  const normalized = normalizeEmployeeId(typed);
+  if (employeeIdProblem(normalized)) return { ok: false, error: "invalid-employee-number" };
+  const conflict = await findEmployeeIdConflict(normalized, profileId);
+  if (conflict === "employee_id") return { ok: false, error: "duplicate-employee-number" };
+  if (conflict === "short_name") return { ok: false, error: "employee-id-matches-login-name" };
+  return { ok: true, value: normalized };
+}
 
 const departmentSchema = z.object({
   id: z.string().uuid().optional(),
@@ -42,8 +66,7 @@ const profileSchema = z.object({
 const localUserSchema = profileSchema
   .omit({ id: true })
   .extend({
-    email: z.string().trim().min(1).max(320),
-    password: z.string().min(1).max(128)
+    email: z.string().trim().min(1).max(320)
   });
 
 const settingsSchema = z.object({
@@ -108,9 +131,13 @@ export async function upsertProfileAction(formData: FormData) {
     redirect("/admin/users?error=active-role-required");
   }
 
+  const storedProfile = await prisma.profiles.findUnique({ where: { id: parsed.data.id }, select: { employee_number: true } });
+  const employeeId = await employeeIdForSave(parsed.data.employee_number, storedProfile?.employee_number ?? null, parsed.data.id);
+  if (!employeeId.ok) redirect(`/admin/users?error=${employeeId.error}`);
+
   const payload = {
     ...parsed.data,
-    employee_number: parsed.data.employee_number || null,
+    employee_number: employeeId.value,
     phone: parsed.data.phone || null,
     job_title: parsed.data.job_title || null,
     department_id: parsed.data.department_id || null,
@@ -125,8 +152,9 @@ export async function upsertProfileAction(formData: FormData) {
       update: profileData,
       select: { id: true, full_name: true }
     });
-  } catch {
-    redirect("/admin/users?error=save-failed");
+  } catch (error) {
+    // Two admins saving the same Employee ID at once: the database index decides.
+    redirect(isEmployeeIdUniqueViolation(error) ? "/admin/users?error=duplicate-employee-number" : "/admin/users?error=save-failed");
   }
   if (!record) redirect("/admin/users?error=save-failed");
 
@@ -160,6 +188,11 @@ export async function upsertProfileAction(formData: FormData) {
   redirect("/admin/users?success=saved");
 }
 
+/**
+ * Creates the profile and its login account with the default password
+ * (lib/auth/default-password.ts, stored as a bcrypt hash). The account must
+ * choose its own password before any other page opens.
+ */
 export async function createLocalUserAction(formData: FormData) {
   const context = await requirePermission("admin.users.manage");
 
@@ -187,19 +220,21 @@ export async function createLocalUserAction(formData: FormData) {
     redirect("/admin/users?error=active-role-required");
   }
 
-  const email = parsed.data.email.toLowerCase();
+  const email = normalizeLoginEmail(parsed.data.email);
+  if (loginEmailProblem(email)) redirect("/admin/users?error=invalid-login-email");
 
-  // Explicit duplicate-email pre-check before the transaction.
-  const existingAuth = await prisma.auth_users.findUnique({
-    where: { email },
-    select: { id: true }
-  });
-  if (existingAuth) {
-    redirect("/admin/users?error=duplicate-email");
-  }
+  // Duplicate email (any case), or an email name equal to another profile's
+  // Employee ID (would make that Employee ID sign-in ambiguous).
+  const emailConflict = await findLoginEmailConflict(email, null);
+  if (emailConflict === "email") redirect("/admin/users?error=duplicate-email");
+  if (emailConflict === "employee_id") redirect("/admin/users?error=email-name-matches-employee-id");
+
+  const employeeId = await employeeIdForSave(parsed.data.employee_number, null, null);
+  if (!employeeId.ok) redirect(`/admin/users?error=${employeeId.error}`);
 
   const profileId = randomUUID();
-  const passwordHash = await hashPassword(parsed.data.password);
+  const issuedAt = new Date();
+  const passwordHash = await hashPassword(DEFAULT_PASSWORD);
 
   try {
     await prisma.$transaction(async (tx) => {
@@ -212,7 +247,7 @@ export async function createLocalUserAction(formData: FormData) {
         data: {
           id: profileId,
           full_name: parsed.data.full_name,
-          employee_number: parsed.data.employee_number || null,
+          employee_number: employeeId.value,
           phone: parsed.data.phone || null,
           job_title: parsed.data.job_title || null,
           department_id: parsed.data.department_id || null,
@@ -227,9 +262,9 @@ export async function createLocalUserAction(formData: FormData) {
           profile_id: profileId,
           email,
           password_hash: passwordHash,
-          password_set_at: new Date(),
+          password_set_at: issuedAt,
           must_reset_password: true,
-          temporary_password_set_at: new Date()
+          temporary_password_set_at: issuedAt
         }
       });
     });
@@ -252,7 +287,7 @@ export async function createLocalUserAction(formData: FormData) {
       if (msg.includes("email") || msg.includes("auth_users_email_key")) {
         redirect("/admin/users?error=duplicate-email");
       }
-      if (msg.includes("employee_number")) {
+      if (isEmployeeIdUniqueViolation(err)) {
         redirect("/admin/users?error=duplicate-employee-number");
       }
     }
@@ -284,12 +319,14 @@ export async function createLocalUserAction(formData: FormData) {
     action: "user.create",
     entityType: "profile",
     entityId: profileId,
-    summary: `Created local user ${parsed.data.full_name} (temporary password set, must change on first login)`,
+    summary: `Created local user ${parsed.data.full_name} (default password set, must change it on first login)`,
     metadata: {
       email,
+      employee_number: employeeId.value,
       role_id: parsed.data.role_id || null,
       department_id: parsed.data.department_id || null,
-      must_reset_password: true
+      must_reset_password: true,
+      initial_password: "default"
     }
   });
   await notifyByEvent({
@@ -425,78 +462,205 @@ export async function updateJobCardIndirectCostSettingAction(formData: FormData)
   redirect("/admin/settings/job-card-cost?success=settings-saved");
 }
 
-const resetPasswordSchema = z.object({
-  profile_id: z.string().uuid(),
-  new_password: z.string().min(8).max(128),
-  confirm_new_password: z.string().min(1)
-});
+const profileIdSchema = z.object({ profile_id: z.string().uuid() });
 
+type TargetAccount = {
+  profile_id: string;
+  full_name: string;
+  employee_number: string | null;
+  profile_deleted: boolean;
+  role_slug: string | null;
+  auth_id: string | null;
+  email: string | null;
+};
+
+async function loadTargetAccount(profileId: string): Promise<TargetAccount | null> {
+  const rows = await prisma.$queryRaw<TargetAccount[]>`
+    select p.id as profile_id, p.full_name, p.employee_number, (p.deleted_at is not null) as profile_deleted,
+           r.slug as role_slug, au.id as auth_id, au.email
+      from public.profiles p
+      left join public.roles r on r.id = p.role_id
+      left join public.auth_users au on au.profile_id = p.id and au.deleted_at is null
+     where p.id = ${profileId}::uuid
+     limit 1
+  `;
+  return rows[0] ?? null;
+}
+
+/**
+ * Administrator password reset: sets the default password (stored as a bcrypt
+ * hash), requires a password change at next sign-in, signs the account out
+ * everywhere and clears a lockout. The password is never written to the
+ * audit log.
+ */
 export async function resetUserPasswordAction(formData: FormData) {
   const context = await requirePermission("admin.users.manage");
-  const parsed = resetPasswordSchema.safeParse(Object.fromEntries(formData));
+  const parsed = profileIdSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) redirect("/admin/users?error=invalid-input");
+  const profileId = parsed.data.profile_id;
+  const backUrl = `/admin/users/${profileId}`;
 
-  if (!parsed.success) {
-    redirect("/admin/users?error=invalid-input");
-  }
+  if (profileId === context.userId) redirect(`${backUrl}?error=cannot-reset-own-password`);
 
-  if (parsed.data.new_password !== parsed.data.confirm_new_password) {
-    redirect(`/admin/users/${parsed.data.profile_id}?error=passwords-mismatch`);
-  }
-
-  if (parsed.data.profile_id === context.userId) {
-    redirect(`/admin/users/${parsed.data.profile_id}?error=cannot-reset-own-password`);
-  }
-
-  const authRows = await prisma.$queryRaw<{ id: string }[]>`
-    select id from public.auth_users where profile_id = ${parsed.data.profile_id}::uuid limit 1
-  `;
-  if (!authRows[0]) {
-    redirect(`/admin/users/${parsed.data.profile_id}?error=no-login-account`);
-  }
-
-  const newHash = await hashPassword(parsed.data.new_password);
-
-  // Backend Reliability Fix Unit 1, Task 4: password-hash update and session
-  // revocation now run inside one transaction — previously two separate,
-  // unguarded statements, so a revocation failure after a successful password
-  // reset could leave the target user's old sessions still live. Preserves
-  // the existing must_reset_password/locked_until reset behavior exactly.
-  await withBackendTransaction(context.userId, async (tx) => {
-    await tx.auth_users.update({
-      where: { id: authRows[0].id },
-      data: {
-        password_hash: newHash,
-        must_reset_password: true,
-        temporary_password_set_at: new Date(),
-        password_changed_at: null,
-        failed_login_count: 0,
-        locked_until: null,
-        updated_at: new Date()
-      }
+  const target = await loadTargetAccount(profileId);
+  if (!target) redirect("/admin/users?error=not-found");
+  if (target.profile_deleted) redirect(`${backUrl}?error=user-archived`);
+  if (!target.auth_id || !target.email) redirect(`${backUrl}?error=no-login-account`);
+  // Same rule as every other account action: only a System Administrator may
+  // act on another System Administrator.
+  if (target.role_slug === "super_admin" && context.role?.slug !== "super_admin") {
+    await writeAuditLog({
+      actorId: context.userId,
+      action: "user.password_reset_denied",
+      entityType: "profile",
+      entityId: profileId,
+      summary: "Refused password reset: only a System Administrator can reset a System Administrator",
+      metadata: { actor_role: context.role?.slug ?? null }
     });
+    redirect(`${backUrl}?error=cannot-modify-super-admin`);
+  }
 
-    // Revoke all active sessions for the target user so they must re-login.
-    await tx.auth_sessions.updateMany({
-      where: { profile_id: parsed.data.profile_id, revoked_at: null },
-      data: { revoked_at: new Date() }
+  const issuedAt = new Date();
+  const newHash = await hashPassword(DEFAULT_PASSWORD);
+  const authId = target.auth_id;
+
+  // Password, flags and session revocation in one transaction so a failure
+  // can never leave old sessions alive after the reset.
+  const revoked = await withBackendTransaction(context.userId, async (tx) => {
+    await tx.$executeRaw`
+      update public.auth_users
+         set password_hash = ${newHash},
+             must_reset_password = true,
+             temporary_password_set_at = ${issuedAt},
+             password_changed_at = null,
+             failed_login_count = 0,
+             locked_until = null,
+             updated_at = ${issuedAt}
+       where id = ${authId}::uuid
+    `;
+    const result = await tx.auth_sessions.updateMany({
+      where: { profile_id: profileId, revoked_at: null },
+      data: { revoked_at: issuedAt }
     });
+    return result.count;
   });
+  resetLoginAccountRateLimit(authId);
 
   await writeAuditLog({
     actorId: context.userId,
     action: "user.password_reset",
     entityType: "profile",
-    entityId: parsed.data.profile_id,
-    summary: `Admin reset password for user — must change on next login`,
-    metadata: { reset_by: context.userId }
+    entityId: profileId,
+    summary: "Admin reset password to the default password: sessions revoked, must change it at next sign-in",
+    metadata: { reset_by: context.userId, method: "default_password", sessions_revoked: revoked }
   });
   await emitRealtimeEvent({
     eventType: REALTIME_EVENTS.USER_PASSWORD_RESET,
     entityType: "profile",
-    entityId: parsed.data.profile_id,
+    entityId: profileId,
     actorProfileId: context.userId
   });
 
-  revalidatePath(`/admin/users/${parsed.data.profile_id}`);
-  redirect(`/admin/users/${parsed.data.profile_id}?success=password-reset`);
+  revalidatePath(backUrl);
+  revalidatePath("/admin/users");
+  redirect(`${backUrl}?success=password-reset`);
+}
+
+const identitySchema = z.object({
+  profile_id: z.string().uuid(),
+  full_name: z.string().trim().min(2).max(120),
+  email: z.string().max(320).optional(),
+  employee_number: z.string().max(80).optional()
+});
+
+/**
+ * Edit Profile: full name, login email and Employee ID. Email and Employee ID
+ * are sign-in names, so both are checked against every other account to keep
+ * sign-in unambiguous. Unchanged values are left exactly as stored.
+ */
+export async function updateUserIdentityAction(_prev: EditIdentityState, formData: FormData): Promise<EditIdentityState> {
+  const context = await requirePermission("admin.users.manage");
+  const parsed = identitySchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) {
+    const nameIssue = parsed.error.issues.some((i) => i.path[0] === "full_name");
+    return nameIssue
+      ? { status: "error", field: "full_name", message: "Full name must be 2 to 120 characters." }
+      : { status: "error", message: "Invalid request. Please try again." };
+  }
+  const { profile_id: profileId, full_name: fullName } = parsed.data;
+
+  const target = await loadTargetAccount(profileId);
+  if (!target || target.profile_deleted) return { status: "error", message: "This user is archived or no longer exists." };
+  if (target.role_slug === "super_admin" && context.role?.slug !== "super_admin" && profileId !== context.userId) {
+    return { status: "error", message: "Only a System Administrator can edit another System Administrator." };
+  }
+
+  // Email (only when the profile has a login account).
+  let email = target.email;
+  if (target.email !== null) {
+    const typed = normalizeLoginEmail(parsed.data.email ?? "");
+    if (typed !== target.email.toLowerCase()) {
+      const problem = loginEmailProblem(typed);
+      if (problem) return { status: "error", field: "email", message: problem };
+      const conflict = await findLoginEmailConflict(typed, profileId);
+      if (conflict === "email") return { status: "error", field: "email", message: "This email is already used by another account." };
+      if (conflict === "employee_id") {
+        return { status: "error", field: "email", message: "The part before \"@\" equals another user's Employee ID, so sign-in would be ambiguous. Use a different email." };
+      }
+      email = typed;
+    }
+  }
+
+  const employeeId = await employeeIdForSave(parsed.data.employee_number, target.employee_number, profileId);
+  if (!employeeId.ok) {
+    const message =
+      employeeId.error === "duplicate-employee-number" ? "Employee ID already in use."
+      : employeeId.error === "employee-id-matches-login-name" ? "This Employee ID equals another user's email name, so sign-in would be ambiguous."
+      : "Use letters, numbers, hyphens, dots or slashes only (no @ or spaces), up to 40 characters.";
+    return { status: "error", field: "employee_number", message };
+  }
+
+  const changes: Record<string, { from: string | null; to: string | null }> = {};
+  if (fullName !== target.full_name) changes.full_name = { from: target.full_name, to: fullName };
+  if (email !== target.email) changes.email = { from: target.email, to: email };
+  if (employeeId.value !== target.employee_number) changes.employee_number = { from: target.employee_number, to: employeeId.value };
+  if (Object.keys(changes).length === 0) return { status: "saved", savedAt: Date.now() };
+
+  try {
+    await withBackendTransaction(context.userId, async (tx) => {
+      await tx.profiles.update({
+        where: { id: profileId },
+        data: { full_name: fullName, employee_number: employeeId.value, updated_at: new Date() }
+      });
+      if (changes.email && target.auth_id && email) {
+        await tx.auth_users.update({ where: { id: target.auth_id }, data: { email, updated_at: new Date() } });
+      }
+    });
+  } catch (error) {
+    if (isEmployeeIdUniqueViolation(error)) return { status: "error", field: "employee_number", message: "Employee ID already in use." };
+    const msg = error instanceof Error ? error.message : String(error);
+    if (/P2002|unique constraint|duplicate key/i.test(msg) && msg.includes("email")) {
+      return { status: "error", field: "email", message: "This email is already used by another account." };
+    }
+    return { status: "error", message: "Could not save the changes. Please try again." };
+  }
+
+  await writeAuditLog({
+    actorId: context.userId,
+    action: "user.identity_updated",
+    entityType: "profile",
+    entityId: profileId,
+    summary: `Edited profile ${fullName}: ${Object.keys(changes).join(", ").replace(/_/g, " ")}`,
+    metadata: { changes }
+  });
+  await emitRealtimeEvent({
+    eventType: REALTIME_EVENTS.USER_UPDATED,
+    entityType: "profile",
+    entityId: profileId,
+    actorProfileId: context.userId
+  });
+
+  revalidatePath(`/admin/users/${profileId}`);
+  revalidatePath("/admin/users");
+  return { status: "saved", savedAt: Date.now() };
 }

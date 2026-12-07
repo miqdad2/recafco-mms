@@ -119,6 +119,9 @@ export async function GET(request: Request, { params }: FileRouteProps) {
   if (!context) {
     return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
+  if (context.mustResetPassword) {
+    return NextResponse.json({ error: "Password change required." }, { status: 403 });
+  }
 
   const resolvedParams = await params;
 

@@ -8,7 +8,10 @@ import { getCurrentUserContext, requireUser } from "@/lib/auth/context";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { writeAuditLog } from "@/lib/audit/log";
 import { prisma } from "@/lib/db/prisma";
-import { checkLoginEmailRateLimit, resetLoginEmailRateLimit } from "@/lib/security/rate-limit";
+import { parseLoginIdentifier } from "@/lib/auth/login-identifier";
+import { findLoginAccounts } from "@/lib/auth/login-lookup";
+import { newPasswordProblem } from "@/lib/auth/password-policy";
+import { checkLoginAccountRateLimit, checkLoginEmailRateLimit, resetLoginAccountRateLimit, resetLoginEmailRateLimit } from "@/lib/security/rate-limit";
 import { emitRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 
 // How many wrong passwords before the account is locked.
@@ -21,16 +24,6 @@ const loginSchema = z.object({
   password: z.string().min(1),
   next: z.string().optional()
 });
-
-type LoginUserRow = {
-  user_id: string;
-  profile_id: string;
-  email: string;
-  password_hash: string;
-  locked_until: Date | null;
-  failed_login_count: number;
-  is_active: boolean;
-};
 
 function safeNext(value: string | undefined) {
   if (!value || !value.startsWith("/") || value.startsWith("//")) return "/dashboard";
@@ -59,44 +52,44 @@ export async function signInAction(formData: FormData) {
     redirect("/login?error=invalid-input");
   }
 
-  // The login field accepts the full email or just the part before "@"
-  // (e.g. "dataentry" for dataentry@recafco.com). The form still says
-  // "Email"; the short form is a convenience, not a separate username.
-  const email = parsed.data.email.trim().toLowerCase();
-  const isShortName = !email.includes("@");
+  // One field: a full email, the part of an email before "@" (short name),
+  // or an Employee ID (profiles.employee_number). Without "@" it may be a
+  // short name or an Employee ID; it must point at exactly ONE account, and
+  // nothing is guessed when two different accounts match.
+  const identifier = parseLoginIdentifier(parsed.data.email);
+  if (!identifier) redirect("/login?error=invalid-input");
+  const typed = identifier.kind === "email" ? identifier.email : parsed.data.email.trim();
 
-  // ── Email-level rate limit (defense-in-depth alongside middleware IP limit) ──
-  const emailLimit = checkLoginEmailRateLimit(email);
+  // ── Identifier-level rate limit (defense-in-depth alongside middleware IP limit) ──
+  const emailLimit = checkLoginEmailRateLimit(identifier.rateKey);
   if (!emailLimit.allowed) {
     redirect(`/login?error=rate-limited`);
   }
 
-  // A short name must match exactly ONE active account; if two active
-  // accounts share it (different domains) nothing is guessed — the person
-  // signs in with the full email instead.
-  const users = await prisma.$queryRaw<LoginUserRow[]>`
-    select
-      au.id        as user_id,
-      au.profile_id,
-      au.email,
-      au.password_hash,
-      au.locked_until,
-      au.failed_login_count,
-      p.is_active
-    from public.auth_users au
-    join public.profiles p on p.id = au.profile_id
-    where (case when ${isShortName} then split_part(lower(au.email), '@', 1) else lower(au.email) end) = ${email}
-      and au.deleted_at is null
-      and p.deleted_at is null
-    limit 2
-  `;
+  const users = await findLoginAccounts(identifier);
   const user = users.length === 1 ? users[0] : undefined;
 
+  // Every failure below shows the same message: whether the account exists,
+  // is locked or is inactive is only in the audit log.
   if (!user) {
     await writeLoginAttemptAudit({
-      email,
-      reason: "unknown_email",
-      summary: "Failed login attempt for an unknown email address"
+      email: typed,
+      reason: users.length > 1 ? "ambiguous_identifier" : "unknown_identifier",
+      summary: users.length > 1
+        ? "Failed login: the sign-in name matches more than one account"
+        : "Failed login attempt for an unknown email or Employee ID"
+    });
+    redirect("/login?error=invalid-credentials");
+  }
+
+  // ── Account-level rate limit: attempts that switch between email, short
+  // name and Employee ID all count against the one account.
+  if (!checkLoginAccountRateLimit(user.user_id).allowed) {
+    await writeLoginAttemptAudit({
+      profileId: user.profile_id,
+      email: user.email,
+      reason: "account_rate_limited",
+      summary: "Blocked login attempt: too many attempts for this account"
     });
     redirect("/login?error=invalid-credentials");
   }
@@ -109,7 +102,7 @@ export async function signInAction(formData: FormData) {
       reason: "locked",
       summary: "Blocked login attempt for a temporarily locked account"
     });
-    redirect("/login?error=locked");
+    redirect("/login?error=invalid-credentials");
   }
 
   // ── Password verification ─────────────────────────────────────────────────
@@ -160,7 +153,7 @@ export async function signInAction(formData: FormData) {
         : `Failed login attempt ${newCount}/${LOCKOUT_THRESHOLD} before lockout`
     });
 
-    redirect(shouldLock ? "/login?error=locked" : "/login?error=invalid-credentials");
+    redirect("/login?error=invalid-credentials");
   }
 
   // ── Inactive profile check ────────────────────────────────────────────────
@@ -171,7 +164,7 @@ export async function signInAction(formData: FormData) {
       reason: "inactive_profile",
       summary: "Blocked login attempt for an inactive profile"
     });
-    redirect("/login?error=inactive-profile");
+    redirect("/login?error=invalid-credentials");
   }
 
   // ── Successful login — reset counters and create session ─────────────────
@@ -189,7 +182,8 @@ export async function signInAction(formData: FormData) {
 
   // Reset the email rate-limit bucket so a legitimate user isn't penalised
   // for previous failed attempts in the same window.
-  resetLoginEmailRateLimit(email);
+  resetLoginEmailRateLimit(identifier.rateKey);
+  resetLoginAccountRateLimit(user.user_id);
 
   await createSession({ userId: user.user_id, profileId: user.profile_id });
   await writeAuditLog({
@@ -198,7 +192,7 @@ export async function signInAction(formData: FormData) {
     entityType: "profile",
     entityId: user.profile_id,
     summary: "User signed in with local authentication",
-    metadata: { email: user.email }
+    metadata: { email: user.email, signed_in_with: identifier.kind === "email" ? "email" : "short name or Employee ID" }
   });
   await emitRealtimeEvent({
     eventType: REALTIME_EVENTS.USER_LOGIN_SUCCESS,
@@ -283,17 +277,33 @@ export async function changePasswordAction(formData: FormData) {
     redirect("/change-password?error=passwords-mismatch");
   }
 
-  const authRows = await prisma.$queryRaw<{ id: string; password_hash: string }[]>`
-    select id, password_hash from public.auth_users where profile_id = ${context.userId}::uuid limit 1
+  const authRows = await prisma.$queryRaw<{ id: string; password_hash: string; email: string; employee_number: string | null }[]>`
+    select au.id, au.password_hash, au.email, p.employee_number
+      from public.auth_users au
+      join public.profiles p on p.id = au.profile_id
+     where au.profile_id = ${context.userId}::uuid
+     limit 1
   `;
   const authUser = authRows[0];
   if (!authUser) {
     redirect("/change-password?error=no-account");
   }
 
+  // Guessing the current password from a signed-in session counts against
+  // the same per-account limit as sign-in.
+  if (!checkLoginAccountRateLimit(authUser.id).allowed) {
+    redirect("/change-password?error=rate-limited");
+  }
+
   const currentValid = await verifyPassword(parsed.data.current_password, authUser.password_hash);
   if (!currentValid) {
     redirect("/change-password?error=wrong-current-password");
+  }
+
+  // The rule first, so "123" gets the clearer "cannot keep the default
+  // password" message rather than "same as current".
+  if (newPasswordProblem(parsed.data.new_password, [authUser.email, authUser.employee_number])) {
+    redirect("/change-password?error=weak-password");
   }
 
   if (parsed.data.new_password === parsed.data.current_password) {
@@ -312,6 +322,7 @@ export async function changePasswordAction(formData: FormData) {
       updated_at: new Date()
     }
   });
+  resetLoginAccountRateLimit(authUser.id);
 
   // Revoke other active sessions — keep only the current one.
   const token = await getSessionToken();
