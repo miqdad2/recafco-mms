@@ -32,7 +32,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ sub
   } catch {
     return reply({ ok: false, category: "database", message: "The server could not check right now. Please try again." }, 503);
   }
-  if (!context || context.mustResetPassword) {
+  if (!context) {
     return reply({ ok: false, category: "session", message: "Your session has expired. Sign in again, then press Retry." }, 401);
   }
   if (!context.permissions.includes("work_orders.manage") && context.role?.slug !== "super_admin") {

@@ -119,9 +119,6 @@ export async function GET(request: Request): Promise<Response> {
   if (!context) {
     return new Response("Unauthorized", { status: 401 });
   }
-  if (context.mustResetPassword) {
-    return new Response("Password change required", { status: 403 });
-  }
 
   const userId = context.userId;
   const encoder = new TextEncoder();

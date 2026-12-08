@@ -28,7 +28,7 @@ const SUCCESS_MAP: Record<string, ToastMessage> = {
   "user-created": {
     tone: "success",
     title: "User created",
-    description: "Initial password: 123. The employee must change it on first login."
+    description: "Initial password: 123."
   },
   "role-changed":         { tone: "success", title: "Role updated" },
   "department-changed":   { tone: "success", title: "Department updated" },
@@ -36,7 +36,7 @@ const SUCCESS_MAP: Record<string, ToastMessage> = {
   deactivated:            { tone: "warning", title: "Account deactivated", description: "All active sessions have been revoked." },
   unlocked:               { tone: "success", title: "Account unlocked", description: "Failed login counter reset." },
   "sessions-revoked":     { tone: "info",    title: "Sessions revoked", description: "User has been signed out." },
-  "password-reset":       { tone: "warning", title: "Password reset", description: "User must change password on next login." },
+  "password-reset":       { tone: "warning", title: "Password reset", description: "Password set to 123 and the user was signed out." },
   "override-added":       { tone: "success", title: "Permission override added" },
   "override-removed":     { tone: "info",    title: "Permission override removed" },
   // User lifecycle

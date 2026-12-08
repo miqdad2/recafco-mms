@@ -261,7 +261,7 @@ const changePasswordSchema = z.object({
 });
 
 export async function changePasswordAction(formData: FormData) {
-  const context = await requireUser({ skipPasswordChangeCheck: true });
+  const context = await requireUser();
 
   const parsed = changePasswordSchema.safeParse({
     current_password: formData.get("current_password"),

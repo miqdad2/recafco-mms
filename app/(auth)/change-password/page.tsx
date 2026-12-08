@@ -1,5 +1,5 @@
 import { KeyRound, ShieldCheck } from "lucide-react";
-import { redirect } from "next/navigation";
+import Link from "next/link";
 
 import { changePasswordAction } from "@/app/actions/auth";
 import { Button } from "@/components/ui/button";
@@ -23,12 +23,8 @@ export default async function ChangePasswordPage({
 }: {
   searchParams?: Promise<Record<string, string | undefined>>;
 }) {
-  const context = await requireUser({ skipPasswordChangeCheck: true });
-
-  // Non-forced users don't need this page — send them to the dashboard.
-  if (!context.mustResetPassword) {
-    redirect("/dashboard");
-  }
+  // Optional for every signed-in user (a change is never forced).
+  const context = await requireUser();
 
   const sp = (await searchParams) ?? {};
   const errorMsg = sp.error ? (errorMessages[sp.error] ?? "An error occurred. Please try again.") : null;
@@ -40,10 +36,9 @@ export default async function ChangePasswordPage({
         <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[#ED1C24]/10">
           <KeyRound className="h-7 w-7 text-[#ED1C24]" aria-hidden="true" />
         </div>
-        <h1 className="text-2xl font-black text-[#111827]">Set a new password</h1>
+        <h1 className="text-2xl font-black text-[#111827]">Change password</h1>
         <p className="mt-2 text-sm text-[#4B5563]">
-          Your account has the default password or your administrator asked you
-          to change it. Choose your own password to continue.
+          Optional. You can keep using your current password, or choose your own here.
         </p>
       </div>
 
@@ -68,7 +63,7 @@ export default async function ChangePasswordPage({
         <div className="space-y-5 p-6">
           <label className="block">
             <span className="text-sm font-semibold text-[#111827]">
-              Current password (123 if it was just created or reset) <span className="text-[#ED1C24]">*</span>
+              Current password <span className="text-[#ED1C24]">*</span>
             </span>
             <input
               className="focus-ring mt-1.5 w-full rounded-md border border-[#E5E7EB] px-3 py-2.5 font-mono text-sm tracking-wider"
@@ -115,13 +110,15 @@ export default async function ChangePasswordPage({
         <div className="border-t border-[#E5E7EB] px-6 py-4">
           <Button type="submit" className="w-full gap-2">
             <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-            Set new password and continue
+            Change password
           </Button>
         </div>
       </form>
 
-      <p className="mt-4 text-center text-xs text-[#9CA3AF]">
-        You will be redirected to the dashboard after changing your password.
+      <p className="mt-4 text-center text-sm">
+        <Link href="/dashboard" className="font-semibold text-[#4B5563] underline-offset-2 hover:underline">
+          Back to dashboard without changing
+        </Link>
       </p>
     </div>
   );

@@ -73,12 +73,11 @@ function isLockedNow(auth: SerializedAuthUser | undefined, now: Date) {
 
 // Users Page Monitoring Accuracy and Real-Time Unit Task 7: one badge per
 // row, chosen by priority, instead of stacking every applicable signal —
-// Locked is the most actionable (blocks the user right now), then a pending
-// forced password change, then adoption signals (never logged in / logged
+// Locked is the most actionable (blocks the user right now), then adoption
+// signals (never logged in / logged
 // in today) which are informational rather than urgent.
 function primaryBadge(auth: SerializedAuthUser | undefined, now: Date) {
   if (isLockedNow(auth, now)) return { label: "Locked", tone: "red" as const };
-  if (auth?.must_reset_password) return { label: "Must reset password", tone: "amber" as const };
   if (!auth) return null;
   if (!auth.last_login_at) return { label: "Never logged in", tone: "gray" as const };
   if (isSameCalendarDay(new Date(auth.last_login_at), now)) return { label: "Logged in today", tone: "green" as const };

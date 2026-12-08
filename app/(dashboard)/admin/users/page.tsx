@@ -34,7 +34,7 @@ const ERROR_LABELS: Record<string, string> = {
 };
 
 const SUCCESS_LABELS: Record<string, string> = {
-  "user-created": "User created successfully. Initial password: 123. The employee must change it on first login.",
+  "user-created": "User created successfully. Initial password: 123.",
   "user-deleted": "User Deleted — the user account has been permanently deleted.",
 };
 

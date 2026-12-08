@@ -32,7 +32,6 @@ const sheetNames: Record<string, string> = {
 export async function GET(request: Request, { params }: { params: Promise<{ kind: string }> }) {
   const context = await getCurrentUserContext();
   if (!context) return new NextResponse("Unauthorized", { status: 401 });
-  if (context.mustResetPassword) return new NextResponse("Password change required", { status: 403 });
 
   const { kind } = await params;
   if (!exportKinds.has(kind)) return new NextResponse("Unknown export", { status: 404 });

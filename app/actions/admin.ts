@@ -319,7 +319,7 @@ export async function createLocalUserAction(formData: FormData) {
     action: "user.create",
     entityType: "profile",
     entityId: profileId,
-    summary: `Created local user ${parsed.data.full_name} (default password set, must change it on first login)`,
+    summary: `Created local user ${parsed.data.full_name} (default password set)`,
     metadata: {
       email,
       employee_number: employeeId.value,
@@ -489,7 +489,8 @@ async function loadTargetAccount(profileId: string): Promise<TargetAccount | nul
 
 /**
  * Administrator password reset: sets the default password (stored as a bcrypt
- * hash), requires a password change at next sign-in, signs the account out
+ * hash), marks it must_reset_password (stored only, not enforced since
+ * 2026-12-08), signs the account out
  * everywhere and clears a lockout. The password is never written to the
  * audit log.
  */
@@ -551,7 +552,7 @@ export async function resetUserPasswordAction(formData: FormData) {
     action: "user.password_reset",
     entityType: "profile",
     entityId: profileId,
-    summary: "Admin reset password to the default password: sessions revoked, must change it at next sign-in",
+    summary: "Admin reset password to the default password: sessions revoked",
     metadata: { reset_by: context.userId, method: "default_password", sessions_revoked: revoked }
   });
   await emitRealtimeEvent({

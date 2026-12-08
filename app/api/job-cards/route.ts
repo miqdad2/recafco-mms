@@ -73,7 +73,7 @@ export async function POST(request: NextRequest) {
       reference,
     });
   }
-  if (!context || context.mustResetPassword) {
+  if (!context) {
     logJobCardAttempt(base, { outcome: "failed", category: "session" });
     return reply({
       ok: false,

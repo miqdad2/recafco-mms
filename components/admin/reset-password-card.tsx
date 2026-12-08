@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { DEFAULT_PASSWORD } from "@/lib/auth/default-password";
 
 /**
- * Admin → Users → user → Reset Password to 123. Two steps (button, then
+ * Admin → Users → user → Reset Password to 123 (on request). Two steps (button, then
  * confirm) so a stray click never signs someone out. The result is shown by
  * the page banner (?success=password-reset or ?error=...).
  */
@@ -21,7 +21,7 @@ export function ResetPasswordCard({ profileId, fullName }: { profileId: string; 
       <div className="space-y-3">
         <p className="text-sm text-[#4B5563]">
           Sets the password to <span className="font-mono font-semibold">{DEFAULT_PASSWORD}</span>, signs the user out
-          on every device and clears a lockout. The user must choose a new password right after signing in.
+          on every device and clears a lockout. The user then signs in with {DEFAULT_PASSWORD}.
         </p>
         <Button
           type="button"
@@ -41,7 +41,7 @@ export function ResetPasswordCard({ profileId, fullName }: { profileId: string; 
       <input type="hidden" name="profile_id" value={profileId} />
       <p className="text-sm font-semibold text-orange-900">
         Reset the password for {fullName} to <span className="font-mono">{DEFAULT_PASSWORD}</span>? Their current
-        password stops working, they are signed out now, and they must choose a new password after signing in.
+        password stops working and they are signed out now.
       </p>
       <div className="flex flex-wrap gap-2">
         <ConfirmButton />

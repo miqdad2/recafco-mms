@@ -174,7 +174,10 @@ export async function getCurrentUserContext(): Promise<CurrentUserContext | null
   };
 }
 
-export async function requireUser(opts?: { skipPasswordChangeCheck?: boolean }) {
+// A password change is optional (IT Manager decision 2026-12-08: "Keep 123
+// for all for now"). auth_users.must_reset_password is still stored, but it
+// no longer redirects or blocks anything; /change-password stays available.
+export async function requireUser() {
   const context = await getCurrentUserContext();
 
   if (!context) {
@@ -182,10 +185,6 @@ export async function requireUser(opts?: { skipPasswordChangeCheck?: boolean }) 
     // "Revoke sessions", account deactivated, or expired): clear it first,
     // otherwise /login would send the cookie holder straight back here.
     redirect((await getSessionToken()) ? "/api/auth/session-ended" : "/login");
-  }
-
-  if (!opts?.skipPasswordChangeCheck && context.mustResetPassword) {
-    redirect("/change-password");
   }
 
   return context;

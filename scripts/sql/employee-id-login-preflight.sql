@@ -28,10 +28,9 @@ WHERE deleted_at IS NULL AND coalesce(btrim(employee_number), '') <> ''
 \echo '-- 5. summary'
 SELECT count(*) FILTER (WHERE coalesce(btrim(employee_number), '') <> '') AS profiles_with_employee_id, count(*) AS active_profiles
 FROM profiles WHERE deleted_at IS NULL;
-\echo '-- 6. accounts still waiting for a first/forced password change (informational)'
-\echo '--    They sign in with their current temporary password (often "123") and must'
-\echo '--    change it first. Hand them over promptly: an unused 123 account can be'
-\echo '--    signed into by anyone who knows the convention.'
+\echo '-- 6. accounts whose password was set by an administrator and not changed since (informational)'
+\echo '--    A change is optional since 2026-12-08; these accounts sign in normally,'
+\echo '--    usually with "123".'
 SELECT p.full_name, au.email, au.temporary_password_set_at, au.last_login_at
 FROM auth_users au JOIN profiles p ON p.id = au.profile_id
 WHERE au.must_reset_password AND au.deleted_at IS NULL AND p.deleted_at IS NULL

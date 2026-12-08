@@ -7,7 +7,6 @@ import {
   Lock,
   LogOut,
   RotateCcw,
-  ShieldAlert,
   Trash2,
   User,
   UserCheck,
@@ -20,7 +19,6 @@ import type { ReactNode } from "react";
 import {
   archiveUserAction,
   changeUserRoleAction,
-  forcePasswordChangeAction,
   restoreUserAction,
   revokeUserSessionsAction,
   toggleUserActiveAction,
@@ -134,7 +132,7 @@ export default async function UserDetailPage({
     deactivated: "Account deactivated and all sessions revoked.",
     unlocked: "Account unlocked.",
     "sessions-revoked": "All active sessions revoked.",
-    "password-reset": "Password reset to 123 and all sessions signed out. The user must change it after signing in.",
+    "password-reset": "Password reset to 123 and all sessions signed out. The user can now sign in with 123.",
     "password-change-forced": "User will be required to change their password on next login.",
     "cost-access-updated": "Cost access updated."
   };
@@ -199,7 +197,6 @@ export default async function UserDetailPage({
               <StatusBadge label={profile.is_active ? "Active" : "Inactive"} tone={profile.is_active ? "green" : "gray"} />
             )}
             {isLocked && <StatusBadge label="Locked" tone="red" />}
-            {auth?.must_reset_password && <StatusBadge label="Must reset password" tone="amber" />}
             {profile.roles ? (
               <StatusBadge
                 label={profile.roles.slug === "super_admin" ? "System Administrator" : "Normal User"}
@@ -261,13 +258,6 @@ export default async function UserDetailPage({
                   value={auth.password_changed_at ? formatExactDateTime(auth.password_changed_at) : "Never"}
                 />
                 <DetailRow label="Account created" value={formatExactDateTime(profile.created_at)} />
-                {auth.must_reset_password && (
-                  <DetailRow
-                    label="Password status"
-                    value="Must change password at next sign-in"
-                    highlight="amber"
-                  />
-                )}
               </Card>
             )}
 
@@ -412,25 +402,8 @@ export default async function UserDetailPage({
                   />
                 </form>
 
-                {auth && !isOwnAccount ? (
-                  auth.must_reset_password ? (
-                    <DisabledActionRow
-                      icon={<ShieldAlert className="h-4 w-4 text-[#9CA3AF]" />}
-                      label="Force password change"
-                      reason="Already required to change password on next login."
-                    />
-                  ) : (
-                    <form action={forcePasswordChangeAction}>
-                      <input type="hidden" name="profile_id" value={profileId} />
-                      <ActionButton
-                        tone="amber"
-                        icon={<ShieldAlert className="h-4 w-4" />}
-                        label="Force password change on next login"
-                        detail="Keeps the current password but requires the user to set a new one at next login."
-                      />
-                    </form>
-                  )
-                ) : null}
+                {/* "Force password change on next login" removed: a password
+                    change is optional (IT Manager decision 2026-12-08). */}
               </div>
 
               {isSuperAdminViewer && !isOwnAccount && !isTargetSuperAdmin && (

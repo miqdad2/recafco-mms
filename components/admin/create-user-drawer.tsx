@@ -101,8 +101,7 @@ export function CreateUserDrawer({ initialOpen = false }: { initialOpen?: boolea
                 <p className="font-bold text-[#111827]">Initial password: <span className="font-mono">{DEFAULT_PASSWORD}</span></p>
                 <p className="mt-1">
                   Set automatically. The employee signs in with their email or Employee ID and{" "}
-                  <span className="font-mono font-semibold">{DEFAULT_PASSWORD}</span>, and must choose their own password
-                  before anything else opens.
+                  <span className="font-mono font-semibold">{DEFAULT_PASSWORD}</span>. Changing it is optional.
                 </p>
               </div>
 
