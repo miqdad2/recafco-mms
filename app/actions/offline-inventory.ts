@@ -1,5 +1,6 @@
 "use server";
 
+import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { revalidatePath } from "next/cache";
 
 import { requirePermission, requireUser } from "@/lib/auth/context";
@@ -38,7 +39,7 @@ export type OfflineMovementState =
   // it matched an existing category) back to the client for the success
   // message — every other action leaves it undefined, which is a no-op here
   // since the field is optional.
-  | { ok: true; category?: string }
+  | { ok: true; category?: string; receiptId?: string }
   // Required Materials Inventory Matching Unit 5, Task 8: `existingMaterialKey`
   // is set only for the duplicate-material error on Add New Material / Add
   // Opening Stock, so the form can offer "View Existing" / "Receive More"
@@ -544,6 +545,7 @@ export async function receiveOfflineMaterialAction(
 ): Promise<OfflineMovementState> {
   // requireOfflineInventoryManage may call redirect() — must be outside try/catch
   const context = await requireOfflineInventoryManage();
+  let receiptId: string | undefined;
 
   try {
     const movementDate  = toNullable(String(formData.get("movement_date") ?? ""));
@@ -571,7 +573,7 @@ export async function receiveOfflineMaterialAction(
       return { ok: false, error: "Category is required." };
     }
     // Job Card Deletion: never link a store movement to a deleted Job Card.
-    if (woIdRaw && !(await prisma.work_orders.findFirst({ where: { id: woIdRaw, deleted_at: null }, select: { id: true } }))) {
+    if (woIdRaw && !(await prisma.work_orders.findFirst({ where: { id: woIdRaw, deleted_at: null, ...getWorkOrderVisibilityFilter(context) }, select: { id: true } }))) {
       return { ok: false, error: "The linked Job Card was not found or has been deleted." };
     }
 
@@ -614,6 +616,7 @@ export async function receiveOfflineMaterialAction(
       },
     });
 
+    receiptId = created.id;
     await Promise.all([
       emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_RECEIVED, created.id, context.userId),
       woIdRaw ? emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_UPDATED, woIdRaw, context.userId) : Promise.resolve(),
@@ -668,7 +671,7 @@ export async function receiveOfflineMaterialAction(
   }
 
   revalidatePath("/store/offline-inventory");
-  return { ok: true };
+  return { ok: true, receiptId };
 }
 
 // ── Issue Material ────────────────────────────────────────────────────────────

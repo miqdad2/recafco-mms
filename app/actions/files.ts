@@ -18,6 +18,7 @@ import {
   type PrivateFileBucket,
 } from "@/lib/files/validation";
 import { notifyByEvent } from "@/lib/notifications/service";
+import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { prisma } from "@/lib/db/prisma";
 import { logSystemError } from "@/lib/errors/logging";
 
@@ -136,7 +137,7 @@ async function canUploadWorkOrder(workOrderId: string) {
   // Entity existence check — prevents uploads to non-existent records.
   let wo: { id: string } | null = null;
   try {
-    wo = await prisma.work_orders.findFirst({ where: { id: workOrderId, deleted_at: null }, select: { id: true } });
+    wo = await prisma.work_orders.findFirst({ where: { id: workOrderId, deleted_at: null, ...getWorkOrderVisibilityFilter(context) }, select: { id: true } });
   } catch (error) {
     // fail-closed: deny on DB error — but a DB failure denying every upload
     // silently gave IT no way to tell "genuinely not found" apart from "DB
@@ -234,7 +235,7 @@ export async function uploadWorkOrderFileAction(formData: FormData) {
 
   const result = await uploadPrivateFile("work-order-files", workOrderId, file);
   if (result.error || !result.path)
-    redirect(`/maintenance/work-orders/${workOrderId}?error=file-upload-failed`);
+    redirect(`/maintenance/work-orders/${workOrderId}?error=${encodeURIComponent(result.error ?? "file-upload-failed")}`);
 
   try {
     await prisma.work_order_attachments.create({
@@ -426,7 +427,7 @@ export async function uploadAssetFileAction(formData: FormData) {
   if (!file) redirect(`/assets/${assetId}?error=no-file`);
 
   const result = await uploadPrivateFile("asset-files", assetId, file);
-  if (result.error || !result.path) redirect(`/assets/${assetId}?error=file-upload-failed`);
+  if (result.error || !result.path) redirect(`/assets/${assetId}?error=${encodeURIComponent(result.error ?? "file-upload-failed")}`);
 
   try {
     await prisma.asset_documents.create({
@@ -531,7 +532,7 @@ export async function uploadPurchaseFileAction(formData: FormData) {
 
   const result = await uploadPrivateFile("purchase-files", purchaseRequestId, file);
   if (result.error || !result.path)
-    redirect(`/purchase/requests/${purchaseRequestId}?error=file-upload-failed`);
+    redirect(`/purchase/requests/${purchaseRequestId}?error=${encodeURIComponent(result.error ?? "file-upload-failed")}`);
 
   try {
     await prisma.purchase_requests.update({
@@ -593,7 +594,7 @@ export async function deleteWorkOrderAttachmentAction(formData: FormData) {
 
   // A closed Job Card (or one waiting for the Manager's closure decision)
   // keeps its evidence: only the Manager / Super Admin may remove a file then.
-  const card = await prisma.work_orders.findUnique({ where: { id: workOrderId }, select: { status: true } });
+  const card = await prisma.work_orders.findFirst({ where: { id: workOrderId, ...getWorkOrderVisibilityFilter(context) }, select: { status: true } });
   if ((card?.status === "Closed" || card?.status === "Closure Requested") && !isManagerRole(context)) {
     redirect(`/maintenance/work-orders/${workOrderId}?tab=attachments&error=attachment-locked`);
   }
@@ -658,7 +659,7 @@ export async function uploadPartsRequestAttachmentAction(formData: FormData) {
   // existing file-serving access check (entityId = work_order_id) applies.
   const result = await uploadPrivateFile("work-order-files", pr.work_order_id, file);
   if (result.error || !result.path)
-    redirect(`/store/parts-requests/${partsRequestId}?error=file-upload-failed`);
+    redirect(`/store/parts-requests/${partsRequestId}?error=${encodeURIComponent(result.error ?? "file-upload-failed")}`);
 
   let recorded = true;
   try {
@@ -730,4 +731,26 @@ export async function deletePartsRequestAttachmentAction(formData: FormData) {
 
   revalidatePath(`/store/parts-requests/${partsRequestId}`);
   redirect(`/store/parts-requests/${partsRequestId}`);
+}
+
+// Read-only recovery for a tab closed after commit but before the response.
+// This never creates a record or grants upload access.
+export async function findAttachmentParent(kind: string, submission: string) {
+  const actor = await requireUser();
+  if (!uuid.safeParse(submission).success) return null;
+  const where = { client_submission_id: submission, created_by: actor.userId };
+  const visible = { deleted_at: null, ...getWorkOrderVisibilityFilter(actor) };
+  if (kind === "new-job") {
+    const job = await prisma.work_orders.findFirst({
+      where: { ...visible, ...where }, select: { id: true, work_order_number: true },
+    });
+    if (job) return { parent: job.id, label: "Job Card saved · " + (job.work_order_number ?? job.id) };
+  }
+  if (kind === "new-materials") {
+    const mr = await prisma.parts_requests.findFirst({
+      where: { ...where, work_orders: visible }, select: { id: true, parts_request_number: true },
+    });
+    if (mr) return { parent: mr.id, label: "Materials Request saved · " + (mr.parts_request_number ?? mr.id) };
+  }
+  return null;
 }

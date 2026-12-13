@@ -436,10 +436,10 @@ export async function createJobCardFromForm(
   };
 
   const replay = async (): Promise<JobCardCreateResponse | null> => {
-    const existing = await loadSummary({ client_submission_id: submissionId });
+    const existing = await loadSummary({ client_submission_id: submissionId, deleted_at: null, ...getWorkOrderVisibilityFilter(context) });
     if (!existing) return null;
     // Only the original submitter's own retry is answered with it.
-    const owner = await prisma.work_orders.findUnique({ where: { id: existing.id }, select: { created_by: true } });
+    const owner = await prisma.work_orders.findFirst({ where: { id: existing.id, ...getWorkOrderVisibilityFilter(context) }, select: { created_by: true } });
     if (owner?.created_by !== context.userId) {
       logJobCardAttempt(logBase, { outcome: "failed", category: "bad_request", field: "submission_id" });
       return {
@@ -489,8 +489,8 @@ export async function createJobCardFromForm(
       // Same-submission requests queue here; the second one then sees the
       // first one's committed Job Card below.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`job-card-submission:${submissionId}`}, 0))`;
-      const duplicate = await tx.work_orders.findUnique({
-        where: { client_submission_id: submissionId },
+      const duplicate = await tx.work_orders.findFirst({
+        where: { client_submission_id: submissionId, ...getWorkOrderVisibilityFilter(context) },
         select: { id: true, work_order_number: true },
       });
       if (duplicate) return { id: duplicate.id, number: duplicate.work_order_number, replayed: true };
@@ -568,7 +568,7 @@ export async function createJobCardFromForm(
   revalidatePath("/dashboard");
   revalidatePath("/technician/jobs");
 
-  const summary = (await loadSummary({ id: created.id }).catch(() => null)) ?? {
+  const summary = (await loadSummary({ id: created.id, ...getWorkOrderVisibilityFilter(context) }).catch(() => null)) ?? {
     id: created.id,
     number: created.number,
     status: prepared.createStatus,

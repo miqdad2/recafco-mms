@@ -13,20 +13,22 @@ test("attachment settings respect the ceiling and leave imports independent", ()
     assert.equal(effectiveMaxFileBytes(setting), 10 * MB);
   }
   assert.equal(effectiveMaxFileBytes(3), 3 * MB);
-  assert.equal(effectiveMaxFileBytes(100), 25 * MB);
+  assert.equal(effectiveMaxFileBytes(101), 100 * MB);
   assert.equal(IMPORT_FILE_POLICY.maxFileBytes, 10 * MB);
   const check = (size: number, type = "image/jpeg") => checkAttachmentFile({ size, type }, { maxFileBytes: 100 * MB });
-  assert.equal(check(25 * MB), null);
-  assert.ok(check(25 * MB + 1));
+  assert.equal(check(100 * MB), null);
+  assert.ok(check(100 * MB + 1));
   assert.ok(check(0));
   assert.ok(check(1, "text/html"));
 });
 
-test("batch limits include exactly 20 files and 200 MB", () => {
-  const files = Array.from({ length: 20 }, () => ({ size: 10 * MB }));
+test("batch limits include exactly 20 files and 500 MB", () => {
+  const files = Array.from({ length: 20 }, () => ({ size: 25 * MB }));
   assert.equal(checkAttachmentBatch(files), null);
   assert.ok(checkAttachmentBatch(Array(21).fill({ size: 1 })));
-  files[0].size++;
+  files[0].size--;
+  assert.equal(checkAttachmentBatch(files), null);
+  files[0].size += 2;
   assert.ok(checkAttachmentBatch(files));
 });
 
@@ -62,5 +64,25 @@ test("failed inserts clean up only the new file and collisions preserve the orig
   } finally {
     process.chdir(cwd);
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("large uploads fail closed without explicit scanner coverage", async () => {
+  const { scanCeiling, scanUpload } = await import("@/lib/files/upload-scan");
+  const original = process.env;
+  try {
+    process.env = { ...original };
+    delete process.env.MMS_CLAMD_PORT;
+    delete process.env.MMS_VERIFIED_SCAN_MB;
+    assert.equal(scanCeiling(), 25 * MB);
+    await assert.rejects(scanUpload("unused", 26 * MB), /not confirmed/);
+    process.env.MMS_CLAMD_PORT = "3310";
+    assert.equal(scanCeiling(), 0);
+    process.env.MMS_VERIFIED_SCAN_MB = "80";
+    assert.equal(scanCeiling(), 80 * MB);
+    process.env.MMS_VERIFIED_SCAN_MB = "110";
+    assert.equal(scanCeiling(), 100 * MB);
+  } finally {
+    process.env = original;
   }
 });

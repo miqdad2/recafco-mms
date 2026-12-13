@@ -170,6 +170,30 @@ async function requireReceiveIssuePermission() {
 
 // ── Parts request actions ────────────────────────────────────────────────────
 
+// The wizard needs the confirmed ID before starting its attachment queue.
+// Keep the redirecting action below for existing non-wizard callers.
+export async function saveMaterialsWizard(formData: FormData, submissionId: string) {
+  const context = await requirePartsRequestCreator();
+  const workOrderId = idFrom(formData, "work_order_id");
+  if (!z.string().uuid().safeParse(submissionId).success) return { error: "Reopen the request form." };
+  try {
+    const parsed = await parseItems(formData, canEnterMaterialRequestPrice(context), isManagerRole(context));
+    if ("error" in parsed) return { validation: true, error: parsed.error ?? "Check the requested materials." };
+    if (!parsed.items.length) return { validation: true, error: "Add at least one material." };
+    const request = await createPartsRequest(context, {
+      workOrderId, remarks: String(formData.get("remarks") ?? ""), items: parsed.items,
+    }, submissionId);
+    revalidatePath(`/maintenance/work-orders/${workOrderId}`);
+    revalidatePath("/maintenance/work-orders");
+    revalidatePath("/dashboard");
+    revalidatePath("/store/parts-requests");
+    return { id: request.partsRequestId, number: request.partsRequestNumber };
+  } catch (error) {
+    await logSystemError(errorToLogInput(error, "saveMaterialsWizard", context.userId, { entityType: "work_order", entityId: workOrderId }));
+    return { error: safeErrorMessage(error) };
+  }
+}
+
 export async function createPartsRequestAction(formData: FormData) {
   const context = await requirePartsRequestCreator();
   const workOrderId = idFrom(formData, "work_order_id");

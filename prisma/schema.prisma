@@ -67,6 +67,7 @@ model approvals {
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model asset_documents {
+  client_upload_id String? @unique @db.Uuid
   id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   asset_id      String   @db.Uuid
   document_type String
@@ -574,6 +575,7 @@ model parts_request_items {
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model parts_requests {
+  client_submission_id String? @unique @db.Uuid
   id                                             String                        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   parts_request_number                           String?                       @unique
   department_id                                  String?                       @db.Uuid
@@ -625,6 +627,7 @@ model permissions {
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model profiles {
+  attachment_uploads attachment_uploads[]
   id                                                                String                        @id @db.Uuid
   full_name                                                         String
   employee_number                                                   String?
@@ -805,6 +808,7 @@ model work_order_assignments {
 
 /// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
 model work_order_attachments {
+  client_upload_id String? @unique @db.Uuid
   id              String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   work_order_id   String      @db.Uuid
   attachment_type String
@@ -818,6 +822,7 @@ model work_order_attachments {
 }
 
 model parts_request_attachments {
+  client_upload_id String? @unique @db.Uuid
   id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   parts_request_id String         @db.Uuid
   work_order_id    String?        @db.Uuid
@@ -1854,4 +1859,19 @@ model opening_stock_row_events {
   created_at  DateTime @default(now()) @db.Timestamptz(6)
 
   @@index([row_id, created_at], map: "idx_opening_stock_row_events_row")
+}
+
+model attachment_uploads {
+  id          String   @id @db.Uuid
+  batch_id    String   @db.Uuid
+  actor_id    String   @db.Uuid
+  parent_id   String   @db.Uuid
+  kind        String
+  fingerprint String
+  file_size   Int
+  file_path   String
+  created_at  DateTime @default(now()) @db.Timestamptz(6)
+  actor       profiles @relation(fields: [actor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([batch_id])
 }

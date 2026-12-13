@@ -61,14 +61,30 @@ function assertCanCreatePartsRequest(context: CurrentUserContext) {
 
 export async function createPartsRequest(
   context: CurrentUserContext,
-  input: CreatePartsRequestInput
+  input: CreatePartsRequestInput,
+  submissionId?: string
 ): Promise<PartsRequestResult> {
   assertCanCreatePartsRequest(context);
 
   const inner = await withBackendTransaction(context.userId, async (tx) => {
-    const workOrder = await findWorkOrderForPartsRequest(tx, input.workOrderId);
+    const workOrder = await findWorkOrderForPartsRequest(tx, input.workOrderId, context);
     if (!workOrder) {
       throw new AppError("Work order not found.", { code: "NOT_FOUND" });
+    }
+    // The Job Card activity lock serializes creation for this parent.
+    // Replay before the active-request guard, without side effects.
+    if (submissionId) {
+      const prior = await tx.parts_requests.findUnique({ where: { client_submission_id: submissionId } });
+      if (prior) {
+        if (prior.created_by !== context.userId || prior.work_order_id !== input.workOrderId) {
+          throw new AppError("This submission is not available.", { code: "FORBIDDEN" });
+        }
+        return {
+          replay: true, partsRequestId: prior.id, partsRequestNumber: prior.parts_request_number,
+          status: prior.status, workOrderId: prior.work_order_id, requestedBy: prior.requested_by,
+          jobCardNumber: workOrder.work_order_number, recipients: [],
+        };
+      }
     }
     await assertNoActiveDuplicateMaterialsRequest(tx, input.workOrderId);
 
@@ -85,6 +101,7 @@ export async function createPartsRequest(
 
     const request = await tx.parts_requests.create({
       data: {
+        client_submission_id: submissionId,
         work_order_id: input.workOrderId,
         asset_id: workOrder.asset_id,
         department_id: workOrder.requested_by_department_id,
@@ -133,6 +150,7 @@ export async function createPartsRequest(
     );
 
     return {
+      replay: false,
       partsRequestId: request.id,
       partsRequestNumber: request.parts_request_number,
       status: request.status,
@@ -143,7 +161,8 @@ export async function createPartsRequest(
     };
   });
 
-  const { recipients, jobCardNumber, ...result } = inner;
+  const { recipients, jobCardNumber, replay, ...result } = inner;
+  if (replay) return result;
 
   await Promise.all([
     notifyWorkflowEvent({

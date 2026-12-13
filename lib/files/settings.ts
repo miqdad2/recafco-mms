@@ -1,6 +1,7 @@
 import "server-only";
 
 import { prisma } from "@/lib/db/prisma";
+import { scanCeiling } from "./upload-scan";
 import { effectiveMaxFileBytes } from "@/lib/files/upload-policy";
 import { ALLOWED_PRIVATE_FILE_TYPES, MAX_PRIVATE_FILE_SIZE } from "@/lib/files/validation";
 
@@ -24,13 +25,13 @@ export async function getFileSecuritySettings(): Promise<FileSecuritySettings> {
     return {
       // Admin Settings chooses the per-file limit, capped at the policy
       // ceiling (lib/files/upload-policy.ts) whatever value is stored.
-      maxUploadSizeBytes: effectiveMaxFileBytes(data.max_upload_size_mb),
+      maxUploadSizeBytes: Math.min(effectiveMaxFileBytes(data.max_upload_size_mb), scanCeiling()),
       signedUrlExpirySeconds: Math.min(3600, Math.max(60, expiry)),
       allowedFileTypes: [...ALLOWED_PRIVATE_FILE_TYPES]
     };
   } catch {
     return {
-      maxUploadSizeBytes: MAX_PRIVATE_FILE_SIZE,
+      maxUploadSizeBytes: Math.min(MAX_PRIVATE_FILE_SIZE, scanCeiling()),
       signedUrlExpirySeconds: 300,
       allowedFileTypes: [...ALLOWED_PRIVATE_FILE_TYPES]
     };

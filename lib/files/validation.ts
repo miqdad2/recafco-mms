@@ -23,7 +23,7 @@ export function validatePrivateFile(file: File) {
 
 /**
  * Size and declared type of an ordinary attachment. The limit passed in is
- * never allowed above the policy ceiling (25 MB).
+ * never allowed above the policy ceiling (100 MB).
  */
 export function validatePrivateFileWithOptions(
   file: File,

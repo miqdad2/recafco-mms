@@ -1,10 +1,6 @@
-// Shared between client wizard components and server actions — plain data only.
+import { ATTACHMENT_POLICY } from "@/lib/files/upload-policy";
 
-// File rows in the current single-request wizards (New Job Card, Materials
-// Request). Stays 5 while those files travel inside one request (60 MB
-// limit); the policy batch limit (lib/files/upload-policy.ts, 20 files /
-// 200 MB) applies once files are uploaded one by one.
-export const MAX_ATTACHMENT_ROWS = 5;
+export const MAX_ATTACHMENT_ROWS = ATTACHMENT_POLICY.maxFilesPerBatch;
 
 export { ATTACHMENT_ACCEPT as ATTACHMENT_FILE_ACCEPT } from "@/lib/files/upload-policy";
 

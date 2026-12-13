@@ -150,5 +150,6 @@ export const config = {
   // being redirected to the /login page's HTML by updateSession() below,
   // which the browser then failed to parse as JSON ("Manifest: Line 1,
   // column 1, Syntax error").
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"]
+  // This exact raw-body endpoint authenticates in the route. Proxy cloning truncates at 60 MB.
+  matcher: ["/((?!api/attachments/?$|_next/static|_next/image|favicon.ico|manifest.webmanifest|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)"]
 };

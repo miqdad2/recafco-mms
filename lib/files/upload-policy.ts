@@ -36,16 +36,17 @@ export const ATTACHMENT_POLICY = {
    * Hard ceiling for one file. Admin Settings (app_settings.max_upload_size_mb)
    * chooses the per-file limit, but never above this.
    */
-  maxFileBytesCeiling: 25 * BYTES_PER_MB,
+  maxFileBytesCeiling: 100 * BYTES_PER_MB,
   /**
    * Per-file limit used when Admin Settings has no usable value or cannot be
    * read. Equal to the limit in force before this policy existed.
    */
   defaultMaxFileBytes: 10 * BYTES_PER_MB,
+  largeFileThreshold: 25 * BYTES_PER_MB,
   /** Files in one upload section / batch (not a lifetime limit per record). */
   maxFilesPerBatch: 20,
   /** Total size of one batch. */
-  maxBatchBytes: 200 * BYTES_PER_MB,
+  maxBatchBytes: 500 * BYTES_PER_MB,
 } as const;
 
 /** Highest value Admin Settings accepts for "max upload size (MB)". */

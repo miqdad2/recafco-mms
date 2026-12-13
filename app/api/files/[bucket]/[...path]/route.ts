@@ -1,9 +1,10 @@
+import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
 
 import { writeAuditLog } from "@/lib/audit/log";
 import { getCurrentUserContext, type CurrentUserContext } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
-import { readPrivateFile } from "@/lib/files/local-storage";
+import { openPrivateFile } from "@/lib/files/local-storage";
 import { PRIVATE_FILE_BUCKETS, type PrivateFileBucket } from "@/lib/files/validation";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import type { PermissionKey } from "@/types/database";
@@ -85,7 +86,7 @@ async function canAccessWorkOrder(entityId: string, context: CurrentUserContext)
 /** asset-files: any user with assets.view permission can access asset documents. */
 async function canAccessAsset(entityId: string, permissions: PermissionKey[]): Promise<boolean> {
   if (!permissions.includes("assets.view")) return false;
-  const asset = await prisma.assets.findFirst({ where: { id: entityId }, select: { id: true } });
+  const asset = await prisma.assets.findFirst({ where: { id: entityId, deleted_at: null }, select: { id: true } });
   return !!asset;
 }
 
@@ -172,10 +173,16 @@ export async function GET(request: Request, { params }: FileRouteProps) {
     }
   }
 
+  // A replaced purchase slot no longer authorizes its previous URL.
+  if (bucket === "purchase-files" && (!isUuid(entityId) || !await prisma.purchase_requests.findFirst({
+    where: { id: entityId, OR: [{ quotation_file_path: storagePath }, { invoice_file_path: storagePath }, { delivery_note_file_path: storagePath }] },
+    select: { id: true },
+  }))) return NextResponse.json({ error: "Not found." }, { status: 404 });
+
   // 4. Read file from local storage.
-  let file: Buffer;
+  let file;
   try {
-    file = await readPrivateFile(bucket, storagePath);
+    file = await openPrivateFile(bucket, storagePath);
   } catch {
     return NextResponse.json({ error: "Not found." }, { status: 404 });
   }
@@ -196,10 +203,11 @@ export async function GET(request: Request, { params }: FileRouteProps) {
     }).catch(() => {});
   }
 
-  return new NextResponse(new Uint8Array(file), {
+  return new NextResponse(Readable.toWeb(file.createReadStream(), { strategy: { highWaterMark: 2 } }) as ReadableStream<Uint8Array>, {
     headers: {
       "Content-Type": mimeTypeFor(storagePath),
-      "Cache-Control": "private, max-age=60"
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff"
     }
   });
 }
