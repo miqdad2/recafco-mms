@@ -14,6 +14,7 @@ import { requirePermission, requireUser } from "@/lib/auth/context";
 import { hashPassword } from "@/lib/auth/password";
 import { writeAuditLog } from "@/lib/audit/log";
 import { prisma } from "@/lib/db/prisma";
+import { MAX_UPLOAD_SIZE_SETTING_MB } from "@/lib/files/upload-policy";
 import { notifyByEvent } from "@/lib/notifications/service";
 import { emitRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { ACCOUNT_TYPE_SLUGS } from "@/lib/users/account-types";
@@ -82,7 +83,8 @@ const settingsSchema = z.object({
   notification_retention_days: z.coerce.number().int().min(30).max(3650).default(180),
   notification_poll_interval_seconds: z.coerce.number().int().min(15).max(3600).default(45),
   force_critical_notifications: checkbox.default(true),
-  max_upload_size_mb: z.coerce.number().int().min(1).max(100).default(10),
+  // Never above the attachment policy ceiling (lib/files/upload-policy.ts).
+  max_upload_size_mb: z.coerce.number().int().min(1).max(MAX_UPLOAD_SIZE_SETTING_MB).default(10),
   signed_url_expiry_seconds: z.coerce.number().int().min(60).max(3600).default(300)
 });
 

@@ -25,6 +25,7 @@ import {
 import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/shared/transaction";
 import { emitOfflineInventoryRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { MATERIAL_CATEGORIES, OTHER_CATEGORY, normalizeCategory, type BalanceItem } from "@/components/store/offline-inventory-types";
+import { IMPORT_FILE_POLICY, IMPORT_FILE_TOO_LARGE_MESSAGE } from "@/lib/files/upload-policy";
 import {
   buildBalanceKey,
   getLastUnitCostsForIdentities,
@@ -260,7 +261,7 @@ export type MaterialImportPreview = {
   categoryResolutions: MaterialCategoryResolutions;
 };
 
-const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_IMPORT_FILE_BYTES = IMPORT_FILE_POLICY.maxFileBytes;
 const MAX_IMPORT_COLUMNS = 26;
 
 function columnLetter(n: number): string {
@@ -305,7 +306,7 @@ async function readUploadedWorkbook(file: unknown): Promise<{ workbook: ExcelJS.
     throw new AppError("Choose an Excel file to import.", { code: "VALIDATION_ERROR" });
   }
   if (file.size > MAX_IMPORT_FILE_BYTES) {
-    throw new AppError("File too large. Maximum 10 MB.", { code: "VALIDATION_ERROR" });
+    throw new AppError(IMPORT_FILE_TOO_LARGE_MESSAGE, { code: "VALIDATION_ERROR" });
   }
   if (!file.name.toLowerCase().endsWith(".xlsx")) {
     throw new AppError("Use an Excel .xlsx file. Older .xls files must be saved as .xlsx first.", { code: "VALIDATION_ERROR" });

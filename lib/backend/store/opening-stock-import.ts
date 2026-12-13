@@ -13,6 +13,7 @@ import { MATERIAL_MASTER_IMPORT_LOCK_KEY, cellText } from "@/lib/backend/store/m
 import { emitOfflineInventoryRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { OTHER_CATEGORY, normalizeCategory } from "@/components/store/offline-inventory-types";
 import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
+import { IMPORT_FILE_POLICY, IMPORT_FILE_TOO_LARGE_MESSAGE } from "@/lib/files/upload-policy";
 import {
   CLASSIFICATION_LABELS,
   DecisionError,
@@ -59,7 +60,7 @@ import {
 type Db = Prisma.TransactionClient | typeof prisma;
 
 const IMPORT_LOCK_KEY = "offline_inventory_opening_stock_import";
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = IMPORT_FILE_POLICY.maxFileBytes;
 const HEADER_SEARCH_ROWS = 10;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -89,7 +90,7 @@ const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).
 
 async function readOpeningStockFile(file: unknown): Promise<ParsedFile> {
   if (!(file instanceof File) || file.size === 0) throw new AppError("Choose an Excel file to import.", { code: "VALIDATION_ERROR" });
-  if (file.size > MAX_FILE_BYTES) throw new AppError("File too large. Maximum 10 MB.", { code: "VALIDATION_ERROR" });
+  if (file.size > MAX_FILE_BYTES) throw new AppError(IMPORT_FILE_TOO_LARGE_MESSAGE, { code: "VALIDATION_ERROR" });
   if (!file.name.toLowerCase().endsWith(".xlsx")) {
     throw new AppError("Use an Excel .xlsx file. Older .xls files must be saved as .xlsx first.", { code: "VALIDATION_ERROR" });
   }

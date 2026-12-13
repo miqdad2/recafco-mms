@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
+import { MAX_UPLOAD_SIZE_SETTING_MB } from "@/lib/files/upload-policy";
 
 export default async function SettingsPage() {
   await requirePermission("admin.settings.manage");
@@ -60,7 +61,8 @@ export default async function SettingsPage() {
             <div className="mt-4 grid gap-4 md:grid-cols-2">
               <label className="block">
                 <span className="text-sm font-semibold">Max upload size (MB)</span>
-                <input className="focus-ring mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2" type="number" min="1" max="100" name="max_upload_size_mb" defaultValue={settings?.max_upload_size_mb ?? 10} required />
+                <input className="focus-ring mt-1 w-full rounded-md border border-[#E5E7EB] px-3 py-2" type="number" min="1" max={MAX_UPLOAD_SIZE_SETTING_MB} name="max_upload_size_mb" defaultValue={Math.min(settings?.max_upload_size_mb ?? 10, MAX_UPLOAD_SIZE_SETTING_MB)} required />
+                <span className="mt-1 block text-xs text-[#4B5563]">Per file, for attachments. Up to {MAX_UPLOAD_SIZE_SETTING_MB} MB.</span>
               </label>
               <label className="block">
                 <span className="text-sm font-semibold">Signed URL expiry (seconds)</span>

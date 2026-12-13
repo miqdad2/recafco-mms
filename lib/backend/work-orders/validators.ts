@@ -33,9 +33,7 @@ export const technicianAssignmentSchema = z.object({
 export const technicianUpdateSchema = z.object({
   workOrderId: workOrderIdSchema,
   note: z.string().trim().min(2).max(1200),
-  laborHours: z.coerce.number().min(0).max(100),
-  photoFileName: z.string().trim().max(1000).optional(),
-  photoFilePath: z.string().trim().max(1000).optional()
+  laborHours: z.coerce.number().min(0).max(100)
 });
 
 export type TechnicianAssignmentInput = z.infer<typeof technicianAssignmentSchema>;

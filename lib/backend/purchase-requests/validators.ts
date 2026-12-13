@@ -40,9 +40,7 @@ export const updatePurchaseWorkflowSchema = z.object({
   purchaseRequestId: purchaseRequestIdSchema,
   supplier: z.string().trim().max(200).optional(),
   status: purchaseWorkflowStatusSchema,
-  purchaseOfficerNotes: z.string().trim().max(2000).optional(),
-  quotationFileName: z.string().trim().max(255).optional(),
-  quotationFilePath: z.string().trim().max(500).optional()
+  purchaseOfficerNotes: z.string().trim().max(2000).optional()
 });
 
 export const receivePurchaseSchema = z.object({

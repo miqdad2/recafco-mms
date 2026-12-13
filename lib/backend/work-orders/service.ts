@@ -839,9 +839,9 @@ export async function addTechnicianUpdate(context: CurrentUserContext, input: Te
         work_order_id: input.workOrderId,
         technician_id: context.userId,
         note: input.note,
-        labor_hours: input.laborHours,
-        photo_file_name: input.photoFileName || null,
-        photo_file_path: input.photoFilePath || null
+        labor_hours: input.laborHours
+        // Photos are uploaded through the Job Card file upload (validated,
+        // stored by the server). A file path is never taken from the form.
       }
     });
 
@@ -858,24 +858,11 @@ export async function addTechnicianUpdate(context: CurrentUserContext, input: Te
       });
     }
 
-    if (input.photoFileName && input.photoFilePath) {
-      await tx.work_order_attachments.create({
-        data: {
-          work_order_id: input.workOrderId,
-          attachment_type: "Technician Photo",
-          file_name: input.photoFileName,
-          file_path: input.photoFilePath,
-          uploaded_by: context.userId
-        }
-      });
-    }
-
     return {
       workOrderId: existing.id,
       workOrderNumber: existing.work_order_number,
       status: existing.status,
       createdBy: existing.created_by,
-      photoUploaded: Boolean(input.photoFileName && input.photoFilePath),
       laborHours: input.laborHours
     };
   });
@@ -903,17 +890,6 @@ export async function addTechnicianUpdate(context: CurrentUserContext, input: Te
       metadata: { labor_hours: result.laborHours, job_card_number: result.workOrderNumber ?? "Job Card" },
       actionUrl: `/maintenance/work-orders/${result.workOrderId}`
     }),
-    result.photoUploaded
-      ? notifyWorkflowEvent({
-          eventKey: "technician.photo_uploaded",
-          entityType: "work_order",
-          entityId: result.workOrderId,
-          actorId: context.userId,
-          recipientUserIds: recipients,
-          metadata: { work_order_id: result.workOrderId, job_card_number: result.workOrderNumber ?? "Job Card" },
-          actionUrl: `/maintenance/work-orders/${result.workOrderId}`
-        })
-      : Promise.resolve(),
     auditWorkflow(context, "work_order.technician_update", result, "Added technician update to work order", { laborHours: result.laborHours }),
     emitJobCardRealtimeEvent(REALTIME_EVENTS.TECHNICIAN_JOB_UPDATED, result.workOrderId, context.userId)
   ]);

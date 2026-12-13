@@ -6,8 +6,10 @@ import { z } from "zod";
 
 import { requirePermission, requireUser } from "@/lib/auth/context";
 import { writeAuditLog } from "@/lib/audit/log";
-import { savePrivateFile } from "@/lib/files/local-storage";
-import { validatePrivateFileWithOptions, ALLOWED_PRIVATE_FILE_TYPES, MAX_PRIVATE_FILE_SIZE, pickUploadedFile } from "@/lib/files/validation";
+import { savePrivateFileThenRecord } from "@/lib/files/local-storage";
+import { getFileSecuritySettings } from "@/lib/files/settings";
+import { validatePrivateFileWithOptions, pickUploadedFile } from "@/lib/files/validation";
+import { checkAttachmentBatch } from "@/lib/files/upload-policy";
 import { parsePendingAttachments, saveAttachmentBatch } from "@/lib/files/attachment-form";
 import { MAX_ATTACHMENT_ROWS } from "@/lib/files/attachment-constants";
 import {
@@ -185,6 +187,8 @@ export async function createPartsRequestAction(formData: FormData) {
 
   // Attachments step — optional, files ride along in this same multipart submission.
   const pendingAttachments = parsePendingAttachments(formData, "pr_attachment", MAX_ATTACHMENT_ROWS);
+  const attachmentBatchProblem = checkAttachmentBatch(pendingAttachments.map((a) => a.file));
+  if (attachmentBatchProblem) redirect(`/maintenance/work-orders/${workOrderId}?error=${encodeURIComponent(attachmentBatchProblem)}`);
 
   let targetPath = `/maintenance/work-orders/${workOrderId}`;
   try {
@@ -198,10 +202,10 @@ export async function createPartsRequestAction(formData: FormData) {
     // upload failure never rolls back the materials request itself.
     let attachmentUploadFailed = false;
     if (pendingAttachments.length) {
-      const savedAttachments = await saveAttachmentBatch("work-order-files", workOrderId, pendingAttachments);
-      if (savedAttachments.length) {
+      // A failed insert removes the files this call stored, then throws.
+      const savedAttachments = await saveAttachmentBatch("work-order-files", workOrderId, pendingAttachments, async (files) => {
         await prisma.parts_request_attachments.createMany({
-          data: savedAttachments.map((a) => ({
+          data: files.map((a) => ({
             parts_request_id: result.partsRequestId,
             work_order_id: workOrderId,
             attachment_type: a.category,
@@ -212,6 +216,8 @@ export async function createPartsRequestAction(formData: FormData) {
             uploaded_by: context.userId,
           })),
         });
+      }).catch(() => []);
+      if (savedAttachments.length) {
         for (const a of savedAttachments) {
           await writeAuditLog({
             actorId: context.userId,
@@ -589,27 +595,29 @@ export async function receiveMaterialsForRequestAction(formData: FormData) {
     const attachmentFile = pickUploadedFile(formData, "attachment_file");
     if (attachmentFile) {
       const attachmentType = String(formData.get("attachment_type") ?? "").trim() || "Received Material Photo";
+      const settings = await getFileSecuritySettings();
       const validationErr = validatePrivateFileWithOptions(attachmentFile, {
-        maxSizeBytes: MAX_PRIVATE_FILE_SIZE,
-        allowedTypes: ALLOWED_PRIVATE_FILE_TYPES,
+        maxSizeBytes: settings.maxUploadSizeBytes,
+        allowedTypes: settings.allowedFileTypes,
       });
       if (validationErr) {
         attachmentUploadFailed = true;
       } else {
         try {
-          const filePath = await savePrivateFile("work-order-files", request.work_order_id, attachmentFile);
-          await prisma.parts_request_attachments.create({
-            data: {
-              parts_request_id: requestId,
-              work_order_id: request.work_order_id,
-              attachment_type: attachmentType,
-              file_name: attachmentFile.name,
-              file_path: filePath,
-              content_type: attachmentFile.type,
-              file_size: attachmentFile.size,
-              uploaded_by: context.userId,
-            },
-          });
+          await savePrivateFileThenRecord("work-order-files", request.work_order_id, attachmentFile, (filePath) =>
+            prisma.parts_request_attachments.create({
+              data: {
+                parts_request_id: requestId,
+                work_order_id: request.work_order_id,
+                attachment_type: attachmentType,
+                file_name: attachmentFile.name,
+                file_path: filePath,
+                content_type: attachmentFile.type,
+                file_size: attachmentFile.size,
+                uploaded_by: context.userId,
+              },
+            })
+          );
           await writeAuditLog({
             actorId: context.userId,
             action: "file.upload",
@@ -699,9 +707,7 @@ export async function updatePurchaseRequestAction(formData: FormData) {
         purchaseRequestId: id,
         status: formData.get("status"),
         supplier: formData.get("supplier") || undefined,
-        purchaseOfficerNotes: formData.get("purchase_officer_notes") || undefined,
-        quotationFileName: formData.get("quotation_file_name") || undefined,
-        quotationFilePath: formData.get("quotation_file_path") || undefined
+        purchaseOfficerNotes: formData.get("purchase_officer_notes") || undefined
       })
     );
     revalidatePath(`/purchase/requests/${result.purchaseRequestId}`);

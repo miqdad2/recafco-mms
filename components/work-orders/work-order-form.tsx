@@ -56,7 +56,6 @@ export function WorkOrderForm({
   preselectedAsset = null,
   laborRows = [],
   materialRows = [],
-  attachmentRows = [],
   requiredPartRows = [],
   cancelHref
 }: {
@@ -68,7 +67,6 @@ export function WorkOrderForm({
   preselectedAsset?: FullAssetOption | null;
   laborRows?: FormRecord[];
   materialRows?: FormRecord[];
-  attachmentRows?: FormRecord[];
   requiredPartRows?: FormRecord[];
 }) {
   const isNew = !workOrder?.id;
@@ -621,17 +619,6 @@ export function WorkOrderForm({
         <input type="hidden" name="notes" value={typeof workOrder?.notes === "string" ? workOrder.notes : ""} />
       </FormSection>
 
-      <FormSection title="Attachment Metadata Foundation" description="Private file upload flow is completed later; record file references now if needed.">
-        {[0, 1].map((index) => (
-          <div key={index} className="rounded-md border border-[#E5E7EB] p-3 md:col-span-2">
-            <div className="grid gap-3 md:grid-cols-3">
-              <Field label="Attachment type" name={`attachment_type_${index}`} defaultValue={attachmentRows[index]?.attachment_type} />
-              <Field label="File name" name={`attachment_file_name_${index}`} defaultValue={attachmentRows[index]?.file_name} />
-              <Field label="Private file path" name={`attachment_file_path_${index}`} defaultValue={attachmentRows[index]?.file_path} />
-            </div>
-          </div>
-        ))}
-      </FormSection>
 
       {workOrder?.id && cancelHref ? (
         // Edit Job Card: Save Changes + Cancel Edit (never submits; asks

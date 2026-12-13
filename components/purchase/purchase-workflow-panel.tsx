@@ -14,8 +14,6 @@ export function PurchaseWorkflowPanel({ purchase, context }: { purchase: Record<
         <select className="focus-ring rounded-md border border-[#E5E7EB] px-3 py-2" name="status" defaultValue={String(purchase.status)}>
           {["Submitted","Pending Purchase","Pending Finance Approval","Pending CEO Approval","Approved","Ordered","Rejected","Cancelled"].map((status) => <option key={status}>{status}</option>)}
         </select>
-        <input className="focus-ring rounded-md border border-[#E5E7EB] px-3 py-2" name="quotation_file_name" defaultValue={String(purchase.quotation_file_name ?? "")} placeholder="Quotation file name" />
-        <input className="focus-ring rounded-md border border-[#E5E7EB] px-3 py-2" name="quotation_file_path" defaultValue={String(purchase.quotation_file_path ?? "")} placeholder="Private quotation path" />
         <textarea className="focus-ring min-h-20 rounded-md border border-[#E5E7EB] px-3 py-2 md:col-span-2" name="purchase_officer_notes" defaultValue={String(purchase.purchase_officer_notes ?? "")} placeholder="Purchase notes" />
         <Button type="submit">Save purchase update</Button>
       </form>

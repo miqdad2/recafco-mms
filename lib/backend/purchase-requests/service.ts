@@ -222,8 +222,8 @@ export async function updatePurchaseWorkflow(context: CurrentUserContext, input:
         supplier: input.supplier || null,
         status: input.status,
         purchase_officer_notes: input.purchaseOfficerNotes || null,
-        quotation_file_name: input.quotationFileName || null,
-        quotation_file_path: input.quotationFilePath || null,
+        // Quotation / invoice / delivery note files are linked only by the
+        // purchase file upload (uploadPurchaseFileAction), never from a typed path.
         updated_by: context.userId
       },
       select: {

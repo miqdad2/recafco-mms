@@ -11,7 +11,7 @@ import { normalizeCategory, ADD_NEW_CATEGORY_VALUE } from "@/components/store/of
 import { CUSTOM_UNIT_VALUE, DEFAULT_UNIT } from "@/components/store/general-inventory-units";
 import { pickUploadedFile, validatePrivateFileWithOptions } from "@/lib/files/validation";
 import { getFileSecuritySettings } from "@/lib/files/settings";
-import { savePrivateFile } from "@/lib/files/local-storage";
+import { savePrivateFileThenRecord } from "@/lib/files/local-storage";
 import { writeAuditLog } from "@/lib/audit/log";
 import {
   requireOfflineInventoryManage,
@@ -634,18 +634,19 @@ export async function receiveOfflineMaterialAction(
         });
         if (!validationError) {
           try {
-            const filePath = await savePrivateFile("work-order-files", woIdRaw, attachmentFile);
-            await prisma.work_order_attachments.create({
-              data: {
-                work_order_id: woIdRaw,
-                attachment_type: attachmentType,
-                file_name: attachmentFile.name,
-                file_path: filePath,
-                content_type: attachmentFile.type,
-                file_size: attachmentFile.size,
-                uploaded_by: context.userId,
-              },
-            });
+            await savePrivateFileThenRecord("work-order-files", woIdRaw, attachmentFile, (filePath) =>
+              prisma.work_order_attachments.create({
+                data: {
+                  work_order_id: woIdRaw,
+                  attachment_type: attachmentType,
+                  file_name: attachmentFile.name,
+                  file_path: filePath,
+                  content_type: attachmentFile.type,
+                  file_size: attachmentFile.size,
+                  uploaded_by: context.userId,
+                },
+              })
+            );
             await writeAuditLog({
               actorId: context.userId,
               action: "file.upload",
@@ -656,7 +657,8 @@ export async function receiveOfflineMaterialAction(
             });
             revalidatePath(`/maintenance/work-orders/${woIdRaw}`);
           } catch {
-            // Non-fatal — the material receipt above is already saved.
+            // Non-fatal — the material receipt above is already saved. A file
+            // stored without its row is removed again (only that new file).
           }
         }
       }

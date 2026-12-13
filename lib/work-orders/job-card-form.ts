@@ -466,21 +466,6 @@ export function parseWizardAssignment(formData: FormData): WizardAssignment | nu
   };
 }
 
-export function parseAttachmentRows(formData: FormData) {
-  return [0, 1]
-    .map((index) => {
-      const file_name = rowValue(formData, "attachment_file_name", index);
-      const file_path = rowValue(formData, "attachment_file_path", index);
-      if (!file_name || !file_path) return null;
-      return {
-        attachment_type: rowValue(formData, "attachment_type", index) || "Photo",
-        file_name,
-        file_path
-      };
-    })
-    .filter(Boolean);
-}
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function cleanPayload<T extends Record<string, unknown>>(input: T): any {
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, value === undefined ? null : value]));

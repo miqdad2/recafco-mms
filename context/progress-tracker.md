@@ -2,6 +2,13 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Upload improvements, Units 1 and 2 (2026-12-13)
+
+- Centralized attachment and Excel limits, removed typed storage paths, and added exclusive file creation with cleanup on failed metadata writes. Receipt cleanup ends at the insert so later audit or refresh failures cannot remove linked files. Job Card edits and Materials Request creation retain the saved parent and warn on failed attachment inserts.
+- Verified migration 20261213000000_attachment_client_upload_id on recafco_upload_test only. Both attachment tables were empty. Temporary copies including indexes accepted multiple NULLs and rejected duplicate UUIDs. Exercised rollback and reapplication SQL inside a transaction and rolled it back. Development schema unchanged. Both databases had inventory check disabled and a 10 MB upload setting.
+- Browser retry handling and one-file-at-a-time uploads remain future work. The existing five-row wizards remain in place. No live upload or browser workflow test performed.
+- Database connectivity, lint, typecheck, production build and 355 unit tests passed, including five upload tests.
+
 ## Current Phase
 
 **Advanced codebase recovery and controlled multi-role workflow verification**

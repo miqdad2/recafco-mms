@@ -113,8 +113,14 @@ Stores users, sessions, profiles, roles, permissions, departments, settings, wor
 Stores attachment bytes under:
 
 ```text
-uploads/{bucket}/{entity-id}/{timestamp}-{safe-filename}
+uploads/{bucket}/{entity-id}/{timestamp}-{random-hex}-{safe-filename}
 ```
+
+New files use 64 random bits and exclusive creation. Existing paths remain valid. If the metadata insert fails, the uploader attempts to remove only its newly created files. Form fields cannot supply stored paths for Job Card edits, technician updates or purchase quotations.
+
+Attachment policy lives in `lib/files/upload-policy.ts`. Admin Settings controls the per-file limit (10 MB fallback, 25 MB ceiling). Excel imports have a separate 10 MB limit. Current single-request wizards retain five rows and the 60 MB transport limit. The 20-file and 200 MB policy limits are for future individual uploads.
+
+Migration `20261213000000_attachment_client_upload_id` adds an optional UUID unique within each attachment table. The application does not yet use it. A retry must verify the parent and uploader before reusing a row.
 
 Private buckets:
 

@@ -17,13 +17,13 @@ import { prisma } from "@/lib/db/prisma";
 import { parsePendingAttachments, saveAttachmentBatch, type PendingAttachment } from "@/lib/files/attachment-form";
 import { MAX_ATTACHMENT_ROWS } from "@/lib/files/attachment-constants";
 import { getFileSecuritySettings } from "@/lib/files/settings";
+import { checkAttachmentBatch } from "@/lib/files/upload-policy";
 import { checkFileContent, validatePrivateFileWithOptions } from "@/lib/files/validation";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { JOB_CARD_DATE_MESSAGES, jobCardOpenedAt } from "@/lib/work-orders/job-card-edit";
 import { isManualEntry } from "@/lib/work-orders/manual-requirements";
 import {
   cleanPayload,
-  parseAttachmentRows,
   parseLaborRows,
   parseMaterialRows,
   parseRequiredPartRows,
@@ -84,7 +84,6 @@ type PreparedJobCard = {
   insertPayload: Record<string, unknown>;
   laborRows: ReturnType<typeof parseLaborRows>;
   materialRows: ReturnType<typeof parseMaterialRows>;
-  attachmentRows: ReturnType<typeof parseAttachmentRows>;
   requiredPartRows: ParsedRequiredPartRow[];
   wizardAssignment: WizardAssignment | null;
   pendingAttachments: PendingAttachment[];
@@ -195,6 +194,8 @@ async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boo
   // Attachments instead of being dropped silently after the Job Card is saved.
   const pendingAttachments = parsePendingAttachments(formData, "doc_attachment", MAX_ATTACHMENT_ROWS);
   if (pendingAttachments.length) {
+    const batchProblem = checkAttachmentBatch(pendingAttachments.map((item) => item.file));
+    if (batchProblem) throw new JobCardValidationError(5, "attachments", batchProblem);
     const settings = await getFileSecuritySettings();
     for (const item of pendingAttachments) {
       const problem = validatePrivateFileWithOptions(item.file, {
@@ -209,7 +210,6 @@ async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boo
 
   const laborRows = parseLaborRows(formData);
   const materialRows = parseMaterialRows(formData);
-  const attachmentRows = parseAttachmentRows(formData);
   const totalLabor = laborRows.reduce((sum, row) => sum + (row?.hours ?? 0) * (row?.rate ?? 0), 0);
   const totalMaterials = materialRows.reduce((sum, row) => sum + (row?.quantity ?? 0) * (row?.unit_price ?? 0), 0);
 
@@ -237,7 +237,6 @@ async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boo
     insertPayload: { ...basePayload, status: createStatus },
     laborRows,
     materialRows,
-    attachmentRows,
     requiredPartRows,
     wizardAssignment,
     pendingAttachments,
@@ -513,9 +512,6 @@ export async function createJobCardFromForm(
       const work_order_id = wo.id;
       if (p.laborRows.length) await tx.work_order_labor.createMany({ data: p.laborRows.map((row) => ({ ...row!, work_order_id })) });
       if (p.materialRows.length) await tx.work_order_materials.createMany({ data: p.materialRows.map((row) => ({ ...row!, work_order_id })) });
-      if (p.attachmentRows.length) {
-        await tx.work_order_attachments.createMany({ data: p.attachmentRows.map((row) => ({ ...row!, work_order_id, uploaded_by: context.userId })) });
-      }
       if (p.requiredPartRows.length) {
         // One millisecond apart, in the order entered: the lines are listed
         // by created_at, and one shared timestamp would show them in any order.
@@ -716,10 +712,10 @@ async function runAfterCommit(
   // partial or total failure never rolls the Job Card back.
   if (p.pendingAttachments.length) {
     try {
-      const saved = await saveAttachmentBatch("work-order-files", work_order_id, p.pendingAttachments);
-      if (saved.length) {
+      // A failed insert removes the files this call stored, then throws.
+      const saved = await saveAttachmentBatch("work-order-files", work_order_id, p.pendingAttachments, async (files) => {
         await prisma.work_order_attachments.createMany({
-          data: saved.map((f) => ({
+          data: files.map((f) => ({
             work_order_id,
             attachment_type: f.category,
             file_name: f.file.name,
@@ -729,6 +725,8 @@ async function runAfterCommit(
             uploaded_by: context.userId,
           })),
         });
+      });
+      if (saved.length) {
         for (const f of saved) {
           await writeAuditLog({
             actorId: context.userId,

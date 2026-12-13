@@ -445,9 +445,7 @@ export async function addTechnicianUpdateAction(formData: FormData) {
     const input = technicianUpdateSchema.parse({
       workOrderId,
       note: formData.get("note"),
-      laborHours: formData.get("labor_hours") || 0,
-      photoFileName: formData.get("photo_file_name") || undefined,
-      photoFilePath: formData.get("photo_file_path") || undefined
+      laborHours: formData.get("labor_hours") || 0
     });
     const result = await addTechnicianUpdate(context, input);
     revalidatePath(`/technician/jobs/${result.workOrderId}`);

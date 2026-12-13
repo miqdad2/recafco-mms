@@ -1,19 +1,18 @@
+import {
+  ATTACHMENT_MIME_TYPES,
+  ATTACHMENT_POLICY,
+  checkAttachmentFile,
+  UNSUPPORTED_ATTACHMENT_MESSAGE,
+} from "@/lib/files/upload-policy";
+
 export const PRIVATE_FILE_BUCKETS = ["work-order-files", "asset-files", "purchase-files"] as const;
 
 export type PrivateFileBucket = (typeof PRIVATE_FILE_BUCKETS)[number];
 
-export const MAX_PRIVATE_FILE_SIZE = 10 * 1024 * 1024;
+/** Per-file limit used when Admin Settings cannot be read (lib/files/upload-policy.ts). */
+export const MAX_PRIVATE_FILE_SIZE: number = ATTACHMENT_POLICY.defaultMaxFileBytes;
 
-export const ALLOWED_PRIVATE_FILE_TYPES = new Set([
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "application/vnd.ms-excel",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-]);
+export const ALLOWED_PRIVATE_FILE_TYPES: ReadonlySet<string> = new Set<string>(ATTACHMENT_MIME_TYPES);
 
 export function validatePrivateFile(file: File) {
   return validatePrivateFileWithOptions(file, {
@@ -22,22 +21,15 @@ export function validatePrivateFile(file: File) {
   });
 }
 
-export function validatePrivateFileWithOptions(file: File, options: { maxSizeBytes: number; allowedTypes: Set<string> | string[] }) {
-  const allowedTypes = Array.isArray(options.allowedTypes) ? new Set(options.allowedTypes) : options.allowedTypes;
-
-  if (!file.size) {
-    return "Select a file before uploading.";
-  }
-
-  if (file.size > options.maxSizeBytes) {
-    return `File is too large. Maximum size is ${Math.round(options.maxSizeBytes / 1024 / 1024)} MB.`;
-  }
-
-  if (!allowedTypes.has(file.type)) {
-    return "Unsupported file type. Use PDF, JPG, PNG, WEBP, XLS, XLSX, DOC, or DOCX.";
-  }
-
-  return null;
+/**
+ * Size and declared type of an ordinary attachment. The limit passed in is
+ * never allowed above the policy ceiling (25 MB).
+ */
+export function validatePrivateFileWithOptions(
+  file: File,
+  options: { maxSizeBytes: number; allowedTypes: ReadonlySet<string> | readonly string[] }
+) {
+  return checkAttachmentFile(file, { maxFileBytes: options.maxSizeBytes, allowedTypes: options.allowedTypes });
 }
 
 // File content check — the browser-declared type is only a claim. The file
@@ -77,7 +69,7 @@ function indexOfBytes(bytes: Uint8Array, signature: number[], within: number) {
  */
 export async function checkFileContent(file: File): Promise<string | null> {
   const rule = CONTENT_RULES[file.type];
-  if (!rule) return "Unsupported file type. Use PDF, JPG, PNG, WEBP, XLS, XLSX, DOC, or DOCX.";
+  if (!rule) return UNSUPPORTED_ATTACHMENT_MESSAGE;
   const extension = file.name.toLowerCase().match(/\.[a-z0-9]+$/)?.[0] ?? "";
   const head = new Uint8Array(await file.slice(0, 2048).arrayBuffer());
   if (!rule.extensions.includes(extension) || !rule.matches(head)) {
@@ -89,6 +81,27 @@ export async function checkFileContent(file: File): Promise<string | null> {
 export function safeStorageName(name: string) {
   const cleanName = name.replace(/[^a-zA-Z0-9.\-_]/g, "-").replace(/-+/g, "-");
   return cleanName || "upload.bin";
+}
+
+/** Longest stored file-name part (keeps full paths well inside Windows limits). */
+export const MAX_STORED_NAME_LENGTH = 80;
+
+/**
+ * The name a new upload is stored under: `{timestamp}-{random}-{safe name}`.
+ * `randomHex` must be at least 16 hex characters from a CSPRNG (the caller
+ * supplies it, so this stays usable in the browser bundle and in tests). The
+ * safe name is cut to MAX_STORED_NAME_LENGTH, keeping its extension, which the
+ * download route uses to choose the content type. The original file name is
+ * kept only in the database row.
+ */
+export function buildStoredFileName(originalName: string, randomHex: string, now: number = Date.now()) {
+  if (!/^[0-9a-f]{16,}$/.test(randomHex)) throw new Error("A random storage token is required.");
+  let safe = safeStorageName(originalName);
+  if (safe.length > MAX_STORED_NAME_LENGTH) {
+    const extension = safe.match(/\.[a-zA-Z0-9]{1,10}$/)?.[0] ?? "";
+    safe = safe.slice(0, MAX_STORED_NAME_LENGTH - extension.length) + extension;
+  }
+  return `${now}-${randomHex}-${safe}`;
 }
 
 /**

@@ -249,6 +249,8 @@ export async function uploadWorkOrderFileAction(formData: FormData) {
       },
     });
   } catch {
+    // The row was not saved: remove the file this request just stored.
+    await deletePrivateFileIfExists("work-order-files", result.path!);
     redirect(`/maintenance/work-orders/${workOrderId}?error=file-metadata-failed`);
   }
 
@@ -277,7 +279,10 @@ export async function uploadWorkOrderFileAction(formData: FormData) {
 
   revalidatePath(`/maintenance/work-orders/${workOrderId}`);
   revalidatePath(`/technician/jobs/${workOrderId}`);
-  redirect(withSuccessParam(String(formData.get("return_to") || `/maintenance/work-orders/${workOrderId}`), "file-uploaded"));
+  // Only an in-app path; anything else falls back to the Job Card.
+  const returnTo = String(formData.get("return_to") ?? "");
+  const safeReturnTo = returnTo.startsWith("/") && !returnTo.startsWith("//") && !returnTo.startsWith("/\\") ? returnTo : `/maintenance/work-orders/${workOrderId}`;
+  redirect(withSuccessParam(safeReturnTo, "file-uploaded"));
 }
 
 // Daily Activity Closure Request Modal with Attachments Unit 10F.6.
@@ -334,6 +339,8 @@ export async function uploadWorkOrderFileModalAction(
       },
     });
   } catch {
+    // The row was not saved: remove the file this request just stored.
+    await deletePrivateFileIfExists("work-order-files", result.path);
     return { ok: false, error: "File uploaded but could not be recorded. Please try again from Job Card Attachments." };
   }
 
@@ -434,6 +441,7 @@ export async function uploadAssetFileAction(formData: FormData) {
       },
     });
   } catch {
+    await deletePrivateFileIfExists("asset-files", result.path!);
     redirect(`/assets/${assetId}?error=file-metadata-failed`);
   }
 
@@ -536,6 +544,7 @@ export async function uploadPurchaseFileAction(formData: FormData) {
           : { delivery_note_file_name: file.name, delivery_note_file_path: result.path!, updated_by: context.userId },
     });
   } catch {
+    await deletePrivateFileIfExists("purchase-files", result.path!);
     redirect(`/purchase/requests/${purchaseRequestId}?error=file-metadata-failed`);
   }
 
@@ -651,18 +660,27 @@ export async function uploadPartsRequestAttachmentAction(formData: FormData) {
   if (result.error || !result.path)
     redirect(`/store/parts-requests/${partsRequestId}?error=file-upload-failed`);
 
-  await prisma.parts_request_attachments.create({
-    data: {
-      parts_request_id: partsRequestId,
-      work_order_id: pr.work_order_id,
-      attachment_type: attachmentType,
-      file_name: file.name,
-      file_path: result.path!,
-      content_type: file.type,
-      file_size: file.size,
-      uploaded_by: context.userId,
-    },
-  });
+  let recorded = true;
+  try {
+    await prisma.parts_request_attachments.create({
+      data: {
+        parts_request_id: partsRequestId,
+        work_order_id: pr.work_order_id,
+        attachment_type: attachmentType,
+        file_name: file.name,
+        file_path: result.path!,
+        content_type: file.type,
+        file_size: file.size,
+        uploaded_by: context.userId,
+      },
+    });
+  } catch {
+    recorded = false;
+  }
+  if (!recorded) {
+    await deletePrivateFileIfExists("work-order-files", result.path!);
+    redirect(`/store/parts-requests/${partsRequestId}?error=file-metadata-failed`);
+  }
 
   await writeAuditLog({
     actorId: context.userId,

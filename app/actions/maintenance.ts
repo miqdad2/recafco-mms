@@ -32,7 +32,6 @@ import {
 import type { Prisma } from "@prisma/client";
 import {
   cleanPayload,
-  parseAttachmentRows,
   parseLaborRows,
   parseManualRequirementEdits,
   parseMaterialRows,
@@ -569,7 +568,6 @@ async function saveJobCardEdit(
 
   const laborRows = parseLaborRows(formData);
   const materialRows = parseMaterialRows(formData);
-  const attachmentRows = parseAttachmentRows(formData);
   let requiredPartRows: ParsedRequiredPartRow[];
   // Manual materials / outside services edited on Edit Job Card (posted only
   // when the form has that section).
@@ -649,24 +647,21 @@ async function saveJobCardEdit(
       // showed (lib/work-orders/job-card-edit.ts lineItemsUnchanged). Same
       // order as the edit page, which pre-filled the form.
       const lineOrder = [{ created_at: "asc" as const }, { id: "asc" as const }];
-      const [oldLabor, oldMaterials, oldAttachments, oldRequired] = await Promise.all([
+      const [oldLabor, oldMaterials, oldRequired] = await Promise.all([
         tx.work_order_labor.findMany({ where: { work_order_id: id }, orderBy: lineOrder }),
         tx.work_order_materials.findMany({ where: { work_order_id: id }, orderBy: lineOrder }),
-        tx.work_order_attachments.findMany({ where: { work_order_id: id }, orderBy: lineOrder }),
         tx.workOrderRequiredPart.findMany({ where: { work_order_id: id }, orderBy: lineOrder }),
       ]);
       const laborKey = (r: { labor_name: string; employee_number: string | null; hours: unknown; rate: unknown }) =>
         [r.labor_name, r.employee_number || null, Number(r.hours), Number(r.rate)];
       const materialKey = (r: { material_name: string; part_number: string | null; ss_rec_code: string | null; quantity: unknown; unit_price: unknown }) =>
         [r.material_name, r.part_number || null, r.ss_rec_code || null, Number(r.quantity), Number(r.unit_price)];
-      const attachmentKey = (r: { attachment_type: string; file_name: string; file_path: string }) => [r.attachment_type, r.file_name, r.file_path];
       const requiredKey = (r: { description: string; part_number: string | null; quantity_required: unknown; unit_of_measure: string; notes: string | null }) =>
         [r.description, r.part_number || null, Number(r.quantity_required), r.unit_of_measure, r.notes || null];
       // A section the form did not post (shown read-only, or not shown at all)
       // is kept as it is: an absent section is not an empty one.
       const replaceLabor = formData.has("labor_name_0") && !lineItemsUnchanged(laborRows.map((r) => laborKey(r!)), oldLabor.map(laborKey), 3);
       const replaceMaterials = formData.has("material_name_0") && !lineItemsUnchanged(materialRows.map((r) => materialKey(r!)), oldMaterials.map(materialKey), 3);
-      const replaceAttachments = formData.has("attachment_type_0") && !lineItemsUnchanged(attachmentRows.map((r) => attachmentKey(r!)), oldAttachments.map(attachmentKey), 2);
       // The older full form's required-materials table covers Inventory
       // requirements only; manual materials / outside services have their
       // own list (manualEdits) and are never replaced by it.
@@ -719,7 +714,6 @@ async function saveJobCardEdit(
             replacedLineItems: [
               ...(replaceLabor ? ["labor"] : []),
               ...(replaceMaterials ? ["materials"] : []),
-              ...(replaceAttachments ? ["attachments"] : []),
               ...(replaceRequired ? ["required_materials"] : []),
               ...(manualPlan?.changed ? ["manual_requirements"] : []),
             ],
@@ -746,12 +740,6 @@ async function saveJobCardEdit(
         await tx.work_order_materials.deleteMany({ where: { work_order_id: id } });
         if (materialRows.length) {
           await tx.work_order_materials.createMany({ data: materialRows.map((row) => ({ ...row!, work_order_id: id })) });
-        }
-      }
-      if (replaceAttachments) {
-        await tx.work_order_attachments.deleteMany({ where: { work_order_id: id } });
-        if (attachmentRows.length) {
-          await tx.work_order_attachments.createMany({ data: attachmentRows.map((row) => ({ ...row!, work_order_id: id, uploaded_by: context.userId })) });
         }
       }
       if (replaceRequired) {
@@ -848,10 +836,10 @@ async function saveJobCardEdit(
   // never rolls back the saved edit itself.
   let attachmentUploadFailed = false;
   if (pendingAttachments.length) {
-    const savedAttachments = await saveAttachmentBatch("work-order-files", id, pendingAttachments);
-    if (savedAttachments.length) {
+    // A failed insert removes the files this call stored, then throws.
+    const savedAttachments = await saveAttachmentBatch("work-order-files", id, pendingAttachments, async (files) => {
       await prisma.work_order_attachments.createMany({
-        data: savedAttachments.map((a) => ({
+        data: files.map((a) => ({
           work_order_id: id,
           attachment_type: a.category,
           file_name: a.file.name,
@@ -861,13 +849,15 @@ async function saveJobCardEdit(
           uploaded_by: context.userId,
         })),
       });
+    }).catch(() => []);
+    if (savedAttachments.length) {
       for (const a of savedAttachments) {
         await writeAuditLog({
           actorId: context.userId,
           action: "file.upload",
           entityType: "work_order",
           entityId: id,
-          summary: `Uploaded ${a.category} file to work order during creation`,
+          summary: `Uploaded ${a.category} file to work order during edit`,
           metadata: { fileName: a.file.name, bucket: "work-order-files", remarks: a.remarks },
         });
       }

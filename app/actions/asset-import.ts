@@ -7,6 +7,7 @@ import { ASSET_MANAGE_DENIED_MESSAGE, canImportAssets } from "@/lib/security/per
 import { writeAuditLog } from "@/lib/audit/log";
 import { logSystemError } from "@/lib/errors/logging";
 import { notifyWorkflowEvent } from "@/lib/backend/notifications/safe-notifications";
+import { IMPORT_FILE_POLICY, IMPORT_FILE_TOO_LARGE_MESSAGE } from "@/lib/files/upload-policy";
 import {
   parseAssetsSheet,
   findDuplicates,
@@ -81,7 +82,7 @@ export async function parseAssetExcelForImportAction(formData: FormData): Promis
 
   const file = formData.get("file") as File | null;
   if (!file || file.size === 0) return { ...EMPTY_PREVIEW, error: "Please choose an Excel file to upload." };
-  if (file.size > 10 * 1024 * 1024) return { ...EMPTY_PREVIEW, error: "File is too large. Maximum size is 10 MB." };
+  if (file.size > IMPORT_FILE_POLICY.maxFileBytes) return { ...EMPTY_PREVIEW, error: IMPORT_FILE_TOO_LARGE_MESSAGE };
 
   let arrayBuffer: ArrayBuffer;
   try {
