@@ -1,280 +1,197 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Camera, FileText, Paperclip, Plus, Upload, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Camera, FileImage, FileSpreadsheet, FileText, Paperclip, Trash2 } from "lucide-react";
+import { getUploadLimitsAction } from "@/app/actions/files";
+import { ATTACHMENT_ACCEPT, ATTACHMENT_POLICY, ATTACHMENT_TYPES_LABEL } from "@/lib/files/upload-policy";
+import { selectAttachments, WIZARD_FILE_BUDGET } from "@/lib/files/attachment-selection";
 
-const inp =
-  "focus-ring w-full rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm";
-const actionBtnCls =
-  "focus-ring inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-xs font-bold text-[#111827] transition hover:border-[#111827] hover:bg-[#F9FAFB]";
-// `large` variant (opt-in): 44px targets and 16px-on-phone text.
-const actionBtnLargeCls =
-  "focus-ring inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-md border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-bold text-[#111827] transition hover:border-[#111827] hover:bg-[#F9FAFB]";
-const inpLarge =
-  "focus-ring min-h-11 w-full rounded-md border border-[#D1D5DB] bg-white px-3 py-2 text-base sm:text-sm";
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-// "10 MB", "10.4 MB" — matches how the New Job Card wizard states the limit.
-function formatMb(bytes: number) {
-  return `${Number((bytes / (1024 * 1024)).toFixed(1))} MB`;
-}
-
-type SelectedFile = { name: string; size: number; type: string; previewUrl: string | null };
-
-/**
- * Optional multi-row Attachments picker used inside creation wizards.
- * Files are NOT uploaded here — they ride along as real File objects inside the
- * parent <form>'s multipart submission, and the server action uploads them only
- * after the parent record (Job Card / Materials Request) has been created.
- *
- * Each row pairs a normal file input with a camera-capture input under the same
- * `name` — only one is ever filled, and the server picks whichever has content.
- *
- * New Job Card Required Materials and Attachment Simplification Task 3/4:
- * `showCategory`/`showCamera` default to `true` so the Materials Request
- * wizard (the other caller of this shared component) keeps its existing
- * category dropdown + Take Photo button unchanged — only the New Job Card
- * wizard passes `showCategory={false} showCamera={false}` for its simplified
- * single-button upload. When the category picker is hidden, `defaultCategory`
- * is still submitted via a hidden field of the same name, so the server's
- * existing category handling (and its own "Other Document" fallback) is
- * completely unaffected either way.
- *
- * New Job Card wizard usability (all opt-in, defaults keep the Materials
- * Request wizard exactly as it was): `showPreview` shows a thumbnail for
- * photos; `maxFileBytes` / `allowedTypes` flag a file that would be refused
- * right on its row (the server still checks); `large` uses 44px buttons.
- */
-export function AttachmentUploadFields({
-  namePrefix,
-  categories,
-  defaultCategory,
-  accept,
-  maxRows,
-  helperText,
-  showCategory = true,
-  showCamera = true,
-  showPreview = false,
-  maxFileBytes,
-  allowedTypes,
-  large = false,
-}: {
-  namePrefix: string;
-  categories: readonly string[];
-  defaultCategory: string;
-  accept: string;
-  maxRows: number;
-  helperText?: string;
-  showCategory?: boolean;
+export type ClosureFile = { file: File; type: string };
+type Props = {
+  subject?: "Job Card" | "Materials Request" | "asset" | "Purchase Request" | "receipt";
+  children?: ReactNode;
+  disabled?: boolean;
   showCamera?: boolean;
-  showPreview?: boolean;
-  maxFileBytes?: number;
-  allowedTypes?: ReadonlySet<string>;
-  large?: boolean;
-}) {
-  const [rowCount, setRowCount] = useState(1);
-  const [selected, setSelected] = useState<Record<number, SelectedFile | undefined>>({});
-  const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const btnCls = large ? actionBtnLargeCls : actionBtnCls;
-  const fieldCls = large ? inpLarge : inp;
+  onPendingChange?: (pending: boolean) => void;
+} & (
+  | { mode: "single"; name: string; required?: boolean }
+  | { mode: "wizard"; namePrefix: string; defaultCategory: string; categories?: readonly string[]; onSelectionChange?: () => void }
+  | { mode: "closure"; suggestions: readonly string[]; onChange: (files: ClosureFile[]) => void; onChecking: (busy: boolean) => void }
+);
 
-  // Free the photo previews when the form goes away.
-  const previews = useRef<string[]>([]);
+const field = "focus-ring min-h-11 min-w-0 w-full rounded-md border border-gray-300 bg-white px-3 text-base";
+const button = "focus-ring inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-5 text-base font-semibold disabled:opacity-60";
+
+// Keep each file in its own successful form control. Existing FormData,
+// server actions and the Job Card XHR see the original indexed field names.
+function FileField({ name, file }: { name: string; file: File }) {
+  return <input hidden type="file" name={name} ref={input => {
+    if (!input || input.files?.[0] === file) return;
+    const data = new DataTransfer();
+    data.items.add(file);
+    input.files = data.files;
+  }} />;
+}
+
+export function AttachmentUploadFields(props: Props) {
+  const id = useId();
+  const picker = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const sequence = useRef(0);
+  const busy = useRef(false);
+  const [rows, setRows] = useState<(ClosureFile & { key: number })[]>([]);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [perFile, setPerFile] = useState<number | null>(null);
+  const single = props.mode === "single";
+  const required = single && props.required;
+  const count = single ? 1 : ATTACHMENT_POLICY.maxFilesPerBatch;
+  const total = props.mode === "wizard" ? WIZARD_FILE_BUDGET : ATTACHMENT_POLICY.maxBatchBytes;
+  const replacementRejected = single && rows.length > 0 && errors.length > 0;
+  const disabled = props.disabled || checking || !perFile;
+
   useEffect(() => {
-    const urls = previews.current;
-    return () => urls.forEach((u) => URL.revokeObjectURL(u));
+    let active = true;
+    getUploadLimitsAction().then(({ maxFileBytes }) => {
+      if (active) setPerFile(maxFileBytes);
+    }).catch(() => {
+      if (active) setPerFile(0);
+    });
+    const form = picker.current?.form;
+    function reset() {
+      setRows([]);
+      setErrors([]);
+    }
+    form?.addEventListener("reset", reset);
+    return () => {
+      active = false;
+      form?.removeEventListener("reset", reset);
+    };
   }, []);
 
-  function problemFor(file: SelectedFile): string | null {
-    if (allowedTypes && !allowedTypes.has(file.type)) {
-      return "This type of file cannot be attached. Use a photo (JPG, PNG, WEBP), PDF, Excel or Word file.";
-    }
-    if (maxFileBytes && file.size > maxFileBytes) {
-      return `This file is ${formatMb(file.size)} — the limit is ${formatMb(maxFileBytes)} per file. Choose a smaller file or photo.`;
-    }
-    return null;
+  const pendingChange = props.onPendingChange;
+  useEffect(() => { pendingChange?.(checking || rows.length > 0); }, [pendingChange, checking, rows.length]);
+
+  function update(next: typeof rows) {
+    setRows(next);
+    if (props.mode === "closure") props.onChange(next);
+    if (props.mode === "wizard") props.onSelectionChange?.();
   }
 
-  function onPick(i: number, source: "file" | "camera", file: File | null) {
-    let previewUrl: string | null = null;
-    if (file && showPreview && file.type.startsWith("image/")) {
-      previewUrl = URL.createObjectURL(file);
-      previews.current.push(previewUrl);
+  async function add(files: File[]) {
+    if (!files.length || disabled || busy.current || !perFile) return;
+    if (single && files.length > 1) {
+      setErrors(["Choose one file at a time."]);
+      return;
     }
-    setSelected((prev) => ({
-      ...prev,
-      [i]: file ? { name: file.name, size: file.size, type: file.type, previewUrl } : prev[i],
-    }));
-    // Clear the other input so only one row's worth of data is ever submitted.
-    const otherKey = source === "file" ? `${i}-camera` : `${i}-file`;
-    const other = fileRefs.current[otherKey];
-    if (file && other) other.value = "";
+    busy.current = true;
+    setChecking(true);
+    if (props.mode === "closure") props.onChecking(true);
+    try {
+      const previous = single ? [] : rows;
+      const result = await selectAttachments(previous.map(r => r.file), files, { count, perFile, total });
+      if (result.accepted.length) {
+        update([...previous, ...result.accepted.map(file => ({ key: ++sequence.current, file, type: "" }))]);
+      }
+      setErrors(result.errors);
+    } finally {
+      busy.current = false;
+      setChecking(false);
+      if (props.mode === "closure") props.onChecking(false);
+    }
   }
 
-  function clearRow(i: number) {
-    const fileInput = fileRefs.current[`${i}-file`];
-    const cameraInput = fileRefs.current[`${i}-camera`];
-    if (fileInput) fileInput.value = "";
-    if (cameraInput) cameraInput.value = "";
-    setSelected((prev) => ({ ...prev, [i]: undefined }));
+  function pick(input: HTMLInputElement) {
+    const files = Array.from(input.files ?? []);
+    input.value = "";
+    void add(files);
   }
 
   return (
-    <div className="space-y-3">
-      {helperText && <p className="text-xs text-[#4B5563]">{helperText}</p>}
-
-      {Array.from({ length: maxRows }, (_, i) => {
-        const file = selected[i];
-        const problem = file ? problemFor(file) : null;
-        return (
-          <div
-            key={i}
-            className={`rounded-md border bg-[#F9FAFB] p-3 ${problem ? "border-[#FCA5A5]" : "border-[#E5E7EB]"} ${i >= rowCount ? "hidden" : ""}`}
-          >
-            <div className={showCategory ? "grid gap-2 sm:grid-cols-[180px_1fr]" : ""}>
-              {showCategory ? (
-                <label className="block">
-                  <span className="mb-1 block text-[11px] font-semibold text-[#4B5563]">Category</span>
-                  <select
-                    name={`${namePrefix}_category_${i}`}
-                    defaultValue={defaultCategory}
-                    className={fieldCls}
-                  >
-                    {categories.map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : (
-                <input type="hidden" name={`${namePrefix}_category_${i}`} value={defaultCategory} />
-              )}
-              <label className="block">
-                <span className={large ? "mb-1 block text-sm font-semibold text-[#111827]" : "mb-1 block text-[11px] font-semibold text-[#4B5563]"}>
-                  {large ? "What is this file? (optional)" : "Remarks (optional)"}
-                </span>
-                <input
-                  name={`${namePrefix}_remarks_${i}`}
-                  placeholder={large ? "e.g. Photo of the oil leak" : "Remarks (optional)"}
-                  className={fieldCls}
-                />
-              </label>
+    <section aria-label="File selection" className="min-w-0 space-y-4 text-base text-gray-900">
+      <header>
+        <h2 className="text-lg font-bold">Attachments (Optional)</h2>
+        <p className="mt-1 text-gray-700">Add photos or documents related to this {props.subject ?? "Job Card"}.</p>
+      </header>
+      {props.children}
+      <div className={`rounded-md border border-dashed px-3 py-5 text-center ${dragging ? "border-red-600 bg-red-50" : "border-gray-400 bg-gray-50"}`}
+        onDragOver={e => { e.preventDefault(); if (!disabled) setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={e => { e.preventDefault(); setDragging(false); void add(Array.from(e.dataTransfer.files)); }}>
+        <input type="file" className="sr-only" tabIndex={-1} aria-label="Choose attachment" data-attachment-picker
+          ref={el => {
+            picker.current = el;
+            el?.setCustomValidity(
+              checking ? "Please wait while files are checked." :
+              replacementRejected ? "Choose a replacement or confirm the original file." :
+              required && !rows.length ? "Choose a file before uploading." : ""
+            );
+          }}
+          onInvalid={e => { e.preventDefault(); if (!errors.length) setErrors([e.currentTarget.validationMessage]); choose.current?.focus(); }}
+          accept={ATTACHMENT_ACCEPT} multiple={!single} disabled={props.disabled} onChange={e => pick(e.currentTarget)} />
+        <div className="flex flex-wrap justify-center gap-2">
+          <button type="button" ref={choose} disabled={disabled} aria-describedby={errors.length ? id + " " + id + "-error" : id}
+            onClick={() => picker.current?.click()} className={button + " min-h-12 bg-[#2b2b2b] text-white hover:bg-black"}>
+            <Paperclip size={20} aria-hidden />Choose Files
+          </button>
+          {props.showCamera && <>
+            <input hidden type="file" accept="image/*" capture="environment" ref={camera} onChange={e => pick(e.currentTarget)} />
+            <button type="button" disabled={disabled} onClick={() => camera.current?.click()} className={button + " border border-gray-300 bg-white hover:border-gray-600"}>
+              <Camera size={18} aria-hidden />Take photo
+            </button>
+          </>}
+        </div>
+        <p className="mt-2 text-gray-700">or drag files here</p>
+        <p id={id} className="mt-3 text-sm leading-6 text-gray-600">{ATTACHMENT_TYPES_LABEL}</p>
+      </div>
+      {perFile === 0 && <p role="alert" className="text-red-700">Files are unavailable. Please refresh the page.</p>}
+      <p role="status" className="font-semibold">
+        {checking ? "Checking files..." : !rows.length ? "No files selected" :
+          rows.length === 1 ? "1 file selected" : `${rows.length} files selected`}
+      </p>
+      {errors.length > 0 && <div id={id + "-error"} role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-red-800 [overflow-wrap:anywhere]">
+        {errors.map((message, i) => <p key={i}>{message}</p>)}
+        {replacementRejected ? <button type="button" className={button + " mt-2 border border-red-300 bg-white"}
+          onClick={() => { setErrors([]); choose.current?.focus(); }}>Keep original file</button>
+          : null}
+      </div>}
+      {props.mode === "closure" && <datalist id={id + "-types"}>{props.suggestions.map(t => <option key={t} value={t} />)}</datalist>}
+      {rows.map(({ key, file, type }, i) => {
+        const Icon = file.type.startsWith("image/") ? FileImage : /\.xlsx?$/i.test(file.name) ? FileSpreadsheet : FileText;
+        return <div key={key} role="group" aria-label={`File ${i + 1}: ${file.name}`} className="rounded-md border border-gray-200 bg-white px-3 py-2">
+          <div className="flex items-center gap-2">
+            <Icon size={22} className="hidden shrink-0 text-gray-600 sm:block" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold [overflow-wrap:anywhere]">{file.name}</p>
             </div>
-
-            {/* Hidden file inputs — triggered by the Upload Attachment / Take
-                Photo buttons below. Both share one `name` so the server picks
-                whichever one was actually filled. */}
-            <input
-              ref={(el) => { fileRefs.current[`${i}-file`] = el; }}
-              type="file"
-              name={`${namePrefix}_file_${i}`}
-              accept={accept}
-              onChange={(e) => onPick(i, "file", e.target.files?.[0] ?? null)}
-              className="hidden"
-            />
-            {showCamera && (
-              <input
-                ref={(el) => { fileRefs.current[`${i}-camera`] = el; }}
-                type="file"
-                name={`${namePrefix}_file_${i}`}
-                accept="image/*"
-                capture="environment"
-                onChange={(e) => onPick(i, "camera", e.target.files?.[0] ?? null)}
-                className="hidden"
-              />
-            )}
-
-            <div className="mt-2 flex gap-2">
-              <button
-                type="button"
-                onClick={() => fileRefs.current[`${i}-file`]?.click()}
-                className={btnCls}
-              >
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                {large && file ? "Choose a different file" : "Upload Attachment"}
-              </button>
-              {showCamera && (
-                <button
-                  type="button"
-                  onClick={() => fileRefs.current[`${i}-camera`]?.click()}
-                  className={btnCls}
-                >
-                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  Take Photo
-                </button>
-              )}
-            </div>
-
-            {file ? (
-              <div
-                className={`mt-2 flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${
-                  problem ? "border-[#FCA5A5] bg-[#FEF2F2]" : "border-green-200 bg-green-50"
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-2 text-sm">
-                  {file.previewUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- local blob preview, not an optimisable asset
-                    <img src={file.previewUrl} alt="" className="h-12 w-12 shrink-0 rounded object-cover" />
-                  ) : showPreview ? (
-                    <FileText className="h-6 w-6 shrink-0 text-[#4B5563]" aria-hidden="true" />
-                  ) : (
-                    <Paperclip className="h-4 w-4 shrink-0 text-green-700" aria-hidden="true" />
-                  )}
-                  {large || showPreview ? (
-                    <span className="min-w-0">
-                      <span className="block truncate font-semibold text-[#111827]">{file.name}</span>
-                      <span className="block text-xs text-[#4B5563]">{formatBytes(file.size)}</span>
-                    </span>
-                  ) : (
-                    <>
-                      <span className="truncate font-semibold text-[#111827]">{file.name}</span>
-                      <span className="shrink-0 text-xs text-[#4B5563]">{formatBytes(file.size)}</span>
-                    </>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => clearRow(i)}
-                  className={
-                    large
-                      ? "focus-ring inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-3 text-sm font-semibold text-[#4B5563] hover:bg-white hover:text-red-600"
-                      : "shrink-0 rounded p-1 text-[#9CA3AF] hover:bg-white hover:text-red-600"
-                  }
-                  aria-label={`Remove ${file.name}`}
-                >
-                  <X className="h-4 w-4" />
-                  {large && "Remove"}
-                </button>
-              </div>
-            ) : null}
-            {problem && (
-              <p role="alert" className="mt-1.5 flex items-start gap-1.5 text-sm font-semibold text-[#DC2626]">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                {problem}
-              </p>
-            )}
+            <button type="button" aria-label={`Remove ${file.name}`} disabled={disabled} className="focus-ring flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-2 rounded-md text-red-700 hover:bg-red-50"
+              onClick={() => { update(rows.filter(r => r.key !== key)); setErrors([]); choose.current?.focus(); }}>
+              <Trash2 size={18} aria-hidden /><span>Remove</span>
+            </button>
           </div>
-        );
+          {props.mode === "single" && <FileField name={props.name} file={file} />}
+          {props.mode === "wizard" && <>
+            <FileField name={`${props.namePrefix}_file_${i}`} file={file} />
+            <details className="min-w-0">
+              <summary className="focus-ring min-h-11 cursor-pointer py-2.5 text-sm font-medium text-gray-700">{props.categories ? "Category and description" : "Add a description"}</summary>
+              {props.categories ? <label className="block">Category
+                <select className={field} name={`${props.namePrefix}_category_${i}`} defaultValue={props.defaultCategory}>
+                  {props.categories.map(c => <option key={c}>{c}</option>)}
+                </select>
+              </label> : <input type="hidden" name={`${props.namePrefix}_category_${i}`} value={props.defaultCategory} />}
+              <label className="block">Description (optional)
+                <input className={field} maxLength={500} name={`${props.namePrefix}_remarks_${i}`} />
+              </label>
+            </details>
+          </>}
+          {props.mode === "closure" && <label className="block">Attachment name / type (optional)
+            <input className={field} list={id + "-types"} maxLength={80} value={type} disabled={disabled}
+              onChange={e => update(rows.map(r => r.key === key ? { ...r, type: e.target.value } : r))} />
+          </label>}
+        </div>;
       })}
-
-      {rowCount < maxRows && (
-        <button
-          type="button"
-          onClick={() => setRowCount((n) => Math.min(n + 1, maxRows))}
-          className={
-            large
-              ? "focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-4 text-sm font-semibold text-[#111827] hover:bg-[#F3F4F6]"
-              : "inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-semibold text-[#4B5563] hover:bg-[#F3F4F6]"
-          }
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          Add Another File
-        </button>
-      )}
-    </div>
+    </section>
   );
 }

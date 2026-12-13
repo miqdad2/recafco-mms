@@ -1,10 +1,13 @@
 "use client";
 
+import { UploadQueue } from "@/components/files/upload-queue";
+import { pendingFile, type UploadBatch } from "@/lib/files/upload-client";
 import { useActionState, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, Loader2 } from "lucide-react";
 
+import { AttachmentUploadFields } from "@/components/files/attachment-upload-fields";
 import { receiveOfflineMaterialAction, type OfflineMovementState } from "@/app/actions/offline-inventory";
 import {
   MATERIAL_CATEGORIES,
@@ -41,8 +44,19 @@ export function ReceiveMaterialForm({
   const searchParams = useSearchParams();
   const preselectedKey = modalMode ? presetMaterialKey : searchParams.get("material");
 
+  const [batch, setBatch] = useState<UploadBatch | null>(null);
   const [state, formAction, isPending] = useActionState<OfflineMovementState, FormData>(
-    receiveOfflineMaterialAction,
+    async (previous, data) => {
+      const file = data.get("attachment_file");
+      const parent = String(data.get("related_work_order_id") ?? "");
+      const item = parent && file instanceof File && file.size ? pendingFile(file, String(data.get("attachment_type"))) : null;
+      data.delete("attachment_file");
+      const result = await receiveOfflineMaterialAction(previous, data);
+      if (result?.ok && result.receiptId && item) {
+        setBatch({ kind: "receipt", parent, batch: result.receiptId, label: "Material received · Job Card attachment", files: [item] });
+      }
+      return result;
+    },
     null
   );
   // Row-action pre-select (Simplification Task 6) — if the key matches a
@@ -58,11 +72,11 @@ export function ReceiveMaterialForm({
   const [relatedWoId, setRelatedWoId]     = useState("");
 
   useEffect(() => {
-    if (state?.ok) {
+    if (state?.ok && !batch) {
       router.push("/store/offline-inventory?success=material-received");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state?.ok]);
+  }, [state?.ok, batch]);
 
   const isManual      = selectedKey === "";
   const selectedKnown = isManual ? null : (knownMaterials.find((m) => m.key === selectedKey) ?? null);
@@ -84,6 +98,8 @@ export function ReceiveMaterialForm({
       }
     }
   }
+
+  if (batch) return <UploadQueue batch={batch} onDone={() => router.push("/store/offline-inventory?success=material-received")} />;
 
   const formEl = (
       <form action={formAction} className="space-y-4">
@@ -328,16 +344,13 @@ export function ReceiveMaterialForm({
 
         {/* Attachment — optional, requires a Related Job Card to link the file to */}
         <div className="w-full max-w-full overflow-x-hidden rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3">
-          <label className={lbl}>
-            Attachment / Photo <span className="font-normal text-[#9CA3AF]">— Optional</span>
-          </label>
           {relatedWoId ? (
-            <>
+            <AttachmentUploadFields mode="single" name="attachment_file" subject="receipt" showCamera disabled={isPending}>
               <div className="mb-3 min-w-0 w-full">
                 <select
-                  name="attachment_type"
+                  aria-label="Attachment type" name="attachment_type"
                   defaultValue="Received Material Photo"
-                  className={cn(inp, "w-full min-w-0")}
+                  className={cn(inp, "min-h-11 w-full min-w-0 text-base sm:text-sm")}
                   disabled={isPending}
                 >
                   {["Received Material Photo", "Delivery Note", "Invoice", "Supplier Document", "Other Document"].map(
@@ -347,44 +360,10 @@ export function ReceiveMaterialForm({
                   )}
                 </select>
               </div>
-              <div className="grid w-full max-w-full grid-cols-1 gap-3 md:grid-cols-2">
-                <div className="min-w-0 w-full">
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Upload File</label>
-                  <div className="w-full max-w-full overflow-hidden rounded-md border border-[#E5E7EB] bg-white p-2">
-                    <input
-                      type="file"
-                      name="attachment_file"
-                      accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.doc,.docx"
-                      className="focus-ring block w-full max-w-full min-w-0 truncate text-sm file:mr-2 file:rounded file:border-0 file:bg-[#111827] file:px-2 file:py-1 file:text-xs file:font-bold file:text-white"
-                      disabled={isPending}
-                    />
-                  </div>
-                </div>
-                <div className="min-w-0 w-full">
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Take Photo</label>
-                  <div className="w-full max-w-full overflow-hidden rounded-md border border-[#E5E7EB] bg-white p-2">
-                    <input
-                      type="file"
-                      name="attachment_file"
-                      accept="image/*"
-                      capture="environment"
-                      aria-label="Take photo with camera"
-                      className="focus-ring block w-full max-w-full min-w-0 truncate text-sm file:mr-2 file:rounded file:border-0 file:bg-[#4B5563] file:px-2 file:py-1 file:text-xs file:font-bold file:text-white"
-                      disabled={isPending}
-                    />
-                  </div>
-                  <p className="mt-1 text-[11px] text-[#9CA3AF]">Use camera to capture received material photo.</p>
-                </div>
-              </div>
-              <p className="mt-2 text-xs text-[#9CA3AF]">
-                Upload a delivery note, invoice, supporting file, or take a photo of the received material.
-                <br />
-                Accepted: PDF, JPG, JPEG, PNG, WEBP, XLS, XLSX, DOC, DOCX
-              </p>
-            </>
+            </AttachmentUploadFields>
           ) : (
-            <p className="text-xs text-[#9CA3AF]">
-              Select a Related Job Card above to attach a delivery note, invoice, or photo with this receipt.
+            <p className="text-base text-gray-700">
+              Select a Job Card to attach a file to this receipt.
             </p>
           )}
         </div>

@@ -1,29 +1,22 @@
 "use client";
 
-import { useId, useState } from "react";
+import { usePendingAttachments } from "@/components/files/upload-recovery";
+
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, CheckCircle2, Loader2, Plus, X, XCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2, Loader2, XCircle } from "lucide-react";
 
 import { requestJobCardClosureModalAction } from "@/app/actions/workflow";
-import { uploadWorkOrderFileModalAction } from "@/app/actions/files";
+import { UploadQueue } from "@/components/files/upload-queue";
+import { pendingFile, uploadId, type UploadBatch } from "@/lib/files/upload-client";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { dispatchActionToast } from "@/lib/action-messages";
-import { createClientId } from "@/lib/client/safe-id";
+import { AttachmentUploadFields, type ClosureFile } from "@/components/files/attachment-upload-fields";
 import type { DailyActivityCardData } from "@/components/work-orders/daily-activity-card";
 import { checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
 import { formatDurationMinutes, parseKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { checkWorkCompletedEntry, suggestedWorkCompleted, WORK_COMPLETED_AUTOFILL_HELP } from "@/lib/work-orders/job-card-timing";
-
-// Daily Activity Closure Request Modal with Attachments Unit 10F.6, extended
-// by Closure Request Modal Optional Note and Multiple Custom Attachments
-// Unit 10F.6B.
-//
-// Task 1's summary/readiness data still comes entirely from the `card` prop
-// the parent panel already has loaded — no new fetch. Only the two submit
-// actions (requestJobCardClosureModalAction / uploadWorkOrderFileModalAction)
-// are real network calls, and both are thin non-redirecting wrappers around
-// the real, unmodified backend logic (see their own comments in app/actions/).
 
 // Unit 10F.6B, Task 5 — suggestions for the one existing attachment_type
 // text field (2-80 chars, no separate description column in
@@ -41,17 +34,6 @@ const CLOSURE_ATTACHMENT_SUGGESTIONS = [
   "Inspection Document",
   "Other",
 ];
-
-// Unit 10F.6B, Task 4 — UI cap only; the loop below just calls the existing
-// one-file-per-call upload action once per row, so nothing backend-side
-// limits this — 5 keeps the form manageable, per the task's own minimum.
-const MAX_ATTACHMENT_ROWS = 5;
-
-type AttachmentRow = { id: string; type: string; file: File | null };
-
-function emptyAttachmentRow(): AttachmentRow {
-  return { id: createClientId("attachment"), type: "", file: null };
-}
 
 const inp =
   "w-full rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-[#ED1C24] disabled:bg-gray-50 disabled:text-[#9CA3AF]";
@@ -78,10 +60,12 @@ export function DailyActivityClosureModal({
   onClose: () => void;
 }) {
   const router = useRouter();
-  const datalistId = useId();
   const [note, setNote] = useState("");
   const [workCompleted, setWorkCompleted] = useState(() => (card.timing ? (suggestedWorkCompleted(card.timing) ?? "") : ""));
-  const [rows, setRows] = useState<AttachmentRow[]>([emptyAttachmentRow()]);
+  const [rows, setRows] = useState<ClosureFile[]>([]);
+  const [batch, setBatch] = useState<UploadBatch | null>(null);
+  const [resolved, setResolved] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -119,20 +103,7 @@ export function DailyActivityClosureModal({
   const isReady = card.closureChip.label === "Ready";
   const blockers = card.closureReasons;
 
-  // Task 6 — a row with a typed name but no chosen file can't be uploaded;
-  // a fully blank row is simply ignored (never blocks submit).
-  const invalidRows = rows.filter((r) => r.type.trim() !== "" && !r.file);
-  const uploadableRows = rows.filter((r) => r.file !== null);
-
-  function updateRow(id: string, patch: Partial<AttachmentRow>) {
-    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
-  }
-  function addRow() {
-    setRows((prev) => (prev.length >= MAX_ATTACHMENT_ROWS ? prev : [...prev, emptyAttachmentRow()]));
-  }
-  function removeRow(id: string) {
-    setRows((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.id !== id)));
-  }
+  const invalidType = rows.some(r => r.type.trim().length === 1);
 
   // Same rule as the server, checked here first because attachments upload
   // before the closure request: a refused time must not upload them twice.
@@ -150,41 +121,25 @@ export function DailyActivityClosureModal({
     });
   }
 
+  const pending = usePendingAttachments(card.id);
   async function handleSubmit() {
+    if (pending) return;
     setSubmitError(null);
-    if (invalidRows.length > 0) {
-      setSubmitError("Choose a file or remove this row.");
-      return;
-    }
+    if (checking || invalidType) return;
     const timeProblem = workCompletedProblem();
     if (timeProblem) {
       setSubmitError(timeProblem);
       return;
     }
 
+    if (rows.length && !batch) {
+      setBatch({ kind: "job", parent: card.id, batch: uploadId(), label: "Completion files · Closure has not been requested",
+        files: rows.map(row => pendingFile(row.file, row.type.trim() || row.file.name.slice(0, 80).trim())) });
+      return;
+    }
+    if (batch && !resolved) return;
     setIsSubmitting(true);
     try {
-      // Task 7 — every selected attachment is uploaded first (Manager sees
-      // them immediately once closure is requested), then the closure
-      // request itself is submitted regardless of individual upload
-      // outcomes: closure is the primary action here and attachments are
-      // optional, so one failed/flaky file must never block the Job Card
-      // from reaching Manager review. Uploaded sequentially (not
-      // Promise.all) — each call is a real disk write + DB insert + audit
-      // log + notification, and predictable one-at-a-time behavior is
-      // safer than raising several of those concurrently for the same Job
-      // Card. Chosen deliberately over blocking closure on upload failure
-      // (Task 7's documented alternative) for this reason.
-      let anyUploadFailed = false;
-      for (const row of uploadableRows) {
-        const uploadForm = new FormData();
-        uploadForm.set("work_order_id", card.id);
-        uploadForm.set("attachment_type", row.type.trim() || row.file!.name);
-        uploadForm.set("file", row.file!);
-        const uploadResult = await uploadWorkOrderFileModalAction(null, uploadForm);
-        if (!uploadResult?.ok) anyUploadFailed = true;
-      }
-
       const closureForm = new FormData();
       closureForm.set("work_order_id", card.id);
       closureForm.set("note", note.trim());
@@ -196,30 +151,11 @@ export function DailyActivityClosureModal({
         return;
       }
 
-      // Task 7 — do not create a partial confusing state: closure success
-      // is always reported, with a clear separate warning if any (optional)
-      // attachment did not make it.
-      //
-      // Daily Activity Closure Requested Visibility Unit 10G.54, Task 7:
-      // exact wording — "Closure request submitted. Waiting for Manager
-      // approval." Data Entry needs to know both that the click actually
-      // worked AND what happens next (the Job Card now stays visible on
-      // this same page, read-only, per Task 2/5/6 above — this toast is the
-      // one moment that confirms the click succeeded, since the page itself
-      // just quietly re-renders the same Job Card in its new state).
-      if (anyUploadFailed) {
-        dispatchActionToast({
-          tone: "warning",
-          title: "Closure request submitted.",
-          description: "Waiting for Manager approval. Some attachments failed to upload — you can add them from the Job Card Attachments tab.",
-        });
-      } else {
-        dispatchActionToast({
-          tone: "success",
-          title: "Closure request submitted.",
-          description: "Waiting for Manager approval.",
-        });
-      }
+      dispatchActionToast({
+        tone: "success",
+        title: "Closure request submitted.",
+        description: "Waiting for Manager approval.",
+      });
       onClose();
       router.refresh();
     } finally {
@@ -355,76 +291,14 @@ export function DailyActivityClosureModal({
           <p className="mt-1 text-[11px] text-[#9CA3AF]">Optional. Add remarks if needed.</p>
         </div>
 
-        {/* Unit 10F.6B, Task 4/5/6 — repeatable attachment rows, each a free
-            combobox (suggestions + free typing) + file picker. */}
-        <div className="rounded-md border border-dashed border-[#E5E7EB] p-3">
-          <p className={lbl}>Completion attachments (optional)</p>
-          <datalist id={datalistId}>
-            {CLOSURE_ATTACHMENT_SUGGESTIONS.map((s) => (
-              <option key={s} value={s} />
-            ))}
-          </datalist>
-          <div className="space-y-2.5">
-            {rows.map((row, i) => {
-              const rowInvalid = row.type.trim() !== "" && !row.file;
-              return (
-                <div key={row.id} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-                  <div>
-                    {i === 0 ? <label className="mb-1 block text-[11px] text-[#6B7280]">Attachment name / type</label> : null}
-                    <input
-                      type="text"
-                      list={datalistId}
-                      value={row.type}
-                      onChange={(e) => updateRow(row.id, { type: e.target.value })}
-                      placeholder="e.g. Completed work photo"
-                      className={inp}
-                      disabled={isSubmitting}
-                    />
-                  </div>
-                  <div>
-                    {i === 0 ? <label className="mb-1 block text-[11px] text-[#6B7280]">File</label> : null}
-                    <input
-                      type="file"
-                      onChange={(e) => updateRow(row.id, { file: e.target.files?.[0] ?? null })}
-                      className={inp}
-                      disabled={isSubmitting}
-                    />
-                  </div>
-                  <div className={i === 0 ? "sm:pb-0.5" : ""}>
-                    {rows.length > 1 ? (
-                      <button
-                        type="button"
-                        onClick={() => removeRow(row.id)}
-                        disabled={isSubmitting}
-                        aria-label="Remove this attachment row"
-                        className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-[#E5E7EB] bg-white text-[#6B7280] transition hover:bg-gray-50"
-                      >
-                        <X className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </div>
-                  {rowInvalid ? (
-                    <p className="sm:col-span-3 text-[11px] font-semibold text-[#B45309]">Choose a file or remove this row.</p>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-          {rows.length < MAX_ATTACHMENT_ROWS ? (
-            <button
-              type="button"
-              onClick={addRow}
-              disabled={isSubmitting}
-              className="mt-2.5 inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#4B5563] hover:bg-[#F3F4F6]"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add another file
-            </button>
-          ) : null}
-          <p className="mt-1.5 text-[11px] text-[#9CA3AF]">
-            Up to {MAX_ATTACHMENT_ROWS} files here — you can upload more later from the Job Card&apos;s Attachments tab.
-          </p>
+        <div>
+          {batch ? <UploadQueue batch={batch} onResolved={setResolved} /> :
+          <AttachmentUploadFields mode="closure" suggestions={CLOSURE_ATTACHMENT_SUGGESTIONS}
+            disabled={isSubmitting} onChange={setRows} onChecking={setChecking} />}
+          {invalidType && <p role="alert" className="text-sm text-red-700">Use at least two characters for the attachment type or leave it blank.</p>}
         </div>
 
+        {pending && <p role="status">Resolve the interrupted attachments before requesting closure.</p>}
         {submitError && (
           <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -436,11 +310,11 @@ export function DailyActivityClosureModal({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={!isReady || invalidRows.length > 0 || isSubmitting}
+            disabled={pending || !isReady || (!!batch && !resolved) || checking || invalidType || isSubmitting}
             className="flex flex-1 items-center justify-center gap-2 rounded-md bg-[#ED1C24] py-2.5 text-sm font-bold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {isSubmitting ? "Requesting…" : "Request Closure"}
+            {isSubmitting ? "Requesting…" : rows.length && !batch ? "Upload files before closure" : "Request Closure"}
           </button>
           <button
             type="button"

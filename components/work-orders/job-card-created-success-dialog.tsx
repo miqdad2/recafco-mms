@@ -72,6 +72,7 @@ function recommendation(jobCard: JobCardCreatedSummary, partial: boolean, canAss
 
 export function JobCardCreatedSuccessDialog({
   jobCard,
+  uploads,
   missing,
   notes,
   checking,
@@ -80,6 +81,7 @@ export function JobCardCreatedSuccessDialog({
   onClose,
 }: {
   jobCard: JobCardCreatedSummary;
+  uploads?: ReactNode;
   // Entered but not stored — non-empty means partial success.
   missing: string[];
   notes: string[];
@@ -174,6 +176,7 @@ export function JobCardCreatedSuccessDialog({
               )}
             </div>
 
+            {uploads}
             {partial && (
               <div role="alert" className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                 <p className="font-bold">The Job Card is saved, but these details were not:</p>
@@ -225,7 +228,7 @@ export function JobCardCreatedSuccessDialog({
               <InfoRow
                 icon={Paperclip}
                 label="Attachments"
-                value={jobCard.attachmentsCount ? `${jobCard.attachmentsCount} file${jobCard.attachmentsCount === 1 ? "" : "s"}` : muted("None")}
+                value={uploads ? "See attachment results above" : jobCard.attachmentsCount ? `${jobCard.attachmentsCount} file${jobCard.attachmentsCount === 1 ? "" : "s"}` : muted("None")}
               />
             </dl>
 

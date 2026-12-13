@@ -14,7 +14,6 @@ import {
   Clock3,
 } from "lucide-react";
 
-import { uploadAssetFileAction } from "@/app/actions/files";
 import { PrivateFilePanel } from "@/components/files/private-file-panel";
 import { SignedFileList } from "@/components/files/signed-file-list";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -1147,11 +1146,7 @@ export default async function AssetDetailPage({
             <SignedFileList title="Asset Documents &amp; Photos" files={signedDocuments} />
             {canUploadFiles ? (
               <PrivateFilePanel
-                title="Upload Document / Photo"
-                description="Registration, insurance, warranty, inspection, and asset support files."
-                action={uploadAssetFileAction}
-                hiddenFields={{ asset_id: asset.id }}
-                typeFieldName="document_type"
+                kind="asset" parent={asset.id}
                 typeOptions={[
                   "Registration",
                   "Insurance",

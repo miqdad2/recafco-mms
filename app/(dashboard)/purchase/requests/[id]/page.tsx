@@ -1,4 +1,4 @@
-import { uploadPurchaseFileAction } from "@/app/actions/files";
+import { AttachmentDecision } from "@/components/files/upload-recovery";
 import { PrivateFilePanel } from "@/components/files/private-file-panel";
 import { SignedFileList } from "@/components/files/signed-file-list";
 import { CEOApprovalPanel, FinanceApprovalPanel } from "@/components/finance/approval-panels";
@@ -55,9 +55,11 @@ export default async function PurchaseRequestDetailPage({ params }: { params: Pr
           </dl>
         </section>
         <section className="space-y-5">
+          <AttachmentDecision parent={purchase.id}>
           <FinanceApprovalPanel purchase={purchase} context={context} />
           <CEOApprovalPanel purchase={purchase} context={context} />
           <PurchaseWorkflowPanel purchase={purchase} context={context} />
+          </AttachmentDecision>
         </section>
         <section className="rounded-md border border-[#E5E7EB] bg-white p-5 shadow-sm lg:col-span-2">
           <h2 className="mb-4 text-lg font-bold">Items</h2>
@@ -67,11 +69,7 @@ export default async function PurchaseRequestDetailPage({ params }: { params: Pr
           <SignedFileList title="Private Purchase Files" files={signedFiles} />
           {canUploadFiles ? (
             <PrivateFilePanel
-              title="Upload Purchase File"
-              description="Add quotation, invoice, or delivery note files with signed URL viewing."
-              action={uploadPurchaseFileAction}
-              hiddenFields={{ purchase_request_id: purchase.id }}
-              typeFieldName="file_type"
+              kind="purchase" parent={purchase.id}
               typeOptions={["quotation", "invoice", "delivery_note"]}
             />
           ) : null}

@@ -1,9 +1,12 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { UploadOwner, UploadQueue, rememberBatch } from "@/components/files/upload-queue";
+import { detachFiles, uploadId, type UploadBatch } from "@/lib/files/upload-client";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Loader2, Plus, X } from "lucide-react";
 
-import { createPartsRequestAction } from "@/app/actions/phase4";
+import { saveMaterialsWizard } from "@/app/actions/phase4";
 import {
   searchOfflineInventoryMaterialsForPartsRequestAction,
   getPartsRequestWizardFlagsAction,
@@ -23,7 +26,6 @@ import { AttachmentUploadFields } from "@/components/files/attachment-upload-fie
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
 import {
-  ATTACHMENT_FILE_ACCEPT,
   MAX_ATTACHMENT_ROWS,
   PARTS_REQUEST_ATTACHMENT_CATEGORIES,
 } from "@/lib/files/attachment-constants";
@@ -301,10 +303,7 @@ export type WorkOrderOption = {
 // inside <LargeFormModal> from the Materials Requests page instead of its
 // own /store/parts-requests/new page — drops the outer page-level width
 // wrapper and adds a Cancel button routed through the modal's dirty-aware
-// close. Submission itself is unchanged (a plain form POST to
-// createPartsRequestAction, which redirects to /store/parts-requests on
-// success either way — that naturally drops the ?newRequest= query param
-// and closes the modal).
+// close. Save the parent before transferring any files.
 export function PartsRequestWizard({
   workOrders,
   preselectedWorkOrderId,
@@ -320,6 +319,43 @@ export function PartsRequestWizard({
   const isPreselected = !!preselectedWorkOrderId;
 
   const formRef = useRef<HTMLFormElement>(null);
+  const router = useRouter();
+  const owner = useContext(UploadOwner);
+  const submission = useRef("");
+  const saving = useRef(false);
+  const [pending, setPending] = useState(false);
+  const [saved, setSaved] = useState<{ batch: UploadBatch; url: string } | null>(null);
+  const [saveError, setSaveError] = useState("");
+  async function submit(form: HTMLFormElement) {
+    if (saving.current || saved || step !== 4) return;
+    saving.current = true;
+    setPending(true);
+    setSaveError("");
+    try {
+      const data = new FormData(form);
+      const files = detachFiles(data, "pr_attachment");
+      const id = submission.current ||= uploadId();
+      const batch: UploadBatch = { files, batch: id, parent: "", kind: "new-materials", label: "Checking Materials Request" };
+      rememberBatch(owner, batch);
+      const result = await saveMaterialsWizard(data, id);
+      if (!result.id) {
+        if (result.validation) rememberBatch(owner, { ...batch, files: [] });
+        setSaveError(result.error ?? "Check the selected materials.");
+        return;
+      }
+      batch.parent = result.id;
+      batch.label = "Materials Request saved · " + (result.number ?? result.id);
+      const url = "/store/parts-requests?success=materials-request-created&created=" + result.id + "&mr=" + encodeURIComponent(result.number ?? "");
+      rememberBatch(owner, batch);
+      setSaved({ batch, url });
+      if (!files.length) router.push(url);
+    } catch {
+      setSaveError("Save not confirmed. Check your connection and submit again here to check the same request.");
+    } finally {
+      setPending(false);
+      saving.current = false;
+    }
+  }
   const [step, setStep] = useState(1);
   const [selectedWoId, setSelectedWoId] = useState(preselectedWorkOrderId ?? "");
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -517,6 +553,7 @@ export function PartsRequestWizard({
 
   function handleNext() {
     if (!validate()) return;
+    if (step === 3 && !formRef.current?.querySelector<HTMLInputElement>("[data-attachment-picker]")?.reportValidity()) return;
     const next = step + 1;
     if (next === 4) {
       const form = formRef.current;
@@ -567,11 +604,16 @@ export function PartsRequestWizard({
   const reviewHasUnpriced = reviewItems.some((r) => rowFigures(r).total === null);
   const reviewEstimatedTotal = pricedReviewTotals.reduce((sum, t) => sum + t, 0);
 
+  if (saved) return saved.batch.files.length ?
+    <UploadQueue batch={saved.batch} onDone={() => router.push(saved.url)} doneLabel="View Materials Requests" /> :
+    <p role="status">{saved.batch.label}</p>;
+
   return (
     <div className={modalMode ? "" : "mx-auto max-w-3xl"}>
       <StepIndicator current={step} labels={stepLabels} />
 
-      <form ref={formRef} action={createPartsRequestAction}>
+      <form ref={formRef} onSubmit={e => { e.preventDefault(); void submit(e.currentTarget); }}>
+        <fieldset className="min-w-0" disabled={pending}>
         {/* Always include work_order_id — via hidden input (pre-selected) or select (normal) */}
         {isPreselected && (
           <input type="hidden" name="work_order_id" value={selectedWoId} />
@@ -1214,21 +1256,16 @@ export function PartsRequestWizard({
 
         {/* ── Step 3: Attachments ─────────────────────────────────── */}
         <div className={step !== 3 ? "hidden" : ""}>
-          <PRCard
-            title="Attachments"
-            description="Optional — upload request documents, supplier references, material photos, PDFs, Excel files, or supporting files."
-          >
+          <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
             <AttachmentUploadFields
+              subject="Materials Request"
               namePrefix="pr_attachment"
               categories={PARTS_REQUEST_ATTACHMENT_CATEGORIES}
               defaultCategory="Request Document"
-              accept={ATTACHMENT_FILE_ACCEPT}
-              maxRows={MAX_ATTACHMENT_ROWS}
+              mode="wizard"
+              showCamera
             />
-            <p className="mt-4 text-xs text-[#9CA3AF]">
-              Accepted: PDF, JPG, JPEG, PNG, WEBP, XLS, XLSX, DOC, DOCX
-            </p>
-          </PRCard>
+          </div>
         </div>
 
         {/* ── Step 4: Review & Submit ────────────────────────────────────── */}
@@ -1374,11 +1411,12 @@ export function PartsRequestWizard({
             </div>
 
             <div className="mt-6 border-t border-[#E5E7EB] pt-5">
+              {saveError && <p role="alert" className="mb-3 text-sm text-red-700">{saveError}</p>}
               <button
                 type="submit"
                 className="focus-ring w-full rounded-md bg-[#ED1C24] py-2.5 text-sm font-bold text-white transition hover:bg-[#c8181e]"
               >
-                Submit Materials Request
+                {pending ? "Saving Materials Request..." : "Submit Materials Request"}
               </button>
               <p className="mt-2 text-center text-xs text-[#9CA3AF]">
                 A reference number will be generated on submission. Inventory balance does not change until materials are received.
@@ -1421,6 +1459,7 @@ export function PartsRequestWizard({
             </button>
           )}
         </div>
+        </fieldset>
       </form>
     </div>
   );

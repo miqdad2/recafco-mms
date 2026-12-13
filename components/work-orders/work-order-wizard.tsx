@@ -1,14 +1,13 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { UploadOwner, UploadQueue, rememberBatch } from "@/components/files/upload-queue";
+import { detachFiles, type UploadBatch } from "@/lib/files/upload-client";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Plus, Search, X } from "lucide-react";
 
 import { browseInventoryForJobCardAction, searchOfflineInventoryMaterialsAction, getCostViewPermissionAction } from "@/app/actions/offline-inventory";
-import { getUploadLimitsAction } from "@/app/actions/files";
-import { ALLOWED_PRIVATE_FILE_TYPES, MAX_PRIVATE_FILE_SIZE } from "@/lib/files/validation";
 import {
-  JOB_CARD_MAX_REQUEST_BYTES,
   newSubmissionId,
   type JobCardCreatedSummary,
   type JobCardCreateResponse,
@@ -21,11 +20,6 @@ import { AttachmentUploadFields } from "@/components/files/attachment-upload-fie
 import { AssetSearchPicker, type AssetPickerOption } from "@/components/assets/asset-search-picker";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { JobCardCreatedSuccessDialog } from "@/components/work-orders/job-card-created-success-dialog";
-import {
-  ATTACHMENT_FILE_ACCEPT,
-  JOB_CARD_ATTACHMENT_CATEGORIES,
-  MAX_ATTACHMENT_ROWS,
-} from "@/lib/files/attachment-constants";
 import { MAINTENANCE_TYPES, DEFAULT_MAINTENANCE_TYPE } from "@/lib/work-orders/maintenance-types";
 import { currentKuwaitInputValue, formatClockTime } from "@/lib/format/kuwait-time";
 import { checkJobCardDateRange, formatJobCardDate, JOB_CARD_DATE_MESSAGES, NOT_ENTERED } from "@/lib/work-orders/job-card-edit";
@@ -689,6 +683,9 @@ function WizardBody({
     });
   }
   // Job Card Creation Reliability — see "Reliable save" above.
+  const owner = useContext(UploadOwner);
+  const pendingBatch = useRef<UploadBatch | null>(null);
+  const [confirmedBatch, setConfirmedBatch] = useState<UploadBatch | null>(null);
   const [submissionId, setSubmissionId] = useState(newSubmissionId);
   const [phase, setPhase] = useState<SavePhase>({ kind: "idle" });
   // Set synchronously on the first click, before React re-renders, so a
@@ -736,19 +733,6 @@ function WizardBody({
   // false (no cost UI) until resolved, so a non-cost-permitted viewer never
   // sees so much as a flash of cost fields.
   const [canViewCosts, setCanViewCosts] = useState(false);
-  // Real per-file upload limit (Admin Settings); the built-in default until it loads.
-  const [uploadMaxFileBytes, setUploadMaxFileBytes] = useState(MAX_PRIVATE_FILE_SIZE);
-  useEffect(() => {
-    let cancelled = false;
-    getUploadLimitsAction()
-      .then((l) => {
-        if (!cancelled) setUploadMaxFileBytes(l.maxFileBytes);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   useEffect(() => {
     let cancelled = false;
     getCostViewPermissionAction()
@@ -1125,9 +1109,7 @@ function WizardBody({
   // ── Validation ───────────────────────────────────────────────────────────
   // Problems on one step, keyed by field name; the first key is the field to
   // highlight. Used by Next (current step) and by the final save (every step).
-  // Pure: reads state only. The Attachments check gets the chosen files
-  // from the caller (an event handler), so this can also run during render.
-  function stepErrors(n: number, files: File[] = []): Record<string, string> {
+  function stepErrors(n: number): Record<string, string> {
     const errs: Record<string, string> = {};
 
     if (n === 1) {
@@ -1230,21 +1212,8 @@ function WizardBody({
     }
 
     if (n === 5) {
-      const refused = files.find((f) => !ALLOWED_PRIVATE_FILE_TYPES.has(f.type));
-      const tooBig = files.find((f) => f.size > uploadMaxFileBytes);
-      if (refused) {
-        errs.attachments = `"${refused.name}" cannot be attached — only photos (JPG, PNG, WEBP), PDF, Excel and Word files are allowed. Remove it to continue.`;
-        return errs;
-      }
-      if (tooBig) {
-        errs.attachments = `"${tooBig.name}" is ${formatBytesShort(tooBig.size)} — the limit is ${formatBytesShort(uploadMaxFileBytes)} per file. Remove it or choose a smaller file.`;
-        return errs;
-      }
-      const total = files.reduce((sum, f) => sum + f.size, 0);
-      // Leave room for the form fields and multipart overhead.
-      if (total > JOB_CARD_MAX_REQUEST_BYTES - 512 * 1024) {
-        errs.attachments = `The attachments are ${formatBytesShort(total)} together — more than can be sent at once (${formatBytesShort(JOB_CARD_MAX_REQUEST_BYTES)}). Remove or replace some files.`;
-      }
+      const picker = formRef.current?.querySelector<HTMLInputElement>("[data-attachment-picker]");
+      if (picker?.validationMessage) errs.attachments = picker.validationMessage;
     }
 
     return errs;
@@ -1271,7 +1240,7 @@ function WizardBody({
   }
 
   function validate(): boolean {
-    const errs = stepErrors(step, chosenFiles());
+    const errs = stepErrors(step);
     if (Object.keys(errs).length) {
       showErrorsOn(step, errs);
       return false;
@@ -1283,7 +1252,7 @@ function WizardBody({
   // Every step, first to last; on a problem, go there with the form intact.
   function validateAllSteps(): { step: JobCardWizardStep; message: string } | null {
     for (let n = 1; n <= 5; n++) {
-      const errs = stepErrors(n, chosenFiles());
+      const errs = stepErrors(n);
       const first = Object.values(errs)[0];
       if (first) {
         showErrorsOn(n, errs);
@@ -1322,6 +1291,11 @@ function WizardBody({
     clearDraft(draftKey);
     setDirty(false);
     setErrors({});
+    if (pendingBatch.current?.files.length) {
+      const batch = { ...pendingBatch.current, parent: jobCard.id, label: "Job Card saved · " + (jobCard.number ?? jobCard.id) };
+      rememberBatch(owner, batch);
+      setConfirmedBatch(batch);
+    }
     // No router.refresh() here: on an empty Job Cards list the page renders
     // the wizard in a different branch once a card exists, which would
     // remount it and lose this confirmation. The server already revalidated
@@ -1375,6 +1349,10 @@ function WizardBody({
     const form = formRef.current;
     if (!form) return;
 
+    const fd = new FormData(form);
+    const files = detachFiles(fd, "doc_attachment");
+    pendingBatch.current = { files, kind: "new-job", parent: "", batch: submissionId, label: "Checking Job Card" };
+    rememberBatch(owner, pendingBatch.current);
     inFlightRef.current = true;
     requestedRef.current = {
       assignment:
@@ -1389,7 +1367,7 @@ function WizardBody({
       // Inventory lines only: these are the lines that must produce a
       // Materials Request (manual materials / outside services never do).
       materials: partRows.slice(0, numPartRows).filter((p) => p.description.trim() && p.materialKey !== null && p.entryType !== "manual").length,
-      attachments: Array.from(form.querySelectorAll<HTMLInputElement>('input[type="file"]')).filter((i) => (i.files?.length ?? 0) > 0).length,
+      attachments: files.length,
     };
     setPhase({ kind: "saving", intent, slow: false, upload: null });
     const slowTimer = setTimeout(() => {
@@ -1418,7 +1396,6 @@ function WizardBody({
         // existing Job Card for this submission id if there is one.
       }
 
-      const fd = new FormData(form);
       fd.set("intent", intent);
       fd.set("submission_id", submissionId);
       outcomeUnknownRef.current = true;
@@ -1433,6 +1410,7 @@ function WizardBody({
           succeed(body.replayed ? body.jobCard : { ...body.jobCard, finalized: true }, body.warnings, body.replayed);
           return;
         }
+        rememberBatch(owner, { ...pendingBatch.current, files: [] });
         // An answer that says "not saved" is definite.
         outcomeUnknownRef.current = false;
         if (body.category === "validation" && body.step) {
@@ -1608,6 +1586,7 @@ function WizardBody({
   if (phase.kind === "success") {
     return (
       <WizardCreatedPopup
+        uploads={confirmedBatch}
         jobCard={phase.jobCard}
         warnings={phase.warnings}
         replayed={phase.replayed}
@@ -1673,19 +1652,7 @@ function WizardBody({
             ref={formRef}
             noValidate
             onSubmit={(e) => e.preventDefault()}
-            onChange={(e) => {
-              setDirty(true);
-              // A new or removed file makes the old Attachments message stale.
-              const changed: EventTarget = e.target;
-              if (changed instanceof HTMLInputElement && changed.type === "file") {
-                setErrors((prev) => {
-                  if (!prev.attachments) return prev;
-                  const nextErrs = { ...prev };
-                  delete nextErrs.attachments;
-                  return nextErrs;
-                });
-              }
-            }}
+            onChange={() => setDirty(true)}
             className="flex min-h-0 flex-1 flex-col"
           >
         {/* Controlled fields derived from selected asset */}
@@ -2590,49 +2557,26 @@ function WizardBody({
         </div>
 
         {/* ── Step 5: Attachments ─────────────────────────────────── */}
-        {/* New Job Card Required Materials and Attachment Simplification
-            Task 3/4: category dropdown and the desktop-confusing Take Photo
-            button are hidden here (showCategory={false} showCamera={false})
-            — every attachment on this form is silently filed under
-            "Other Document" (the existing safest category, already the
-            server's own fallback in parsePendingAttachments when no category
-            is submitted at all — kept explicit here via the hidden field
-            rather than relying on that implicit fallback). Mobile camera
-            capture was only ever reachable through the now-removed separate
-            Take Photo button, so there is no progressive-mobile behavior to
-            preserve inside the single Upload Attachment button itself. */}
         <div className={step !== 5 ? "hidden" : ""}>
-          <WizardCard
-            title="Attachments"
-            description="Optional — add photos of the problem or documents such as quotations and invoices."
-          >
-            <div className="mb-4 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-4 py-3 text-sm text-[#4B5563]">
-              <p>
-                <span className="font-bold text-[#111827]">No files to add?</span> Press Next.
-              </p>
-              <p className="mt-1">
-                Allowed: photos (JPG, PNG, WEBP), PDF, Excel (XLS, XLSX) and Word (DOC, DOCX). Up to{" "}
-                <span className="font-semibold text-[#111827]">{formatBytesShort(uploadMaxFileBytes)} per file</span>, up to{" "}
-                {MAX_ATTACHMENT_ROWS} files. Files are uploaded when you press Create Job Card.
-              </p>
-            </div>
+          <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm sm:p-5">
             <div data-field="attachments" tabIndex={-1} className={errors.attachments ? "rounded-md p-1 ring-2 ring-[#DC2626]" : ""}>
-            <AttachmentUploadFields
-              namePrefix="doc_attachment"
-              categories={JOB_CARD_ATTACHMENT_CATEGORIES}
-              defaultCategory="Other Document"
-              accept={ATTACHMENT_FILE_ACCEPT}
-              maxRows={MAX_ATTACHMENT_ROWS}
-              showCategory={false}
-              showCamera={false}
-              showPreview
-              large
-              maxFileBytes={uploadMaxFileBytes}
-              allowedTypes={ALLOWED_PRIVATE_FILE_TYPES}
-            />
+              <AttachmentUploadFields
+                mode="wizard"
+                namePrefix="doc_attachment"
+                defaultCategory="Other Document"
+                onSelectionChange={() => {
+                  setDirty(true);
+                  setErrors(previous => {
+                    if (!previous.attachments) return previous;
+                    const next = { ...previous };
+                    delete next.attachments;
+                    return next;
+                  });
+                }}
+              />
             </div>
             <FieldError message={errors.attachments} />
-          </WizardCard>
+          </div>
         </div>
 
         {/* ── Step 6: Review & Save ──────────────────────────────────────── */}
@@ -3086,12 +3030,12 @@ function SaveStatusBanner({
         <div className="min-w-0 flex-1">
           <p className="font-bold">
             {phase.intent === "save_draft" ? "Saving Draft…" : "Creating Job Card…"}
-            {uploading && ` Uploading attachments ${Math.round((phase.upload ?? 0) * 100)}%`}
+            {uploading && ` Sending Job Card details ${Math.round((phase.upload ?? 0) * 100)}%`}
           </p>
           {uploading && (
             <div
               role="progressbar"
-              aria-label="Uploading attachments"
+              aria-label="Sending Job Card details"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round((phase.upload ?? 0) * 100)}
@@ -3185,6 +3129,7 @@ function SaveStatusBanner({
 // stored record — never a guessed number. Anything the user entered that
 // was not stored turns it into the partial-success (warning) version.
 function WizardCreatedPopup({
+  uploads,
   jobCard,
   warnings,
   replayed,
@@ -3193,6 +3138,7 @@ function WizardCreatedPopup({
   onCreateAnother,
   onClose,
 }: {
+  uploads: UploadBatch | null;
   jobCard: JobCardCreatedSummary;
   warnings: JobCardCreateWarnings | null;
   replayed: boolean;
@@ -3216,7 +3162,7 @@ function WizardCreatedPopup({
         `The ${jobCard.requiredMaterialsCount} required material line(s) are saved, but no Materials Request was created. Use "Request Materials" from the Job Card.`
       );
     }
-    if (jobCard.attachmentsCount < requested.attachments || warnings?.attachmentsFailed) {
+    if ((!uploads && jobCard.attachmentsCount < requested.attachments) || warnings?.attachmentsFailed) {
       missing.push(`Only ${jobCard.attachmentsCount} of ${requested.attachments} attachment(s) were saved. Add the rest from the Job Card.`);
     }
   }
@@ -3231,6 +3177,7 @@ function WizardCreatedPopup({
   return (
     <JobCardCreatedSuccessDialog
       jobCard={jobCard}
+      uploads={uploads && <UploadQueue batch={uploads} />}
       missing={missing}
       notes={notes}
       checking={finishing}

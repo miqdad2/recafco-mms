@@ -1,5 +1,7 @@
 "use client";
 
+import { usePendingAttachments } from "@/components/files/upload-recovery";
+
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
@@ -30,11 +32,12 @@ export function ReviewApproveClosureButton({
   loadErrorMessage?: string;
 }) {
   const router = useRouter();
+  const pending = usePendingAttachments(workOrderId);
   const [reviewing, setReviewing] = useState(false);
 
   return (
     <>
-      <button type="button" onClick={() => setReviewing(true)} className={className}>
+      <button type="button" disabled={pending} onClick={() => setReviewing(true)} className={className}>
         {label}
       </button>
       {/* Rendered into <body>: on Daily Activity the button sits inside the

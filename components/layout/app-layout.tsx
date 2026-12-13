@@ -1,3 +1,4 @@
+import { UploadRecovery } from "@/components/files/upload-recovery";
 import Link from "next/link";
 import { Inter } from "next/font/google";
 import { Suspense } from "react";
@@ -430,7 +431,7 @@ export async function AppLayout({ children }: { children: React.ReactNode }) {
               </form>
             </div>
           </header>
-          <main className="min-w-0">{children}</main>
+          <main className="min-w-0"><UploadRecovery owner={context.userId}>{children}</UploadRecovery></main>
         </div>
         <Suspense fallback={null}>
           <ActionToast />

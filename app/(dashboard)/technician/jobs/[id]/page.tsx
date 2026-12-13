@@ -3,7 +3,6 @@ import {
   completeTechnicianJobAction,
   startTechnicianJobAction
 } from "@/app/actions/workflow";
-import { uploadWorkOrderFileAction } from "@/app/actions/files";
 import { PrivateFilePanel } from "@/components/files/private-file-panel";
 import { SignedFileList } from "@/components/files/signed-file-list";
 import { Button } from "@/components/ui/button";
@@ -195,13 +194,9 @@ export default async function TechnicianJobDetailPage({ params }: { params: Prom
           <SignedFileList title="Private Job Photos and Files" files={signedAttachments} />
           {/* Task 8: upload only offered while the job is still open — a
               closed job is view-only, matching every other action here. */}
-          {canUpdateOrUpload && (
+          {canUpdateOrUpload && (context.role?.slug === "super_admin" || (context.permissions.includes("files.upload") && context.permissions.includes("technician.jobs.update"))) && (
             <PrivateFilePanel
-              title="Upload Job Photo"
-              description="Upload before, after, damaged part, and meter photos for this assigned job."
-              action={uploadWorkOrderFileAction}
-              hiddenFields={{ work_order_id: wo.id, return_to: `/technician/jobs/${wo.id}` }}
-              typeFieldName="attachment_type"
+              kind="job" parent={wo.id}
               typeOptions={["Before Repair Photo", "After Repair Photo", "Damaged Part Photo", "Meter Photo", "Technician Photo"]}
             />
           )}

@@ -1,3 +1,6 @@
+import { AttachmentDecision } from "@/components/files/upload-recovery";
+import { JOB_CARD_ATTACHMENT_CATEGORIES } from "@/lib/files/attachment-constants";
+import { RecordUpload } from "@/components/files/record-upload";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { Prisma } from "@prisma/client";
@@ -16,7 +19,7 @@ import type { LucideIcon } from "lucide-react";
 
 import { addWorkOrderMaterialAction } from "@/app/actions/maintenance";
 import { respondToClarificationAction } from "@/app/actions/workflow";
-import { uploadWorkOrderFileAction, deleteWorkOrderAttachmentAction } from "@/app/actions/files";
+import { deleteWorkOrderAttachmentAction } from "@/app/actions/files";
 import { BackLink } from "@/components/ui/back-link";
 import { PageBackButton } from "@/components/layout/page-back-button";
 import { Button } from "@/components/ui/button";
@@ -458,7 +461,9 @@ export default async function WorkOrderDetailPage({
   // themselves still lives entirely inside WorkflowActions section="assignment".
   const assignment = assignmentGates(context, wo.status, { hasPendingCorrection, hasActiveMaterialsRequest: activeMaterialsRequest !== null });
   const canEditAssignmentNow = assignment.canAssign || assignment.canManageRoster;
-  const canUploadFiles = hasPermission(context, "files.upload");
+  const canUploadFiles = hasPermission(context, "files.upload") && (hasPermission(context, "work_orders.manage") ||
+    (hasPermission(context, "technician.jobs.update") && ["Assigned", "In Progress"].includes(wo.status) &&
+      wo.work_order_assignments.some(assignment => assignment.technician_id === context.userId)));
   const canDeleteFiles =
     context.role?.slug === "super_admin" ||
     (hasPermission(context, "files.upload") &&
@@ -981,6 +986,7 @@ export default async function WorkOrderDetailPage({
             </div>
           ) : null}
           <div className={showNextActionLadder ? "mt-4 border-t border-[#F3D6D6] pt-4" : "mt-2"}>
+            <AttachmentDecision parent={wo.id}>
             <WorkflowActions
               section="status"
               workOrderId={wo.id}
@@ -994,6 +1000,7 @@ export default async function WorkOrderDetailPage({
               }
               hasPendingCorrection={hasPendingCorrection}
             />
+            </AttachmentDecision>
           </div>
         </section>
         )}
@@ -1870,75 +1877,7 @@ export default async function WorkOrderDetailPage({
               {/* Upload forms */}
               {canUploadFiles && (
                 <div className="mt-5 space-y-4 border-t border-[#E5E7EB] pt-4">
-                  <p className="text-xs text-[#4B5563]">
-                    Upload PDFs, Excel files, Word documents, or photos. On mobile, you can take a live photo.
-                  </p>
-
-                  {/* Upload File */}
-                  <div>
-                    <p className="mb-2 text-xs font-black uppercase tracking-wide text-[#4B5563]">Upload File</p>
-                    <form action={uploadWorkOrderFileAction} className="grid gap-3 sm:grid-cols-[200px_1fr_auto]">
-                      <input type="hidden" name="work_order_id" value={wo.id} />
-                      <input type="hidden" name="return_to" value={`/maintenance/work-orders/${wo.id}?tab=attachments`} />
-                      <select name="attachment_type" className="focus-ring rounded-md border border-[#E5E7EB] px-3 py-2 text-sm">
-                        {[
-                          "Problem Photo",
-                          "Before Repair Photo",
-                          "After Repair Photo",
-                          "Technician Work Photo",
-                          "Inspection Report",
-                          "Service Report",
-                          "Quotation",
-                          "Invoice",
-                          "Other Document",
-                        ].map((opt) => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
-                      </select>
-                      <input
-                        required
-                        type="file"
-                        name="file"
-                        className="focus-ring rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-[#111827] file:px-3 file:py-1.5 file:text-sm file:font-bold file:text-white"
-                        accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.doc,.docx"
-                      />
-                      <Button type="submit">Upload File</Button>
-                    </form>
-                  </div>
-
-                  {/* Take Photo — camera-targeted on mobile */}
-                  <div>
-                    <p className="mb-2 text-xs font-black uppercase tracking-wide text-[#4B5563]">Take Photo</p>
-                    <form action={uploadWorkOrderFileAction} className="grid gap-3 sm:grid-cols-[200px_1fr_auto]">
-                      <input type="hidden" name="work_order_id" value={wo.id} />
-                      <input type="hidden" name="return_to" value={`/maintenance/work-orders/${wo.id}?tab=attachments`} />
-                      <select name="attachment_type" className="focus-ring rounded-md border border-[#E5E7EB] px-3 py-2 text-sm">
-                        {[
-                          "Problem Photo",
-                          "Before Repair Photo",
-                          "After Repair Photo",
-                          "Technician Work Photo",
-                          "Inspection Report",
-                          "Other Document",
-                        ].map((opt) => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
-                      </select>
-                      <input
-                        required
-                        type="file"
-                        name="file"
-                        accept="image/*"
-                        capture="environment"
-                        className="focus-ring rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-[#111827] file:px-3 file:py-1.5 file:text-sm file:font-bold file:text-white"
-                      />
-                      <Button type="submit">Take Photo</Button>
-                    </form>
-                  </div>
-
-                  <p className="text-xs text-[#9CA3AF]">
-                    Accepted: PDF, JPG, PNG, WEBP, XLS, XLSX, DOC, DOCX · Max 10 MB per file
-                  </p>
+                  <RecordUpload kind="job" parent={wo.id} categories={JOB_CARD_ATTACHMENT_CATEGORIES} />
                 </div>
               )}
             </section>
@@ -2065,6 +2004,7 @@ export default async function WorkOrderDetailPage({
                         className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#c8181e] sm:w-auto"
                       />
                     ) : null}
+                    <AttachmentDecision parent={wo.id}>
                     <WorkflowActions
                       section="closure"
                       workCompletedEntry={suggestedWorkCompleted(jobCardTiming)}
@@ -2080,6 +2020,7 @@ export default async function WorkOrderDetailPage({
                       hasPendingCorrection={hasPendingCorrection}
                       hideApproveClosureForm={wo.status === "Closure Requested" && isManagerRoleForSessions}
                     />
+                    </AttachmentDecision>
                   </div>
                 ) : (
                   // Premium Job Card Detail Page Redesign Unit 8C.2, Task 9:

@@ -1,3 +1,5 @@
+import { AttachmentDecision } from "@/components/files/upload-recovery";
+import { RecordUpload } from "@/components/files/record-upload";
 import { ArrowRight, Paperclip } from "lucide-react";
 import Link from "next/link";
 
@@ -6,7 +8,6 @@ import {
   receiveMaterialFromRequestAction,
 } from "@/app/actions/phase4";
 import {
-  uploadPartsRequestAttachmentAction,
   deletePartsRequestAttachmentAction,
 } from "@/app/actions/files";
 import { PartsRequestItemsTable } from "@/components/store/parts-request-items-table";
@@ -294,8 +295,8 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
     (context.permissions.includes("files.upload") &&
       (context.permissions.includes("parts_requests.approve") ||
         context.permissions.includes("store.issue") ||
-        context.permissions.includes("work_orders.manage") ||
-        context.permissions.includes("parts_requests.create")));
+        ((context.permissions.includes("work_orders.manage") || context.permissions.includes("parts_requests.create")) &&
+          (request.created_by === context.userId || request.requested_by === context.userId))));
 
   const canDeleteFiles =
     context.role?.slug === "super_admin" ||
@@ -540,11 +541,13 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
                   {jobCard.work_order_number ?? "This Job Card"} is already open — approve these additional materials to make them ready to receive.
                 </p>
                 <div className="mt-4 grid gap-3">
+                  <AttachmentDecision parent={request.id}>
                   <form action={approvePartsRequestAction} className="space-y-2">
                     <input type="hidden" name="parts_request_id" value={request.id} />
                     <textarea className="focus-ring min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2" name="comments" placeholder="Approval comments" />
                     <Button type="submit" className="w-full">Approve</Button>
                   </form>
+                  </AttachmentDecision>
                 </div>
               </section>
             ) : null
@@ -757,56 +760,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
           {/* Upload forms */}
           {canUploadFiles && (
             <div className="mt-5 space-y-4 border-t border-[#E5E7EB] pt-4">
-              <p className="text-xs text-[#4B5563]">
-                Upload PDFs, Excel files, Word documents, or photos. On mobile, you can take a live photo.
-              </p>
-
-              {/* Upload File */}
-              <div>
-                <p className="mb-2 text-xs font-black uppercase tracking-wide text-[#4B5563]">Upload File</p>
-                <form action={uploadPartsRequestAttachmentAction} className="grid gap-3 sm:grid-cols-[200px_1fr_auto]">
-                  <input type="hidden" name="parts_request_id" value={request.id} />
-                  <select name="attachment_type" className="focus-ring rounded-md border border-[#E5E7EB] px-3 py-2 text-sm">
-                    {PARTS_REQUEST_ATTACHMENT_CATEGORIES.map((opt) => (
-                      <option key={opt} value={opt}>{opt}</option>
-                    ))}
-                  </select>
-                  <input
-                    required
-                    type="file"
-                    name="file"
-                    accept=".pdf,.jpg,.jpeg,.png,.webp,.xls,.xlsx,.doc,.docx"
-                    className="focus-ring rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-[#111827] file:px-3 file:py-1.5 file:text-sm file:font-bold file:text-white"
-                  />
-                  <Button type="submit">Upload File</Button>
-                </form>
-              </div>
-
-              {/* Take Photo — rear camera on mobile */}
-              <div>
-                <p className="mb-2 text-xs font-black uppercase tracking-wide text-[#4B5563]">Take Photo</p>
-                <form action={uploadPartsRequestAttachmentAction} className="grid gap-3 sm:grid-cols-[200px_1fr_auto]">
-                  <input type="hidden" name="parts_request_id" value={request.id} />
-                  <select name="attachment_type" className="focus-ring rounded-md border border-[#E5E7EB] px-3 py-2 text-sm">
-                    {["Received Material Photo", "Material Photo", "Delivery Note", "Other Document"].map((opt) => (
-                      <option key={opt} value={opt}>{opt}</option>
-                    ))}
-                  </select>
-                  <input
-                    required
-                    type="file"
-                    name="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="focus-ring rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm file:mr-3 file:rounded-md file:border-0 file:bg-[#111827] file:px-3 file:py-1.5 file:text-sm file:font-bold file:text-white"
-                  />
-                  <Button type="submit">Take Photo</Button>
-                </form>
-              </div>
-
-              <p className="text-xs text-[#9CA3AF]">
-                Accepted: PDF, JPG, PNG, WEBP, XLS, XLSX, DOC, DOCX · Max 10 MB per file
-              </p>
+              <RecordUpload kind="materials" parent={request.id} categories={PARTS_REQUEST_ATTACHMENT_CATEGORIES} />
             </div>
           )}
         </section>
