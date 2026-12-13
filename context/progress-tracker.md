@@ -2,6 +2,58 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Full release preparation (2026-12-13, committed locally, not pushed or deployed)
+
+- Release committed on `integration/opening-stock-import-20261125` after 851e33e: ea24f0d login redesign, b7d5e80 upload infrastructure + migration 20261213010000_independent_uploads, 26b998b attachment UI on all nine screens, b96975c upload verifier and browser specs, then the documentation commit (branch tip = proposed release SHA). The server-only commit b7d5e80 was typechecked on its own. `next-env.d.ts` (generated) was restored, not committed. The tracked `backups/pre_cleanup_backup_20260727_130202.dump` stays in Git; the `git archive` allowlist in docs/full-release-preparation.md does not include `backups/`.
+
+- Prepared docs/full-release-preparation.md: release selection and manifest commands, production target and configuration gates, ClamAV qualification, migration order (20261207000000, 20261213000000, 20261213010000), build and stage, freeze/backup/cutover and rollback commands. Nothing committed, pushed, deployed or migrated in production. The tracked backups/pre_cleanup_backup_20260727_130202.dump must stay out of the deployment package. The deployed production SHA still has to be confirmed on the server.
+- Re-verified the working tree against that document: its file inventory matches git exactly (plus the document itself); TypeScript, Prisma validate, lint, 366/366 unit tests and the production build (78/78 pages) passed.
+- Integration on a fresh restore of the local dev DB (`recafco_release_test`, disposable): both December 13 upload migrations applied in order, 4 existing Job Cards kept; with the two Material Master seed records (a "Filter 5" PCS receipt and a received-then-issued zero-balance material) the suite passed 139, 0 failed, 2 skipped (external workbooks). Running it on the reused `recafco_upload_test` gave 13 failures, all in the three inventory-import suites and all from data left by earlier runs (Item Codes already imported, materials already archived): those suites need a fresh copy each run. That run also left import/archive test data in `recafco_upload_test`.
+
+## Local development upload limit (2026-12-13)
+
+- Verified localhost:3000 uses recafco_maintenance. Changed max_upload_size_mb from 10 to 100 in Admin Settings. The running server returned 10 MiB before and 25 MiB after because no verified scanner is configured. No scanner or migration changes.
+- Real Chromium wizard Step 5 rejected 10.5 MiB before and accepted 10, 10.5, 15 and 25 MiB PDFs after. Rejected 25 MiB plus one byte, 80, 100 and 101 MiB. Selection only, no job creation or upload. Both December 13 upload migrations remain pending on this database.
+- DB check, 366 unit tests, TypeScript, lint and standard production build (78/78) passed. Refreshed two stale generated .next/dev/types files before repeating TypeScript and build.
+
+## Simplified attachment UI (2026-12-13, uncommitted)
+
+- Shared optional heading, record-specific descriptions, visible formats, file counts and Remove controls. Optional details can be expanded. Simplified progress, retry and cancellation messages. Server policy and workflow rules unchanged.
+- Passed 366 unit tests, nine isolated workflow checks, scoped axe, all four Chromium upload specs, lint, typecheck and production build (78 pages). Additional browser-only run verified Remove at 320 px, with the large fixture test reserved for the full run. The scanner was simulated on loopback, with 100 MiB retained in recafco_upload_test.
+
+## Isolated attachment setting (2026-12-13)
+
+- Set only the singleton app_settings.max_upload_size_mb on loopback recafco_upload_test from 10 to 100. Inventory check remains disabled. No production or regular development configuration changes. The verifier now checks both administrator limits and restores its entry value. A 100 MiB effective ceiling still requires configured scanner coverage. The test runner provides its own temporary loopback protocol fixture.
+- Confirmed server-derived limits across all nine attachment screens, 80 and 100 MiB PDF persistence and exact 500 MiB batch. Chromium refused 101 MiB. The API independently refused 11 MiB at 10, plus 100 MiB + 1 byte and 101 MiB at 100 with HTTP 413 and no link. Passed 366 unit tests, 4 upload Playwright specs, typecheck and lint. Excel imports remain 10 MiB.
+
+## Upload Unit 6A (2026-12-13, preparation only)
+
+- Prepared docs/upload-unit-6a.md with the local release inventory, scanner and host gates, read-only inspection queries, backup rehearsal, phased rollout and data-preserving rollback plan. Login redesign excluded pending separate approval. No production connection, migration, deployment or service action. Awaiting review.
+
+## Upload Unit 5 (2026-12-13, uncommitted)
+
+- Aligned record upload controls with owner, assignment and status checks. Added tab-local approval and closure guards during an unresolved selection or recovery. No permission grants or migration changes.
+- Checked all nine screens, added purchase slot download checks and Materials Request visibility enforcement. Passed 366 unit tests, 4 upload Playwright tests, scoped axe, 500 MiB regression, offline scanner refusal, lint, typecheck and standard Turbopack build. Integration reported 139 passed and 2 skipped after preparing the missing Material Master fixtures. Both pending migrations applied to fresh disposable copies only. recafco_upload_test restored to 10 MB. Production infrastructure, scanning and file backups remain unverified. See docs/upload-unit-5.md.
+
+## Large attachment revision (2026-12-13, uncommitted)
+
+- Revised policy to 100 MB, 20 files and 500 MB. Above 25 MB one transfer uses both user slots. Only the authenticated raw upload endpoint skips Next proxy body cloning. No new migration or persistent setting change.
+- Added private streamed staging, same-volume exclusive hard links, bounded Office directory checks, local scanner gate and streamed downloads. Scanner capacity and host sizing still require production-side verification.
+- Verified two 500 MiB batches with an additional simultaneous 80 MiB employee transfer in each, full-size protected downloads, interruption and restart cleanup, scanner protocol fixture, Excel document checks and 4 Chromium tests. Next RSS peaks 253 and 261 MiB. 366 unit tests, lint, typecheck, db:check and webpack build passed. Default Turbopack failed on Inter font resolution. See docs/upload-large-files.md. Restored the isolated setting to 10 MB.
+
+## Upload improvements, Unit 4 (2026-12-13, uncommitted)
+
+- Independent attachment requests, a two-transfer browser queue and a PostgreSQL upload receipt per ID now cover both creation wizards, detail screens, closure and linked store receipts. Purchase replacements and store receipts remain single-file. Materials Request replay uses a nullable submission ID and the existing Job Card lock.
+- Applied 20261213010000_independent_uploads to recafco_upload_test only. Unit 2 and Unit 4 migrations remain pending on development. No production action. The local generated Prisma client includes the new fields, so use a migrated database before running the changed app.
+- The verifier sets the disposable database's per-file limit to 25 MB and restores the previous value in finally. Isolated storage is under playwright/.cache/unit4-<uuid>. Test records remain in the disposable database. Both local settings were verified back at 10 MB with inventory check disabled. Passed 364 unit tests, seven integration groups including byte-for-byte 200 MB persistence and cleanup, three Chromium tests, db:check, Prisma validation, lint, typecheck and local build (78 pages). See docs/upload-unit-4.md for final checks and limitations.
+
+## Upload improvements, Unit 3 (2026-12-13, uncommitted)
+
+- Shared file selection covers Job Card and Materials Request wizards and details, Daily Activity closure, technician jobs, assets, purchase slots and related Job Card receipts. Excel imports and the login redesign are untouched.
+- The server parser now reads 20 indexed fields through the shared policy. The two wizards reserve 512 KB for non-file data in the 60 MB request. Closure retains its existing per-file actions with a 200 MB selection limit. The active per-file limit is 10 MB. No settings or migration changes.
+- Local Chromium checks used recafco_upload_test. Temporary test sessions were created and removed. Test-only purchase, Job Card, requirement confirmations and assignment fixtures remain in that disposable database. A repeated creation ID returned the same Job Card. No deployment, production changes or commit.
+- Database check, lint, typecheck, production build, 359/359 unit tests, 1/1 Playwright wizard regression and 9/9 additional Chromium checks passed. See docs/upload-unit-3.md for constraints and Unit 4 requirements.
+
 ## Upload improvements, Units 1 and 2 (2026-12-13)
 
 - Centralized attachment and Excel limits, removed typed storage paths, and added exclusive file creation with cleanup on failed metadata writes. Receipt cleanup ends at the insert so later audit or refresh failures cannot remove linked files. Job Card edits and Materials Request creation retain the saved parent and warn on failed attachment inserts.
@@ -6417,3 +6469,15 @@ Validated in the separate health-readiness-current worktree based on 3ac4f944e.
 - Generated next-env.d.ts is excluded from the health-fix commit.
 - Dependency remediation remains open: the production dependency audit reported 20 findings, including Next.js critical advisories. No dependency versions were changed by this health patch.
 - Production deployment and monitoring integration for MMS remain pending.
+
+
+### Login page redesign to approved reference — 2026-12-09 (uncommitted)
+
+Visual-only change to `/login` and the shared `(auth)` layout; no auth backend, session, redirect, validation or error-message change.
+
+- Left panel: framed logo tile, pill "RECAFCO internal system" label, "Secure enterprise access…" copy, glass feature cards, footer with the anniversary emblem (laurel + number only; no tiny "YEARS" caption, which was unreadable on screen) and "Secure access only". The real `public/bg_img.jpg` / `public/recafco-logo.png` assets are used, with no new images.
+- Login card: solid brand-red (#ED1C24) ring around the logo, "Welcome Back", red "Forgot password? Contact Administrator" help text, "Sign In" button, "Protected access" footer. "• SSL Encrypted" is added only when the browser's `location.protocol` is `https:` (`components/auth/connection-security-note.tsx`).
+- Anniversary: `lib/brand/company-anniversary.ts`. The number is the Kuwait calendar year minus 1976 (50 in 2026), computed per request (the `(auth)` layout calls `connection()`) and kept current by `components/auth/anniversary-emblem.tsx` (`useSyncExternalStore`, timer to the next Kuwait New Year plus a re-check when the tab becomes visible). Unit tests: `tests/unit/company-anniversary.test.ts`.
+- Verified: lint, typecheck, unit tests 350/350, db:check, build (auth routes dynamic). Playwright checks at 1920/1440/1366/1280/1024/768/375 widths show no horizontal scroll; email login + `next` redirect; non-email identifier login; required-field validation; generic error; password toggle; keyboard order. In-browser rollover 50→51 at 31 Dec 21:00 UTC without reload. SSL text present on HTTPS and absent on HTTP.
+- Not verified: Employee ID login with a real Employee ID (only Super Admin has one locally; its password is not known). The backend is unchanged.
+- Pre-existing, not changed: in production mode the proxy redirects signed-out `/sw.js` to `/login`, so the service worker fails to register on the login page.

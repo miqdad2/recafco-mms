@@ -118,9 +118,13 @@ uploads/{bucket}/{entity-id}/{timestamp}-{random-hex}-{safe-filename}
 
 New files use 64 random bits and exclusive creation. Existing paths remain valid. If the metadata insert fails, the uploader attempts to remove only its newly created files. Form fields cannot supply stored paths for Job Card edits, technician updates or purchase quotations.
 
-Attachment policy lives in `lib/files/upload-policy.ts`. Admin Settings controls the per-file limit (10 MB fallback, 25 MB ceiling). Excel imports have a separate 10 MB limit. Current single-request wizards retain five rows and the 60 MB transport limit. The 20-file and 200 MB policy limits are for future individual uploads.
+Attachment policy lives in `lib/files/upload-policy.ts`. Admin Settings controls the per-file limit (10 MB fallback, 100 MB ceiling subject to verified local scanner coverage). Excel imports have a separate 10 MB limit. Independent attachments use POST /api/attachments with one raw body per file, two small files or one above 25 MB per tab and per profile, 20 files and 500 MB per batch. The global 60 MB transport setting is unchanged. Only this route skips proxy cloning and enforces its own authentication, same-origin and destination checks. Bytes stream into uploads/.staging, then a same-volume exclusive hard link publishes a scanned file under the destination lock. Without scanner configuration the maximum remains 25 MB. The scanner uses loopback clamd INSTREAM with MMS_CLAMD_PORT and operator-certified MMS_VERIFIED_SCAN_MB. See docs/upload-large-files.md before enabling. Purchase document slots and linked offline receipts take one file. Job Card and Materials Request wizards detach files before saving the parent. Daily Activity resolves files before a separate closure decision.
 
-Migration `20261213000000_attachment_client_upload_id` adds an optional UUID unique within each attachment table. The application does not yet use it. A retry must verify the parent and uploader before reusing a row.
+The two upload migrations (20261213000000 and 20261213010000) provide nullable upload IDs, a Materials Request submission ID and attachment_uploads receipts. The receipt binds the actor, destination, batch, ID, fingerprint and stored path. Transaction-scoped advisory locks protect the upload ID and batch totals. Replays must match a current link and file. Creation-related permissions are restricted to the creator, matching submission ID or linked receipt movement, a visible parent, current workflow permissions and a 30-minute window. Regular upload permissions are unchanged.
+
+Unit 5 checks Materials Request visibility on upload and permits purchase streaming only for a currently linked slot. The approval guard is tab-local and records no pending intent in PostgreSQL. See docs/upload-unit-5.md for evidence and release gates.
+
+Recovery retains file metadata in per-user sessionStorage, scoped to the tab. Reselecting a file retries its original ID. No background transfer or byte-range resume. See docs/upload-unit-4.md for limits, isolated verification and rollout requirements.
 
 Private buckets:
 

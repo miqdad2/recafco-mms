@@ -126,6 +126,14 @@ Use `FormSection`, `Field`, clear required indicators, inline validation, strong
 
 Use clear labels, shared status presentation, explicit empty states, responsive overflow, permission-aware cost columns, and accessible row actions.
 
+## Attachment controls
+
+For a record with selected or interrupted files in this tab, disable corresponding detail approval and closure controls until the employee finishes, removes or skips the files. Match uploader visibility to the destination permission, status and ownership rules.
+
+Use `AttachmentUploadFields` for ordinary files. Single mode keeps one named form field. Wizard mode keeps indexed files, categories and descriptions mounted while steps change. Closure mode passes selected files and optional types to UploadQueue. A separate closure button remains disabled until files are uploaded or explicitly skipped. Keep Excel imports separate.
+
+Use “Attachments (Optional)” with a short description for the current record. Show “Choose Files”, “or drag files here”, the supported format list and a plain file count. Keep Remove visible on small screens. Categories and descriptions remain available under file details. Read the effective policy from `getUploadLimitsAction` for validation without displaying capacity, file sizes or transfer mechanics. Use “Uploading...”, “File uploaded.” and “Couldn't upload this file. Try again.” with Retry on failure. Announce rejected files and keep the previously selected file visible if a replacement is rejected. Ask the user to confirm keeping it before submission. Job Card save progress covers parent details only. Show file progress from XHR events and keep the file in Uploading until the server confirms the save. Use Waiting, Uploading, Uploaded, Failed and explicit Skipped states. Retry and recovery keep the same file ID and never call parent creation.
+
 ## Authentication Layout
 
 Desktop uses a dark branded left panel and a form panel on the right. Mobile uses a single-column layout.
