@@ -12,7 +12,7 @@ export function PasswordInput({ id, placeholder }: PasswordInputProps) {
   const [showPassword, setShowPassword] = useState(false);
 
   return (
-    <span className="mt-2 flex h-[52px] items-center gap-3 rounded-xl border border-[#D7DDE6] bg-white px-4 transition-[border-color,box-shadow] duration-150 focus-within:border-[#ED1C24] focus-within:shadow-[0_0_0_3px_rgba(237,28,36,0.14)] motion-reduce:transition-none">
+    <span className="mt-2 flex h-[52px] items-center gap-3 rounded-[10px] border border-[#D7DDE6] bg-white px-4 transition-[border-color,box-shadow] duration-150 focus-within:border-[#ED1C24] focus-within:shadow-[0_0_0_3px_rgba(237,28,36,0.14)] motion-reduce:transition-none">
       <LockKeyhole className="h-5 w-5 shrink-0 text-[#6B7280]" aria-hidden="true" />
       <input
         id={id}

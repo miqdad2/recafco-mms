@@ -1,6 +1,9 @@
-import { Boxes, HardHat, ShieldCheck, Wrench } from "lucide-react";
+import { Boxes, HardHat, LockKeyhole, Wrench } from "lucide-react";
+import { connection } from "next/server";
 
+import { AnniversaryEmblem } from "@/components/auth/anniversary-emblem";
 import { AuthLogo } from "@/components/auth/auth-logo";
+import { getAnniversaryYears } from "@/lib/brand/company-anniversary";
 
 // Informational only — these are not links on a pre-login screen.
 const highlights = [
@@ -9,7 +12,12 @@ const highlights = [
   { icon: HardHat, title: "Workers", subtitle: "& Maintenance" }
 ];
 
-export default function AuthLayout({ children }: { children: React.ReactNode }) {
+export default async function AuthLayout({ children }: { children: React.ReactNode }) {
+  // Render per request so the anniversary is never frozen at the build year;
+  // the client emblem then follows the browser clock across Kuwait New Year.
+  await connection();
+  const anniversaryYears = getAnniversaryYears();
+
   return (
     <main className="min-h-screen bg-[#F4F7FB]">
       {/* Login Redesign: ~60/40 split on desktop. The right column keeps a
@@ -34,15 +42,18 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#060D1C]/80 via-transparent to-[#060D1C]/25" aria-hidden="true" />
 
-          <div className="relative flex min-h-screen flex-col px-12 pb-8 pt-12 xl:px-16 2xl:px-20 2xl:pt-16">
-            <div className="w-fit rounded-2xl bg-white px-3 py-2 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.6)]">
-              <AuthLogo className="w-[124px] 2xl:w-[148px]" priority />
+          <div className="relative flex min-h-screen flex-col px-12 pb-8 pt-12 xl:px-16 2xl:px-20 2xl:pt-16 [@media(max-height:820px)]:pb-5 [@media(max-height:820px)]:pt-8">
+            {/* White logo tile inside a thin glass frame, as in the approved design. */}
+            <div className="w-fit rounded-[20px] border border-white/20 bg-white/10 p-2 shadow-[0_16px_40px_-14px_rgba(0,0,0,0.7)] backdrop-blur-sm">
+              <div className="rounded-[14px] bg-white px-3 py-2">
+                <AuthLogo className="w-[118px] 2xl:w-[140px]" priority />
+              </div>
             </div>
 
-            <div className="flex flex-1 flex-col justify-center py-10">
+            <div className="flex flex-1 flex-col justify-center py-10 [@media(max-height:820px)]:py-6">
               <div className="max-w-[560px]">
-                <p className="flex items-center gap-3 text-sm font-semibold uppercase tracking-[0.14em] text-white/90">
-                  <span className="h-6 w-1 rounded-full bg-[#ED1C24]" aria-hidden="true" />
+                <p className="inline-flex items-center gap-2.5 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-[13px] font-semibold uppercase tracking-[0.06em] text-white backdrop-blur-sm">
+                  <span className="size-1.5 rounded-full bg-[#ED1C24] shadow-[0_0_8px_2px_rgba(237,28,36,0.65)]" aria-hidden="true" />
                   RECAFCO internal system
                 </p>
                 <p
@@ -56,33 +67,35 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
                   <span className="text-[#ED1C24]">System</span>
                 </p>
                 <p
-                  className="mt-6 max-w-[440px] text-[17px] leading-7 text-[#D7DEEA]"
+                  className="mt-6 max-w-[440px] [@media(max-height:820px)]:mt-4 text-[17px] leading-7 text-[#D7DEEA]"
                   style={{ textShadow: "0 1px 8px rgba(0,0,0,0.45)" }}
                 >
-                  Secure access for RECAFCO maintenance operations, job cards, materials, and work management.
+                  Secure enterprise access for RECAFCO maintenance operations, job cards, materials, and work management.
                 </p>
               </div>
 
-              <ul className="mt-10 grid w-full max-w-[480px] grid-cols-3 gap-4" aria-label="System areas">
+              <ul className="mt-10 [@media(max-height:820px)]:mt-7 grid w-full max-w-[460px] grid-cols-3 gap-4" aria-label="System areas">
                 {highlights.map(({ icon: Icon, title, subtitle }) => (
                   <li
                     key={title}
-                    className="flex flex-col items-center rounded-[14px] border border-white/15 bg-[#0B1630]/70 px-3 py-5 text-center backdrop-blur-[2px]"
+                    className="flex flex-col items-center rounded-[14px] border border-white/20 bg-white/[0.08] px-3 py-5 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_12px_30px_-16px_rgba(0,0,0,0.7)] backdrop-blur-md"
                   >
-                    <Icon className="h-8 w-8 text-[#ED1C24]" strokeWidth={1.75} aria-hidden="true" />
-                    <span className="mt-3 text-sm font-semibold leading-5 text-white">{title}</span>
-                    <span className="text-sm leading-5 text-white/85">{subtitle}</span>
+                    <Icon className="h-8 w-8 text-[#ED1C24]" strokeWidth={1.6} aria-hidden="true" />
+                    <span className="mt-3 text-sm font-medium leading-5 text-white">{title}</span>
+                    <span className="text-sm font-medium leading-5 text-white">{subtitle}</span>
                   </li>
                 ))}
               </ul>
             </div>
 
-            <div className="flex items-center gap-6 text-xs font-semibold uppercase tracking-[0.16em] text-[#C3CBD8]">
-              <span className="shrink-0">RECAFCO internal system</span>
-              <span className="h-px flex-1 bg-white/20" aria-hidden="true" />
-              <span className="flex shrink-0 items-center gap-2">
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            <div className="flex items-center gap-5 border-t border-white/15 pt-6 [@media(max-height:820px)]:pt-4 text-xs font-medium uppercase tracking-[0.12em] text-[#C3CBD8]">
+              {/* Below xl the panel is too narrow for all three; the pill above already says it. */}
+              <span className="hidden shrink-0 xl:inline">RECAFCO internal system</span>
+              <span className="hidden h-7 w-px shrink-0 bg-white/25 xl:block" aria-hidden="true" />
+              <AnniversaryEmblem initialYears={anniversaryYears} />
+              <span className="ml-auto flex shrink-0 items-center gap-2">
                 Secure access only
+                <LockKeyhole className="h-4 w-4" aria-hidden="true" />
               </span>
             </div>
           </div>
