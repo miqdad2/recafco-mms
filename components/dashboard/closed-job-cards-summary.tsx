@@ -367,7 +367,7 @@ function ClosedJobCardDetailModal({ workOrderId, onBack, onClose }: { workOrderI
             </p>
             <p className="mt-1 text-sm text-[#374151]">{detail.issue}</p>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#6B7280]">
-              <span>Created: <strong className="text-[#111827]">{detail.createdAtLabel}</strong></span>
+              <span>Entered into System: <strong className="text-[#111827]">{detail.createdAtLabel}</strong></span>
               <span>Closed: <strong className="text-[#111827]">{detail.closedAtLabel}</strong></span>
               {detail.requestedByName ? <span>Requested by: <strong className="text-[#111827]">{detail.requestedByName}</strong></span> : null}
               {detail.closedByName ? <span>Closed by: <strong className="text-[#111827]">{detail.closedByName}</strong></span> : null}

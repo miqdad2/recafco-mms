@@ -470,7 +470,7 @@ export function WorkOrderForm({
         </div>
         <div>
           <Field label="Job Card Open Time (optional)" name="job_card_open_time" type="time" defaultValue={workOrder?.job_card_open_time ?? undefined} />
-          <p className="mt-1 text-xs text-[#6B7280]">Kuwait time. Needed to work out the Job Card Duration.</p>
+          <p className="mt-1 text-xs text-[#6B7280]">Kuwait time. Needed to work out the Elapsed Time.</p>
         </div>
         <div>
           <Field label="Job Card Closed Date (optional)" name="job_card_end_date" type="date" defaultValue={workOrder?.job_card_end_date ?? ""} />

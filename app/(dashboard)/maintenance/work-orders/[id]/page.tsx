@@ -57,7 +57,7 @@ import { EditAssignmentForm } from "@/components/work-orders/edit-assignment-for
 import { assignmentGates, EDIT_ASSIGNMENT_SUBTITLE } from "@/lib/work-orders/assignment-edit";
 import { getEditAssignmentData } from "@/lib/work-orders/assignment-edit-data";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
-import { suggestedWorkCompleted } from "@/lib/work-orders/job-card-timing";
+import { suggestedWorkCompleted, workCompletedHelp } from "@/lib/work-orders/job-card-timing";
 import { formatJobCardDate, isJobCardEditable, readJobCardEditChanges, toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
 import {
   canRequestJobCardDeletion,
@@ -515,6 +515,11 @@ export default async function WorkOrderDetailPage({
       .filter((n): n is string => Boolean(n))
       .join(", ") || "Not assigned";
   })();
+  // Quick Facts names who is on the Job Card: the Internal Team (active or
+  // finished assignments) first, otherwise the older single assignment.
+  const assignedTeamText = hasInternalTeam
+    ? wo.work_order_worker_assignments.map((r) => r.worker_profiles.name).join(", ")
+    : assignmentSummaryText;
 
   // Job Card Detail Simplification Unit 8C — readiness/chip data for the new
   // Top Operational Summary, Next Action panel, and Closure panel. Mirrors
@@ -884,7 +889,7 @@ export default async function WorkOrderDetailPage({
                 </div>
               </div>
               <div>
-                <p className="text-[10px] font-black uppercase tracking-wide text-[#9CA3AF]">Created</p>
+                <p className="text-[10px] font-black uppercase tracking-wide text-[#9CA3AF]">Entered into System</p>
                 <p className="mt-1 text-sm font-bold text-[#111827]">{formatDateValue(wo.created_at)}</p>
               </div>
               <div>
@@ -1287,9 +1292,11 @@ export default async function WorkOrderDetailPage({
                       {/* Job Card Start / End Date — typed calendar dates,
                           always shown ("Not entered" when blank); not the
                           recorded Work Start / Work End in Job Card Dates. */}
-                      <InfoBlock label="Job Card Open Date" value={formatJobCardDate(wo.job_card_start_date)} />
+                      {/* Opened shows the time only when one was entered;
+                          a date without a time says so (job-card-timing.ts). */}
+                      <InfoBlock label="Job Card Opened" value={wo.job_card_start_date ? jobCardTiming.openedText : formatJobCardDate(null)} />
                       <InfoBlock label="Job Card Closed Date" value={formatJobCardDate(wo.job_card_end_date)} />
-                      <InfoBlock label="Created on" value={formatDateTimeValue(wo.created_at)} />
+                      <InfoBlock label="Entered into System" value={formatDateTimeValue(wo.created_at)} />
                       {wo.ordered_by ? <InfoBlock label="Requested by" value={wo.ordered_by} /> : null}
                       {wo.job_location ? <InfoBlock label="Job location" value={wo.job_location} /> : null}
                       {wo.profiles ? <InfoBlock label="Supervisor" value={wo.profiles.full_name} /> : null}
@@ -1373,21 +1380,16 @@ export default async function WorkOrderDetailPage({
                 })()} />
                 {wo.maintenance_type ? <InfoLine label="Type" value={wo.maintenance_type} /> : null}
                 {wo.ordered_by ? <InfoLine label="Requested by" value={wo.ordered_by} /> : null}
-                <InfoLine label="Created" value={formatDateValue(wo.created_at)} />
-                <InfoLine
-                  label="Technician"
-                  value={
-                    wo.work_order_assignments.length > 0
-                      ? wo.work_order_assignments.map((a) => a.profiles?.full_name ?? "—").join(", ")
-                      : "Not assigned"
-                  }
-                />
+                <InfoLine label="Entered into System" value={formatDateValue(wo.created_at)} />
+                <InfoLine label={hasInternalTeam ? "Assigned Team" : "Technician"} value={assignedTeamText} />
                 {wo.assets ? (
                   <InfoLine label="Asset" value="View profile" href={`/assets/${wo.asset_id}`} />
                 ) : null}
               </dl>
             </section>
-            <JobCardDatesSection dates={jobCardDates} timing={jobCardTiming} />
+            <JobCardDatesSection dates={jobCardDates} timing={jobCardTiming} workerMinutes={laborSummary.total_minutes}
+              workerTimeRecorded={laborSummary.workers.some((w) => w.status !== "Not Started" || w.manual_minutes > 0)}
+            />
           </aside>
         </div>
         )}
@@ -2008,6 +2010,7 @@ export default async function WorkOrderDetailPage({
                     <WorkflowActions
                       section="closure"
                       workCompletedEntry={suggestedWorkCompleted(jobCardTiming)}
+                      workCompletedHelpText={workCompletedHelp(jobCardTiming)}
                       workOrderId={wo.id}
                       status={wo.status}
                       context={context}

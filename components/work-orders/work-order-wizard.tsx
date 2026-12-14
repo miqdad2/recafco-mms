@@ -22,7 +22,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { JobCardCreatedSuccessDialog } from "@/components/work-orders/job-card-created-success-dialog";
 import { MAINTENANCE_TYPES, DEFAULT_MAINTENANCE_TYPE } from "@/lib/work-orders/maintenance-types";
 import { currentKuwaitInputValue, formatClockTime } from "@/lib/format/kuwait-time";
-import { checkJobCardDateRange, formatJobCardDate, JOB_CARD_DATE_MESSAGES, NOT_ENTERED } from "@/lib/work-orders/job-card-edit";
+import { checkJobCardDateRange, formatJobCardDate, JOB_CARD_DATE_MESSAGES, NOT_ENTERED, openTimeAfterDateChange } from "@/lib/work-orders/job-card-edit";
 import type { WorkerProfileRow } from "@/lib/backend/workers/service";
 import { stockStatusLabel, stockStatusTone } from "@/components/store/offline-inventory-types";
 import { InventoryPickerModal } from "@/components/store/inventory-picker-modal";
@@ -656,15 +656,30 @@ function WizardBody({
   // so the server render cannot disagree with the browser; "Create Another" is
   // a new wizard. A restored draft replaces these with what it saved, and this
   // does not mark the form as changed.
+  // True while Open Time still holds that automatic value, untouched by the
+  // user: it then follows the Open Date (openTimeAfterDateChange), so a
+  // backdated Job Card never keeps today's time as its opening time.
+  const [openTimeIsAutomatic, setOpenTimeIsAutomatic] = useState(false);
   useEffect(() => {
     const [date, time] = currentKuwaitInputValue().split("T");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the current time is only known after mount
     setFields((prev) => (prev.job_card_start_date || prev.job_card_open_time ? prev : { ...prev, job_card_start_date: date, job_card_open_time: time }));
+    // The fields are always blank at mount (a draft is restored only later,
+    // by the user, and that resets this flag).
+    setOpenTimeIsAutomatic(true);
   }, []);
   // The two Job Card dates are checked together, so changing either one
   // clears a range message shown on the other.
   function updateJobCardDate(name: "job_card_start_date" | "job_card_end_date", value: string) {
-    setFields((prev) => ({ ...prev, [name]: value }));
+    if (name === "job_card_start_date") {
+      setFields((prev) => ({
+        ...prev,
+        job_card_start_date: value,
+        job_card_open_time: openTimeAfterDateChange({ date: value, time: prev.job_card_open_time, timeIsAutomatic: openTimeIsAutomatic }),
+      }));
+    } else {
+      setFields((prev) => ({ ...prev, [name]: value }));
+    }
     setErrors((prev) => {
       if (!prev.job_card_start_date && !prev.job_card_end_date) return prev;
       const next = { ...prev };
@@ -1086,6 +1101,8 @@ function WizardBody({
     // no such keys — default them to "not entered".
     const notEnteredDates = { job_card_start_date: "", job_card_open_time: "", job_card_end_date: "" };
     setFields({ ...notEnteredDates, ...d.fields });
+    // A restored draft's time is kept as saved, never replaced.
+    setOpenTimeIsAutomatic(false);
     setJobLocation(d.jobLocation);
     setJobLocationTouched(d.jobLocationTouched);
     setMeterReadingType(d.meterReadingType);
@@ -1782,7 +1799,7 @@ function WizardBody({
                     className={`${inp}${fieldCls("job_card_start_date")}`}
                   />
                 </label>
-                <p className={helpCls}>Today in Kuwait is filled automatically. Change it if needed.</p>
+                <p className={helpCls}>Today in Kuwait is filled automatically. For earlier work, change it; the Open Time is then cleared unless you enter it.</p>
                 <FieldError message={errors.job_card_start_date} />
               </div>
 
@@ -1794,14 +1811,19 @@ function WizardBody({
                     data-field="job_card_open_time"
                     type="time"
                     value={fields.job_card_open_time}
-                    onChange={(e) => updateField("job_card_open_time", e.target.value)}
+                    onChange={(e) => {
+                      setOpenTimeIsAutomatic(false);
+                      updateField("job_card_open_time", e.target.value);
+                    }}
                     aria-invalid={Boolean(errors.job_card_open_time)}
                     className={`${inp}${fieldCls("job_card_open_time")}`}
                   />
                 </label>
                 <p className={helpCls}>
                   {fields.job_card_open_time ? `${formatClockTime(fields.job_card_open_time)} Kuwait time. ` : "Kuwait time. "}
-                  Filled automatically. Change it if needed.
+                  {openTimeIsAutomatic && fields.job_card_open_time
+                    ? "Filled automatically for today. Change it if needed."
+                    : "For an earlier date, enter the time only if it is known. Leave it blank if not."}
                 </p>
                 <FieldError message={errors.job_card_open_time} />
               </div>
@@ -1820,7 +1842,7 @@ function WizardBody({
                     className={`${inp}${fieldCls("job_card_end_date")}`}
                   />
                 </label>
-                <p className={helpCls}>The date recorded for closing this Job Card. It cannot be before the Open Date.</p>
+                <p className={helpCls}>The closing date written on the Job Card. It cannot be before the Open Date. It is not the Manager&apos;s closure approval.</p>
                 <FieldError message={errors.job_card_end_date} />
               </div>
 

@@ -9,7 +9,7 @@
 // Card wizard (instant feedback), the shared form schema (server) and the
 // work_orders_job_card_dates_check database constraint.
 
-import { parseKuwaitInputValue } from "@/lib/format/kuwait-time";
+import { currentKuwaitInputValue, parseKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { ACTIVE_JOB_CARD_STATUSES } from "@/lib/work-orders/simplified-status-display";
 
 export const NOT_ENTERED = "Not entered";
@@ -65,6 +65,19 @@ export function jobCardOpenedAt(openDate: Date | string | null | undefined, open
   const date = toIsoDateOnly(openDate);
   const time = openTime?.trim();
   return date && time ? parseKuwaitInputValue(`${date}T${time}`) : null;
+}
+
+/**
+ * The New Job Card wizard's Open Time after the Open Date changes. The time
+ * filled in automatically is the current time, so it belongs to today only:
+ * for any other date it is cleared (the opening time is then unknown) rather
+ * than kept as if it had been entered; back on today it is the current time
+ * again. A time the user typed is never changed.
+ */
+export function openTimeAfterDateChange(input: { date: string; time: string; timeIsAutomatic: boolean; now?: Date }): string {
+  if (!input.timeIsAutomatic) return input.time;
+  const [today, nowTime] = currentKuwaitInputValue(input.now ?? new Date()).split("T");
+  return input.date === today ? nowTime : "";
 }
 
 /** A @db.Date value (stored as UTC midnight) or YYYY-MM-DD string → YYYY-MM-DD, else null. */

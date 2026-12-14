@@ -321,11 +321,11 @@ export function JobCardEditForm({
         </div>
         <div>
           <Field label="Job Card Open Time" name="job_card_open_time" type="time" defaultValue={workOrder.job_card_open_time ?? undefined} />
-          <Hint>Optional. Needed to work out the Job Card Duration.</Hint>
+          <Hint>Optional. Enter it only if the opening time is known; it is needed for Elapsed Time.</Hint>
         </div>
         <div className="grid gap-4 sm:grid-cols-3 md:col-span-2">
           <ReadOnly label="Work Completed" value={related.timing.completed} />
-          <ReadOnly label="Job Card Duration" value={related.timing.duration} />
+          <ReadOnly label="Elapsed Time" value={related.timing.duration} />
           <ReadOnly label="Manager Approved On" value={related.timing.approved ?? "Not approved yet"} />
           <p className={`${help} sm:col-span-3 -mt-2`}>Filled automatically from worker time and the closure request. They cannot be changed here.</p>
         </div>

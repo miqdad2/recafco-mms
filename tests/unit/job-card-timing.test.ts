@@ -5,8 +5,17 @@ import { describe, it } from "node:test";
 
 import { currentKuwaitInputValue, formatClockTime } from "@/lib/format/kuwait-time";
 import { computeJobCardDates, type JobCardDatesInput } from "@/lib/work-orders/job-card-dates";
-import { jobCardOpenedAt } from "@/lib/work-orders/job-card-edit";
-import { checkWorkCompletedEntry, computeJobCardTiming, formatElapsedDuration, suggestedWorkCompleted, type JobCardTimingInput } from "@/lib/work-orders/job-card-timing";
+import { jobCardOpenedAt, openTimeAfterDateChange } from "@/lib/work-orders/job-card-edit";
+import {
+  checkWorkCompletedEntry,
+  computeJobCardTiming,
+  formatElapsedDuration,
+  suggestedWorkCompleted,
+  WORK_COMPLETED_AUTOFILL_HELP,
+  WORK_COMPLETED_ENTRY_HELP,
+  workCompletedHelp,
+  type JobCardTimingInput,
+} from "@/lib/work-orders/job-card-timing";
 
 // 24 Oct 2026, Kuwait is UTC+3: 05:00Z = 8:00 AM.
 const OPEN = "2026-10-24T05:00:00.000Z";
@@ -49,7 +58,7 @@ const threeFinished = {
   sessions: [period(OPEN, NINE_THIRTY_SIX), period(OPEN, NINE_THIRTY_SIX), period(OPEN, NINE_THIRTY_SIX)],
 };
 
-describe("Job Card Duration", () => {
+describe("Elapsed Time", () => {
   it("is 1 h 36 min for three workers together, never their 4.8 combined hours", () => {
     const t = timing({}, threeFinished);
     assert.equal(t.openedText, "24 Oct 2026, 8:00 AM");
@@ -85,17 +94,17 @@ describe("Job Card Duration", () => {
     assert.equal(formatElapsedDuration(1445), "1 day 5 min");
   });
 
-  it("is Not available without an opening time, and says so without assuming midnight", () => {
+  it("is Not recorded without an opening time, and says so without assuming midnight", () => {
     const t = timing({ openedAt: null }, threeFinished);
     assert.equal(t.openedText, "24 Oct 2026 — Time not recorded");
-    assert.equal(t.durationText, "Not available");
+    assert.equal(t.durationText, "Not recorded");
   });
 
-  it("is Not available for a historical Job Card with no Open Date; created_at is never used", () => {
+  it("is Not recorded for a historical Job Card with no Open Date; created_at is never used", () => {
     const t = timing({ status: "Closed", openDate: null, openedAt: null }, { ...threeFinished, closedAt: "2026-10-25T07:15:00.000Z" });
     assert.equal(t.openedText, "Not recorded");
     assert.equal(t.completedText, "24 Oct 2026, 9:36 AM");
-    assert.equal(t.durationText, "Not available");
+    assert.equal(t.durationText, "Not recorded");
   });
 
   it("reports completion before opening instead of a negative duration", () => {
@@ -134,7 +143,7 @@ describe("Work Completed", () => {
       sessions: [period("2026-10-24T09:00:00.000Z", "2026-10-24T10:00:00.000Z", { startTimeKnown: false, endTimeKnown: false })],
     });
     assert.equal(t.completedText, "24 Oct 2026 — Time not recorded");
-    assert.equal(t.durationText, "Not available");
+    assert.equal(t.durationText, "Not recorded");
     assert.equal(t.needsCompletionEntry, true);
   });
 
@@ -144,7 +153,7 @@ describe("Work Completed", () => {
       sessions: [period(OPEN, "2026-10-24T09:00:00.000Z"), period(OPEN, NINE_THIRTY_SIX, { endTimeKnown: false })],
     });
     assert.equal(t.completed.state, "date_only");
-    assert.equal(t.durationText, "Not available");
+    assert.equal(t.durationText, "Not recorded");
   });
 
   it("the time entered at closure request fills that gap, with no worker session", () => {
@@ -156,10 +165,10 @@ describe("Work Completed", () => {
     assert.equal(entered.durationText, "1 h 36 min");
   });
 
-  it("No Workers Required: unavailable until explicitly recorded", () => {
+  it("No Workers Required: Not recorded until explicitly recorded", () => {
     const missing = timing();
     assert.equal(missing.completedText, "Not recorded");
-    assert.equal(missing.durationText, "Not available");
+    assert.equal(missing.durationText, "Not recorded");
     assert.equal(missing.needsCompletionEntry, true);
     const recorded = timing({ workCompletedAt: NINE_THIRTY_SIX });
     assert.equal(recorded.completedText, "24 Oct 2026, 9:36 AM");
@@ -210,8 +219,19 @@ describe("Automatic date and time", () => {
     assert.equal(formatClockTime(""), "");
   });
 
-  it("suggests the current time when nothing is saved", () => {
-    assert.equal(suggestedWorkCompleted(timing(), now), "2026-11-03T00:30");
+  it("suggests the current time when nothing is saved and the Job Card was opened today", () => {
+    const today = timing({ openDate: "2026-11-03", openedAt: "2026-11-02T21:10:00.000Z" });
+    assert.equal(suggestedWorkCompleted(today, now), "2026-11-03T00:30");
+    assert.equal(workCompletedHelp(today, now), WORK_COMPLETED_AUTOFILL_HELP);
+  });
+
+  it("starts empty for a Job Card opened on an earlier day: now is never assumed", () => {
+    assert.equal(suggestedWorkCompleted(timing(), now), "");
+    assert.equal(workCompletedHelp(timing(), now), WORK_COMPLETED_ENTRY_HELP);
+    // Open Date only, no time, also earlier.
+    assert.equal(suggestedWorkCompleted(timing({ openDate: "2026-10-30", openedAt: null }), now), "");
+    // No Open Date at all: nothing is assumed either.
+    assert.equal(suggestedWorkCompleted(timing({ openDate: null, openedAt: null }), now), "");
   });
 
   it("shows a saved completion time instead of the current time", () => {
@@ -255,5 +275,90 @@ describe("Entered times", () => {
     assert.equal(jobCardOpenedAt("2026-10-24", ""), null);
     assert.equal(jobCardOpenedAt(null, "08:00"), null);
     assert.equal(jobCardOpenedAt("2026-10-24", "25:00"), null);
+  });
+});
+
+describe("Retrospective Job Cards", () => {
+  // Entered on 14 Dec 2026 for work done on 9 Dec; 1.5 h of manual worker
+  // time with dates but no clock times (start 00:00, end 23:59 Kuwait).
+  const manualNoTimes = {
+    workerAssignmentStatuses: ["finished"],
+    sessions: [period("2026-12-08T21:00:00.000Z", "2026-12-09T20:59:00.000Z", { startTimeKnown: false, endTimeKnown: false })],
+  };
+  const now = new Date("2026-12-14T09:10:00.000Z"); // 14 Dec, 12:10 PM Kuwait
+
+  it("unknown opening and completion times: Elapsed Time is Not recorded, never midnight-based", () => {
+    const t = timing({ status: "Closure Requested", openDate: "2026-12-09", openedAt: null }, manualNoTimes);
+    assert.equal(t.openedText, "9 Dec 2026 — Time not recorded");
+    assert.equal(t.completedText, "9 Dec 2026 — Time not recorded");
+    assert.equal(t.durationText, "Not recorded");
+    assert.equal(suggestedWorkCompleted(t, now), "");
+  });
+
+  it("known opening and completion times: Elapsed Time is calculated from them", () => {
+    const t = timing(
+      { status: "Closure Requested", openDate: "2026-12-09", openedAt: "2026-12-09T05:00:00.000Z", workCompletedAt: "2026-12-09T06:30:00.000Z" },
+      manualNoTimes
+    );
+    assert.equal(t.durationText, "1 h 30 min");
+  });
+
+  it("a completion later than the typed Job Card Closed Date is flagged, not turned into days of elapsed time", () => {
+    // The production example: stored times 9 Dec 11:54 and 14 Dec 12:10, Closed Date 9 Dec.
+    const t = timing(
+      { status: "Closure Requested", openDate: "2026-12-09", openedAt: "2026-12-09T08:54:00.000Z", closedDate: "2026-12-09", workCompletedAt: "2026-12-14T09:10:00.000Z" },
+      manualNoTimes
+    );
+    assert.equal(t.durationText, "Check dates");
+    assert.match(t.problem ?? "", /later than the Job Card Closed Date/);
+    // Stored values are shown as recorded, not rewritten.
+    assert.equal(t.completedText, "14 Dec 2026, 12:10 PM");
+  });
+
+  it("a completion on or before the Closed Date is accepted", () => {
+    const t = timing(
+      { status: "Closure Requested", openDate: "2026-12-09", openedAt: "2026-12-09T05:00:00.000Z", closedDate: "2026-12-10", workCompletedAt: "2026-12-09T06:30:00.000Z" },
+      manualNoTimes
+    );
+    assert.equal(t.problem, null);
+    assert.equal(t.durationText, "1 h 30 min");
+  });
+
+  it("the closure form refuses a completion after the Closed Date", () => {
+    const base = { now, openDate: "2026-12-09", openedAt: null, closedDate: "2026-12-09", dates: dates(manualNoTimes) };
+    assert.match(checkWorkCompletedEntry({ ...base, at: new Date("2026-12-14T09:10:00.000Z") }) ?? "", /later than the Job Card Closed Date/);
+    assert.equal(checkWorkCompletedEntry({ ...base, at: new Date("2026-12-09T20:59:00.000Z") }), null);
+    assert.equal(checkWorkCompletedEntry({ ...base, closedDate: null, at: new Date("2026-12-14T09:10:00.000Z") }), null);
+  });
+
+  it("Manager Approved On stays separate from Work Completed", () => {
+    const t = timing(
+      { status: "Closed", readyForClosure: false, openDate: "2026-12-09", openedAt: "2026-12-09T05:00:00.000Z", workCompletedAt: "2026-12-09T06:30:00.000Z" },
+      { ...manualNoTimes, closedAt: "2026-12-14T10:00:00.000Z" }
+    );
+    assert.equal(t.completedText, "9 Dec 2026, 9:30 AM");
+    assert.equal(t.managerApprovedText, "14 Dec 2026, 1:00 PM");
+    assert.equal(t.durationText, "1 h 30 min");
+  });
+});
+
+describe("New Job Card Open Time", () => {
+  const now = new Date("2026-12-14T08:54:00.000Z"); // 14 Dec, 11:54 AM Kuwait
+
+  it("clears the automatic time when an earlier Open Date is chosen", () => {
+    assert.equal(openTimeAfterDateChange({ date: "2026-12-09", time: "11:54", timeIsAutomatic: true, now }), "");
+  });
+
+  it("fills the current time again when the date is set back to today", () => {
+    assert.equal(openTimeAfterDateChange({ date: "2026-12-14", time: "", timeIsAutomatic: true, now }), "11:54");
+  });
+
+  it("never changes a time the user typed", () => {
+    assert.equal(openTimeAfterDateChange({ date: "2026-12-09", time: "07:30", timeIsAutomatic: false, now }), "07:30");
+    assert.equal(openTimeAfterDateChange({ date: "2026-12-09", time: "", timeIsAutomatic: false, now }), "");
+  });
+
+  it("an unknown time is saved as no opening moment, never midnight", () => {
+    assert.equal(jobCardOpenedAt("2026-12-09", ""), null);
   });
 });

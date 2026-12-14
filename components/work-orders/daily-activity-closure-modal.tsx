@@ -16,7 +16,7 @@ import { AttachmentUploadFields, type ClosureFile } from "@/components/files/att
 import type { DailyActivityCardData } from "@/components/work-orders/daily-activity-card";
 import { checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
 import { formatDurationMinutes, parseKuwaitInputValue } from "@/lib/format/kuwait-time";
-import { checkWorkCompletedEntry, suggestedWorkCompleted, WORK_COMPLETED_AUTOFILL_HELP } from "@/lib/work-orders/job-card-timing";
+import { checkWorkCompletedEntry, suggestedWorkCompleted, workCompletedHelp } from "@/lib/work-orders/job-card-timing";
 
 // Unit 10F.6B, Task 5 — suggestions for the one existing attachment_type
 // text field (2-80 chars, no separate description column in
@@ -62,6 +62,7 @@ export function DailyActivityClosureModal({
   const router = useRouter();
   const [note, setNote] = useState("");
   const [workCompleted, setWorkCompleted] = useState(() => (card.timing ? (suggestedWorkCompleted(card.timing) ?? "") : ""));
+  const [workCompletedHelpText] = useState(() => (card.timing ? workCompletedHelp(card.timing) : ""));
   const [rows, setRows] = useState<ClosureFile[]>([]);
   const [batch, setBatch] = useState<UploadBatch | null>(null);
   const [resolved, setResolved] = useState(false);
@@ -117,6 +118,7 @@ export function DailyActivityClosureModal({
       now: new Date(),
       openDate: opened.state === "date_only" ? opened.date : null,
       openedAt: opened.state === "exact" ? opened.at : null,
+      closedDate: card.timing.closedDate,
       dates: card.dates,
     });
   }
@@ -255,8 +257,8 @@ export function DailyActivityClosureModal({
 
         {/* Worker time cannot prove when the work finished (No Workers
             Required, or manual time without a clock time). Starts with the
-            saved time, otherwise the current Kuwait time, and is only
-            changed by the user. Cleared, Job Card Duration stays Not available. */}
+            saved time; otherwise the current Kuwait time only for a Job Card
+            opened today, else empty. Blank leaves Elapsed Time Not recorded. */}
         {card.timing?.needsCompletionEntry ? (
           <div>
             <label htmlFor="closure-work-completed" className={lbl}>
@@ -270,7 +272,7 @@ export function DailyActivityClosureModal({
               className={inp}
               disabled={isSubmitting}
             />
-            <p className="mt-1 text-[11px] text-[#6B7280]">{WORK_COMPLETED_AUTOFILL_HELP}</p>
+            <p className="mt-1 text-[11px] text-[#6B7280]">{workCompletedHelpText}</p>
           </div>
         ) : null}
 

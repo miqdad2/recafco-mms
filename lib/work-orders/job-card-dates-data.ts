@@ -90,7 +90,7 @@ export async function getJobCardDates(
 
 /** The stored fields behind Job Card Time Details, plus readiness (see job-card-timing.ts). */
 export function jobCardTimingFrom(
-  workOrder: { status: string; job_card_start_date: Date | null; job_card_opened_at: Date | null; work_completed_at: Date | null },
+  workOrder: { status: string; job_card_start_date: Date | null; job_card_end_date: Date | null; job_card_opened_at: Date | null; work_completed_at: Date | null },
   dates: JobCardDates,
   readyForClosure: boolean
 ): JobCardTiming {
@@ -98,6 +98,7 @@ export function jobCardTimingFrom(
     status: workOrder.status,
     openDate: toIsoDateOnly(workOrder.job_card_start_date),
     openedAt: workOrder.job_card_opened_at?.toISOString() ?? null,
+    closedDate: toIsoDateOnly(workOrder.job_card_end_date),
     workCompletedAt: workOrder.work_completed_at?.toISOString() ?? null,
     dates,
     readyForClosure,

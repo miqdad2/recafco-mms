@@ -1045,7 +1045,7 @@ async function recordWorkCompletedEntry(tx: BackendTransaction, workOrderId: str
 
   const wo = await tx.work_orders.findUniqueOrThrow({
     where: { id: workOrderId },
-    select: { id: true, created_at: true, status: true, starting_datetime: true, ending_datetime: true, job_card_start_date: true, job_card_opened_at: true, work_completed_at: true },
+    select: { id: true, created_at: true, status: true, starting_datetime: true, ending_datetime: true, job_card_start_date: true, job_card_end_date: true, job_card_opened_at: true, work_completed_at: true },
   });
   const dates = await getJobCardDates(tx, wo);
   if (workEndProvenByWorkerTime(dates)) {
@@ -1056,6 +1056,7 @@ async function recordWorkCompletedEntry(tx: BackendTransaction, workOrderId: str
     now: new Date(),
     openDate: toIsoDateOnly(wo.job_card_start_date),
     openedAt: wo.job_card_opened_at?.toISOString() ?? null,
+    closedDate: toIsoDateOnly(wo.job_card_end_date),
     dates,
   });
   if (problem) throw new AppError(problem, { code: "VALIDATION_ERROR" });

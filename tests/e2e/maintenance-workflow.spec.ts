@@ -282,7 +282,7 @@ test.describe("RECAFCO MMS full workflow", () => {
       await expect(reviewModal.getByText(jobCardNumber)).toBeVisible();
       await expect(reviewModal.getByText(/Created:/)).toBeVisible();
       await expect(reviewModal.getByText(/Closure requested:/)).toBeVisible();
-      await expect(reviewModal.getByText(/Closure requested after:/)).toBeVisible();
+      await expect(reviewModal.getByText(/Closure requested after entry:/)).toBeVisible();
       await expect(reviewModal.getByText(/Requested by:/)).toBeVisible();
       await expect(reviewModal.getByText("dataentry", { exact: false }).first()).toBeVisible();
     });

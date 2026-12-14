@@ -353,7 +353,7 @@ export function DailyActivityListRow({
 
       {/* Footer — created date/time, small and muted (Task 1/6). */}
       <p className="mt-1 truncate text-[11px] font-semibold text-[#4B5563]">
-        <span className="font-bold text-[#374151]">Created:</span> {card.createdLabel}
+        <span className="font-bold text-[#374151]">Entered into System:</span> {card.createdLabel}
       </p>
     </button>
   );
@@ -657,9 +657,9 @@ export function DailyActivitySelectedPanel({
           </div>
           <p className="mt-1 text-xs font-semibold text-[#4B5563]">{card.statusDescription}</p>
           <p className="mt-1 text-sm text-[#374151]">{card.issue}</p>
-          {/* Task 6 — "Created: Today, 1:55 PM" in the selected panel header. */}
+          {/* Task 6 — "Entered into System: Today, 1:55 PM" in the selected panel header. */}
           <p className="mt-0.5 text-xs text-[#6B7280]">
-            {card.assetLabel ?? "No asset linked"} · Created: {card.createdLabel}
+            {card.assetLabel ?? "No asset linked"} · Entered into System: {card.createdLabel}
             {card.workTeam ? ` · ${card.workTeam}` : ""}
           </p>
         </div>
@@ -862,7 +862,7 @@ export function DailyActivitySelectedPanel({
         ) : null}
       </div>
 
-      {/* Worker Hours — combined time, kept apart from Job Card Duration
+      {/* Worker Hours — combined time, kept apart from Elapsed Time
           above. No variance badge here (the Job Card detail page has it);
           hidden when there are no workers and no estimate. */}
       {teamWorkers.length > 0 || card.estimatedHours !== null ? (

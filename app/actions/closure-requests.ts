@@ -16,6 +16,7 @@ import { checkClosureRequirements, countedWorkers, type ClosureRequirementsCheck
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
 import type { JobCardTiming } from "@/lib/work-orders/job-card-timing";
+import { daysTakenLabel } from "@/lib/work-orders/closure-days-taken";
 
 // Closure Requests Review Popup Unit 10G.2, Task 10.
 //
@@ -54,22 +55,6 @@ function materialsStatusLabel(f: MaterialFulfillment): "Fully Issued" | "Partial
   return "Not Issued";
 }
 
-// Task 2 — "closure_requested_at - created_at", displayed as "Same day" /
-// "1 day" / "3 days" / "3 days 4 hours".
-function daysTakenLabel(createdAt: Date, closureRequestedAt: Date): string {
-  const ms = Math.max(closureRequestedAt.getTime() - createdAt.getTime(), 0);
-  const totalHours = Math.floor(ms / (1000 * 60 * 60));
-  const sameCalendarDay =
-    createdAt.getFullYear() === closureRequestedAt.getFullYear() &&
-    createdAt.getMonth() === closureRequestedAt.getMonth() &&
-    createdAt.getDate() === closureRequestedAt.getDate();
-  if (sameCalendarDay) return "Same day";
-  const days = Math.floor(totalHours / 24);
-  const hours = totalHours % 24;
-  if (days === 0) return `${hours} hour${hours === 1 ? "" : "s"}`;
-  if (hours === 0) return `${days} day${days === 1 ? "" : "s"}`;
-  return `${days} day${days === 1 ? "" : "s"} ${hours} hour${hours === 1 ? "" : "s"}`;
-}
 
 function formatDateTimeLabel(v: Date): string {
   return v.toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
@@ -203,6 +188,7 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       starting_datetime: true,
       ending_datetime: true,
       job_card_start_date: true,
+      job_card_end_date: true,
       job_card_opened_at: true,
       work_completed_at: true,
       operator_complaint: true,

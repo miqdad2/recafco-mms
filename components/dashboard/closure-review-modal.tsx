@@ -560,9 +560,9 @@ export function ClosureReviewModal({
           <p className="mt-1 text-xs text-[#4B5563]">{detail.assetLabel ?? "No asset linked"}</p>
           <p className="mt-0.5 text-xs text-[#374151]">{detail.issue}</p>
           <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-[#6B7280] sm:grid-cols-3">
-            <span>Created: <strong className="text-[#111827]">{detail.createdAtLabel}</strong></span>
+            <span>Entered into System: <strong className="text-[#111827]">{detail.createdAtLabel}</strong></span>
             <span>Closure requested: <strong className="text-[#111827]">{detail.closureRequestedAtLabel ?? "—"}</strong></span>
-            <span>Closure requested after: <strong className="text-[#111827]">{detail.daysTakenLabel ?? "—"}</strong></span>
+            <span>Closure requested after entry: <strong className="text-[#111827]">{detail.daysTakenLabel ?? "—"}</strong></span>
             <span>Requested by: <strong className="text-[#111827]">{detail.requestedByName ?? "Unknown"}</strong></span>
           </div>
         </div>

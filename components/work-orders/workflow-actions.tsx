@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { WORK_COMPLETED_AUTOFILL_HELP } from "@/lib/work-orders/job-card-timing";
 import {
   approveJobCardAndMaterialsAction,
   approveJobCardClosureAction,
@@ -54,6 +53,8 @@ type WorkflowActionsProps = {
   // Pre-filled Work Completed value when worker time cannot prove the finish
   // (job-card-timing.ts suggestedWorkCompleted); null hides the field.
   workCompletedEntry?: string | null;
+  // Help under that field (job-card-timing.ts workCompletedHelp).
+  workCompletedHelpText?: string;
 };
 
 function can(context: CurrentUserContext, permission: PermissionKey) {
@@ -140,6 +141,7 @@ export function WorkflowActions({
   section,
   hideApproveClosureForm = false,
   workCompletedEntry = null,
+  workCompletedHelpText = "",
 }: WorkflowActionsProps) {
   const canSubmit  = can(context, "work_orders.manage") && status === "Created";
   const canApprove = can(context, "work_orders.approve") && status === "Under Review" && !hasPendingCorrection;
@@ -241,7 +243,7 @@ export function WorkflowActions({
                   name="work_completed_at"
                   defaultValue={workCompletedEntry}
                 />
-                <span className="mt-1 block text-xs font-normal text-[#6B7280]">{WORK_COMPLETED_AUTOFILL_HELP}</span>
+                <span className="mt-1 block text-xs font-normal text-[#6B7280]">{workCompletedHelpText}</span>
               </label>
             ) : null}
             <textarea

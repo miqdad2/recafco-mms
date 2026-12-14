@@ -1001,7 +1001,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
                       </div>
                     )}
                     <div>
-                      <p className="text-xs text-[#9CA3AF]">Created</p>
+                      <p className="text-xs text-[#9CA3AF]">Entered into System</p>
                       <p className="text-sm text-[#111827]">
                         {formatDate(data.created_at)}
                       </p>

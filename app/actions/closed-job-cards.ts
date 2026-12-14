@@ -300,6 +300,7 @@ export async function getClosedJobCardDetailAction(workOrderId: string): Promise
       starting_datetime: true,
       ending_datetime: true,
       job_card_start_date: true,
+      job_card_end_date: true,
       job_card_opened_at: true,
       work_completed_at: true,
       operator_complaint: true,

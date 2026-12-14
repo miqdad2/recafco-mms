@@ -150,7 +150,7 @@ describe("Job Card Time Details (disposable DB)", () => {
   it("No Workers Required: completion recorded at closure request, audited, no session created", async () => {
     const wo = await jobCard("no-workers");
     await notRequired(admin, wo.id);
-    assert.equal((await timingOf(wo.id)).durationText, "Not available");
+    assert.equal((await timingOf(wo.id)).durationText, "Not recorded");
 
     await service.requestJobCardClosure(dataEntry, wo.id, "", toKuwaitInputValue(COMPLETED));
     const t = await timingOf(wo.id);
@@ -163,14 +163,14 @@ describe("Job Card Time Details (disposable DB)", () => {
     assert.equal((audit?.metadata as { to?: string })?.to, COMPLETED.toISOString());
   });
 
-  it("closure without the optional time still works; Duration is Not available", async () => {
+  it("closure without the optional time still works; Elapsed Time is Not recorded", async () => {
     const wo = await jobCard("no-entry");
     await notRequired(admin, wo.id);
     await service.requestJobCardClosure(dataEntry, wo.id, "");
     assert.equal((await prisma.work_orders.findUniqueOrThrow({ where: { id: wo.id } })).status, "Closure Requested");
     const t = await timingOf(wo.id);
     assert.equal(t.completedText, "Not recorded");
-    assert.equal(t.durationText, "Not available");
+    assert.equal(t.durationText, "Not recorded");
   });
 
   it("refuses a future time, a time before opening, and an invalid value", async () => {
@@ -195,7 +195,7 @@ describe("Job Card Time Details (disposable DB)", () => {
     await requirements.confirmRequirementNotRequired(admin, { workOrderId: wo.id, requirement: "materials" });
     const t = await timingOf(wo.id);
     assert.equal(t.completedText, "24 Oct 2026 — Time not recorded");
-    assert.equal(t.durationText, "Not available");
+    assert.equal(t.durationText, "Not recorded");
     assert.equal(t.needsCompletionEntry, true);
     assert.equal((await getWorkOrderLaborSummary(prisma, wo.id)).total_hours, 1, "worker hours still count");
   });
@@ -232,6 +232,6 @@ describe("Job Card Time Details (disposable DB)", () => {
     await notRequired(admin, wo.id);
     const t = await timingOf(wo.id);
     assert.equal(t.openedText, "Not recorded");
-    assert.equal(t.durationText, "Not available");
+    assert.equal(t.durationText, "Not recorded");
   });
 });

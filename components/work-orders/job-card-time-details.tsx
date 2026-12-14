@@ -3,7 +3,7 @@ import { AlertCircle } from "lucide-react";
 import { WORKER_HOURS_EXPLANATION, type JobCardTiming } from "@/lib/work-orders/job-card-timing";
 
 // The same two blocks on Daily Activity, Closure Review and Closed Job Cards,
-// so Job Card Duration (elapsed time) is never read as Worker Hours (combined
+// so Elapsed Time (calendar time) is never read as Worker Hours (combined
 // time). Values come from lib/work-orders/job-card-timing.ts.
 
 function TimeValue({ label, value, muted }: { label: string; value: string; muted: boolean }) {
@@ -22,7 +22,7 @@ export function JobCardTimeDetails({ timing }: { timing: JobCardTiming }) {
       <dl className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
         <TimeValue label="Job Card Opened" value={timing.openedText} muted={timing.opened.state !== "exact"} />
         <TimeValue label="Work Completed" value={timing.completedText} muted={timing.completed.state !== "exact"} />
-        <TimeValue label="Job Card Duration" value={timing.durationText} muted={timing.duration.state !== "value"} />
+        <TimeValue label="Elapsed Time" value={timing.durationText} muted={timing.duration.state !== "value"} />
         {timing.managerApprovedText ? <TimeValue label="Manager Approved On" value={timing.managerApprovedText} muted={false} /> : null}
       </dl>
       {timing.problem ? (

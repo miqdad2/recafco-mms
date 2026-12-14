@@ -302,11 +302,11 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
     // Job Card Dates — the same values as the detail page (getJobCardDates),
     // Kuwait time. The old form's typed Start/End are folded into Work Start
     // / Work End there (used only when no recorded event exists).
-    ["Created Date & Time", jobCardDateText(jobCardDates.created)],
+    ["Entered into System", jobCardDateText(jobCardDates.created)],
     ["Job Card Opened", jobCardTiming.openedText],
     ["Work Started", jobCardDateText(jobCardDates.workStart)],
     ["Work Completed", jobCardTiming.completedText],
-    ["Job Card Duration", jobCardTiming.durationText],
+    ["Elapsed Time", jobCardTiming.durationText],
     ...(jobCardTiming.managerApprovedText ? ([["Manager Approved On", jobCardTiming.managerApprovedText]] as Array<[string, string]>) : []),
     // Combined time of all workers, not how long the Job Card was open.
     ["Estimated Worker Hours", estimatedWorkerHours !== null ? `${estimatedWorkerHours} h` : "Not recorded"],
