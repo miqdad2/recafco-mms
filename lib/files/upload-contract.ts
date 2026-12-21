@@ -4,7 +4,7 @@ export const attachmentRequest = z.object({
   id: z.string().uuid(),
   batch: z.string().uuid(),
   parent: z.string().uuid(),
-  kind: z.enum(["job", "materials", "asset", "purchase", "new-job", "new-materials", "receipt"]),
+  kind: z.enum(["job", "materials", "asset", "purchase", "new-job", "new-materials", "receipt", "contract", "new-contract"]),
   name: z.string().min(1).max(255).refine(name => !/[\\/]/.test(name) && !name.includes("\0")),
   category: z.string().trim().min(2).max(80),
   remarks: z.string().max(2000).default(""),

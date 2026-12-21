@@ -6498,3 +6498,38 @@ Follows the read-only audit of the production card entered 14 Dec for work on 9 
 - Browser verification 2026-12-14 (Playwright, isolated `next start` on 127.0.0.1:3218, disposable `recafco_upload_test`, uploads under `playwright/.cache/unit4-0c0ffee0-1214`; scripts and screenshots in `playwright/.cache/jc-verify/`, gitignored): all 10 scenarios pass. Fixes found by it: Open Time help text still said "Filled automatically" after the time was cleared; creation labels in the page header, Daily Activity and the repair quick view now also read "Entered into System"; Actual Worker Hours shows "0 min" (not "Not recorded") once a worker has any time, matching the Manager review.
 - `daysTakenLabel` moved unchanged to `lib/work-orders/closure-days-taken.ts` (server-action files export only async functions), with `tests/unit/closure-days-taken.test.ts` (Kuwait-day cases; passes with TZ=UTC and TZ=Asia/Tokyo).
 - Verified: unit 381/381, integration `job-card-timing` + `supervisor-assignment` 19/19 on disposable `recafco_release_test`, lint, typecheck, db:check, build.
+
+
+### Service Contracts & Warranty — 2026-12-21 (uncommitted)
+
+The existing Service Contracts module now covers equipment warranties and document attachments. It is the same module, routes and table.
+
+- **Migration `20261221000000_service_contract_warranty_attachments`** (additive):
+  - `service_contracts.record_type` (`service_contract` | `warranty`, check constraint, default `service_contract`, so every existing row stays a service contract);
+  - nullable unique `service_contracts.client_submission_id` (a repeated Save returns the same record);
+  - new table `service_contract_attachments`.
+  - Rollback SQL is in the migration header.
+- **Migration `20261221010000_service_contracts_manage_permission`** (additive, idempotent): new permission `service_contracts.manage`, granted to super_admin, maintenance_manager, maintenance_supervisor, maintenance_data_entry and purchase_manager. Rollback SQL in its header.
+- **Both migrations** are applied to the disposable `recafco_release_test` / `recafco_upload_test` and, on 2026-12-21 ~12:04, to the local dev DB `recafco_maintenance` via `migrate deploy` (which also applied the pending `20261213000000_attachment_client_upload_id` and `20261213010000_independent_uploads`). Backup first: `Documents\recafco-backups\recafco_maintenance-before-migrations-20261213-21-20261221-120327.dump`. Row counts unchanged except +1 permission, +5 role grants and 6 trigger-written audit rows. NOT applied to production: back up, then `migrate deploy` before this code starts.
+- **Wording:** `lib/assets/service-contract-record.ts` (record types, labels, filter). **Form rules:** `lib/assets/service-contract-form.ts` (original required fields + Record Type; impossible dates refused).
+- **Actions** (`app/actions/service-contracts.ts`):
+  - `saveServiceContractAction` (save-once by submission id, audited);
+  - `updateServiceContractAction` (the asset is fixed after saving);
+  - `getServiceContractDetailAction`;
+  - `deleteServiceContractAttachmentAction` (hard-deletes the link row and file, audited, like Job Card attachments).
+- **Permissions (security review 2026-12-21):** create, edit, upload and remove files need `canManageServiceContracts` (`lib/security/permissions.ts`): `assets.view` AND the dedicated `service_contracts.manage`; Super Admin always. `assets.view` alone (CEO / Management, Viewer / Auditor, Engineer and other view roles) is read-only: view records, details and download files. `assets.manage` and `files.upload` grant nothing here. Data Entry stays view-only in the Asset Register (`canManageAssets` unchanged). Enforced in every server action (create, edit, details, remove — removal also checks the record and asset are live and the stored path is in that asset's folder, and audits refusals as `file.delete_denied`) and in the upload route; downloads keep the `asset-files` rule. Create buttons and `?open=new` are hidden from read-only roles. Tests: `tests/integration/service-contracts-permissions.integration.test.ts`.
+- **Uploads reuse the independent upload route:**
+  - new kinds `contract` / `new-contract` (`lib/files/upload-contract.ts`, `upload-access.ts`, `independent-upload.ts`);
+  - `new-contract` is the creator's 30-minute creation batch, keyed by `client_submission_id`;
+  - files go to the existing private `asset-files` bucket under the asset folder, so download authorization (`assets.view` + asset) and backups are unchanged;
+  - interrupted-upload recovery knows `new-contract` (`findAttachmentParent`, `upload-recovery.tsx`).
+- **UI:**
+  - `components/assets/service-contracts-shell.tsx`: title and subtitle, All / Service Contracts / Warranty filter (`?type=`), cards follow the filter, Type / Title + Coverage columns, Files count, card list on phones, `?view=<id>` record view;
+  - `service-contract-form.tsx`: grouped, 768 px modal, sticky Save/Cancel, Record Type, warranty wording, shared `AttachmentUploadFields` with Take photo, and files kept when the server refuses the form;
+  - `service-contract-detail.tsx`: details, attachments with View / Download / Remove, Add more files through `RecordUpload kind="contract"`, Edit details.
+  - Asset page tab renamed, with Type and Files columns and View links to `/assets/service-contracts?view=`. Sidebar label renamed; long nav labels now wrap to two lines (`nav-link.tsx`). Expiry print report has a Record Type column and filter.
+- **Verified:**
+  - Prisma validate, lint, typecheck, unit 392/392 (`tests/unit/service-contract-record.test.ts`), integration 79/79 including `tests/integration/service-contracts.integration.test.ts`, db:check, build;
+  - Playwright on disposable `recafco_upload_test` with isolated uploads (`playwright/.cache/sc-verify/`, gitignored): all 16 requested scenarios pass, including Word/Excel uploads, refused exe / fake PDF / 26 MB / path names, view-only roles, technician and signed-out access, mobile camera input, and Job Card attachments unaffected.
+- **Dev environment:** the old dev server was stopped, Prisma Client regenerated (the renamed locked engine copy removed) and `npm run dev` restarted; the dev screens were checked read-only per role.
+- **Known pre-existing issue (not from this change):** in `next dev`, a role redirected by `requirePermission` (e.g. Technician opening `/assets`) logs "Rendered more hooks than during the previous render" in the browser before reaching the dashboard.

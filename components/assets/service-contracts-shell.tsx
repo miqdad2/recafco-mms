@@ -1,40 +1,34 @@
 "use client";
 
-import { useState, useEffect, useActionState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import {
-  AlertCircle,
-  AlertTriangle,
-  CheckCircle2,
-  FileText,
-  Loader2,
-  Plus,
-  Printer,
-  X,
-  XCircle,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileText, Loader2, Paperclip, Plus, Printer, X, XCircle } from "lucide-react";
 
-import {
-  createServiceContractAction,
-  type ServiceContractState,
-} from "@/app/actions/service-contracts";
+import type { ServiceContractDetail } from "@/app/actions/service-contracts";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageBackButton } from "@/components/layout/page-back-button";
 import { headerPrimaryBtn, headerSecondaryBtn } from "@/components/layout/header-actions";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { ServiceContractDetailView } from "@/components/assets/service-contract-detail";
+import { ServiceContractForm, SERVICE_CONTRACT_FORM_ID, type AssetOption } from "@/components/assets/service-contract-form";
+import {
+  MODULE_DESCRIPTION,
+  MODULE_TITLE,
+  RECORD_FILTER_OPTIONS,
+  RECORD_WORDING,
+  type RecordType,
+  type RecordTypeFilter,
+} from "@/lib/assets/service-contract-record";
 import { cn } from "@/lib/utils";
+
+export type { AssetOption };
 
 // ── Prop types (plain JSON-safe) ───────────────────────────────────────────────
 
-export type AssetOption = {
-  id: string;
-  asset_code: string;
-  asset_name: string;
-};
-
 export type ContractRow = {
   id: string;
+  record_type: RecordType;
   asset_id: string;
   asset_code: string | null;
   asset_name: string | null;
@@ -48,39 +42,39 @@ export type ContractRow = {
   status_label: string;
   status_tone: "green" | "amber" | "red" | "gray";
   days_until_expiry: number;
+  attachment_count: number;
 };
 
 export interface ServiceContractsShellProps {
   contracts: ContractRow[];
   assets: AssetOption[];
-  activeCount: number;
-  expiringSoonCount: number;
-  expiredCount: number;
   autoOpen: boolean;
   preselectedAssetId: string | null;
+  initialFilter: RecordTypeFilter;
+  initialViewId: string | null;
+  // canManageServiceContracts: create, edit and file management. Read-only
+  // roles get no create buttons; the server actions refuse them regardless.
+  canManage: boolean;
 }
 
-// ── Constants ─────────────────────────────────────────────────────────────────
-
-const FREQUENCIES = [
-  "One-time",
-  "Monthly",
-  "Quarterly",
-  "Half-yearly",
-  "Yearly",
-  "As needed",
-] as const;
-
-const inp =
-  "w-full rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm placeholder:text-[#9CA3AF] focus:outline-none focus:ring-1 focus:ring-[#ED1C24] disabled:bg-gray-50 disabled:text-[#9CA3AF]";
-
-const lbl = "block text-xs font-bold text-[#4B5563] mb-1";
+type ModalState = { kind: "closed" } | { kind: "create" } | { kind: "view"; id: string } | { kind: "edit"; detail: ServiceContractDetail };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function fmtDate(iso: string | null | undefined) {
   if (!iso) return "—";
   return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" }).format(new Date(iso));
+}
+
+/** Keep ?view= / ?type= in the address bar without a navigation. */
+function setQuery(update: Record<string, string | null>) {
+  const url = new URL(window.location.href);
+  for (const [key, value] of Object.entries(update)) {
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  }
+  url.searchParams.delete("open");
+  window.history.replaceState(window.history.state, "", url.toString());
 }
 
 // ── KPI card ──────────────────────────────────────────────────────────────────
@@ -115,333 +109,156 @@ function KpiCard({
 function Modal({
   title,
   onClose,
+  locked,
+  footer,
   children,
 }: {
   title: string;
   onClose: () => void;
+  // Saving or uploading: closing would hide the result.
+  locked: boolean;
+  footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !locked) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [locked, onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
+      <div className="absolute inset-0 bg-black/50" onClick={locked ? undefined : onClose} aria-hidden="true" />
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="sc-modal-title"
-        className="relative z-10 flex max-h-[90vh] w-full max-w-xl flex-col rounded-xl bg-white shadow-2xl"
+        className="relative z-10 flex max-h-[100dvh] w-full max-w-3xl flex-col rounded-t-xl bg-white shadow-2xl sm:max-h-[90vh] sm:rounded-xl"
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB] px-6 py-4">
-          <h2 id="sc-modal-title" className="text-base font-black text-[#111827]">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E5E7EB] px-4 py-4 sm:px-6">
+          <h2 id="sc-modal-title" className="min-w-0 text-base font-black text-[#111827] [overflow-wrap:anywhere]">
             {title}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1.5 text-[#9CA3AF] transition hover:bg-gray-100 hover:text-[#4B5563]"
+            disabled={locked}
+            className="flex min-h-11 min-w-11 items-center justify-center rounded-md text-[#6B7280] transition hover:bg-gray-100 hover:text-[#111827] disabled:opacity-40"
             aria-label="Close"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">{children}</div>
+        {footer && <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-[#E5E7EB] bg-white px-4 py-3 sm:px-6">{footer}</div>}
       </div>
     </div>
   );
 }
 
-// ── New Contract form (inside modal) ──────────────────────────────────────────
-
-function NewContractForm({
-  assets,
-  preselectedAssetId,
-  onClose,
-  onSuccess,
-}: {
-  assets: AssetOption[];
-  preselectedAssetId: string | null;
-  onClose: () => void;
-  onSuccess: () => void;
-}) {
-  const [state, formAction, isPending] = useActionState<ServiceContractState, FormData>(
-    createServiceContractAction,
-    null
-  );
-  const [assetId, setAssetId] = useState(preselectedAssetId ?? "");
-
-  useEffect(() => {
-    if (state?.ok) onSuccess();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state?.ok]);
-
-  return (
-    <form action={formAction} className="space-y-4">
-      {state?.ok === false && (
-        <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-          <span>{state.error}</span>
-        </div>
-      )}
-
-      {/* Asset */}
-      <div>
-        <label htmlFor="sc-asset" className={lbl}>
-          Asset / Equipment <span className="text-[#ED1C24]">*</span>
-        </label>
-        {assets.length === 0 ? (
-          <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-700">
-            No assets available. Create or import assets before adding service contracts.
-          </p>
-        ) : (
-          <select
-            id="sc-asset"
-            name="asset_id"
-            required
-            value={assetId}
-            onChange={(e) => setAssetId(e.target.value)}
-            className={inp}
-            disabled={isPending}
-          >
-            <option value="">Select asset / equipment…</option>
-            {assets.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.asset_code} — {a.asset_name}
-              </option>
-            ))}
-          </select>
-        )}
-        <input type="hidden" name="asset_id" value={assetId} />
-      </div>
-
-      {/* Contract title */}
-      <div>
-        <label htmlFor="sc-title" className={lbl}>
-          Contract title <span className="text-[#ED1C24]">*</span>
-        </label>
-        <input
-          id="sc-title"
-          type="text"
-          name="contract_title"
-          required
-          placeholder="e.g. Annual Maintenance Agreement"
-          className={inp}
-          disabled={isPending}
-        />
-      </div>
-
-      {/* Contract number + Service company — 2 columns */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="sc-num" className={lbl}>Contract number</label>
-          <input
-            id="sc-num"
-            type="text"
-            name="contract_number"
-            placeholder="Optional"
-            className={inp}
-            disabled={isPending}
-          />
-        </div>
-        <div>
-          <label htmlFor="sc-company" className={lbl}>
-            Service company <span className="text-[#ED1C24]">*</span>
-          </label>
-          <input
-            id="sc-company"
-            type="text"
-            name="service_company"
-            required
-            placeholder="Provider name"
-            className={inp}
-            disabled={isPending}
-          />
-        </div>
-      </div>
-
-      {/* Contact person + Phone */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="sc-contact" className={lbl}>Contact person</label>
-          <input
-            id="sc-contact"
-            type="text"
-            name="contact_person"
-            placeholder="Optional"
-            className={inp}
-            disabled={isPending}
-          />
-        </div>
-        <div>
-          <label htmlFor="sc-phone" className={lbl}>Phone</label>
-          <input
-            id="sc-phone"
-            type="tel"
-            name="phone"
-            placeholder="Optional"
-            className={inp}
-            disabled={isPending}
-          />
-        </div>
-      </div>
-
-      {/* Email */}
-      <div>
-        <label htmlFor="sc-email" className={lbl}>Email</label>
-        <input
-          id="sc-email"
-          type="email"
-          name="email"
-          placeholder="Optional"
-          className={inp}
-          disabled={isPending}
-        />
-      </div>
-
-      {/* Start date + End date */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="sc-start" className={lbl}>
-            Start date <span className="text-[#ED1C24]">*</span>
-          </label>
-          <input
-            id="sc-start"
-            type="date"
-            name="start_date"
-            required
-            className={inp}
-            disabled={isPending}
-          />
-        </div>
-        <div>
-          <label htmlFor="sc-end" className={lbl}>
-            End date <span className="text-[#ED1C24]">*</span>
-          </label>
-          <input
-            id="sc-end"
-            type="date"
-            name="end_date"
-            required
-            className={inp}
-            disabled={isPending}
-          />
-        </div>
-      </div>
-
-      {/* Renewal date + Service frequency */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="sc-renewal" className={lbl}>Renewal date</label>
-          <input
-            id="sc-renewal"
-            type="date"
-            name="renewal_date"
-            className={inp}
-            disabled={isPending}
-          />
-        </div>
-        <div>
-          <label htmlFor="sc-freq" className={lbl}>Service frequency</label>
-          <select
-            id="sc-freq"
-            name="service_frequency"
-            className={inp}
-            disabled={isPending}
-            defaultValue="One-time"
-          >
-            {FREQUENCIES.map((f) => (
-              <option key={f} value={f}>{f}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {/* Scope of service */}
-      <div>
-        <label htmlFor="sc-scope" className={lbl}>Scope of service</label>
-        <textarea
-          id="sc-scope"
-          name="scope_of_service"
-          rows={2}
-          placeholder="What is covered under this contract?"
-          className={cn(inp, "resize-none")}
-          disabled={isPending}
-        />
-      </div>
-
-      {/* Remarks */}
-      <div>
-        <label htmlFor="sc-remarks" className={lbl}>Remarks</label>
-        <textarea
-          id="sc-remarks"
-          name="remarks"
-          rows={2}
-          placeholder="Optional notes"
-          className={cn(inp, "resize-none")}
-          disabled={isPending}
-        />
-      </div>
-
-      {/* Footer */}
-      <div className="flex items-center gap-2 border-t border-[#F3F4F6] pt-4">
-        <button
-          type="submit"
-          disabled={isPending || assets.length === 0}
-          className="flex flex-1 items-center justify-center gap-2 rounded-md bg-[#ED1C24] py-2.5 text-sm font-bold text-white transition hover:bg-red-700 disabled:opacity-60"
-        >
-          {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-          {isPending ? "Saving…" : "Save Service Contract"}
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={isPending}
-          className="rounded-md border border-[#E5E7EB] bg-white px-4 py-2.5 text-sm font-bold text-[#4B5563] transition hover:bg-gray-50 disabled:opacity-50"
-        >
-          Cancel
-        </button>
-      </div>
-    </form>
-  );
-}
+const saveBtn =
+  "flex min-h-11 flex-1 items-center justify-center gap-2 rounded-md bg-[#ED1C24] px-5 text-sm font-bold text-white transition hover:bg-[#c8181e] disabled:opacity-60 sm:flex-none";
+const cancelBtn =
+  "min-h-11 rounded-md border border-[#E5E7EB] bg-white px-5 text-sm font-bold text-[#4B5563] transition hover:bg-gray-50 disabled:opacity-50";
 
 // ── Main shell ────────────────────────────────────────────────────────────────
 
 export function ServiceContractsShell({
   contracts,
   assets,
-  activeCount,
-  expiringSoonCount,
-  expiredCount,
   autoOpen,
   preselectedAssetId,
+  initialFilter,
+  initialViewId,
+  canManage,
 }: ServiceContractsShellProps) {
   const router = useRouter();
-  const [openModal, setOpenModal]   = useState(autoOpen);
+  const [modal, setModal] = useState<ModalState>(
+    initialViewId ? { kind: "view", id: initialViewId } : autoOpen && canManage ? { kind: "create" } : { kind: "closed" }
+  );
+  const [filter, setFilter] = useState<RecordTypeFilter>(initialFilter);
+  const [pending, setPending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [viewTitle, setViewTitle] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  function handleSuccess() {
-    setOpenModal(false);
-    setSuccessMsg("Service contract saved successfully.");
-    router.refresh();
-    const t = setTimeout(() => setSuccessMsg(null), 5000);
-    return () => clearTimeout(t);
+  useEffect(() => {
+    if (!successMsg) return;
+    const timer = setTimeout(() => setSuccessMsg(null), 6000);
+    return () => clearTimeout(timer);
+  }, [successMsg]);
+
+  const shown = useMemo(() => (filter === "all" ? contracts : contracts.filter((c) => c.record_type === filter)), [contracts, filter]);
+  const counts = useMemo(
+    () => ({
+      active: shown.filter((c) => c.status_label === "Active").length,
+      expiring: shown.filter((c) => c.status_label === "Expiring Soon").length,
+      expired: shown.filter((c) => c.status_label === "Expired").length,
+      contracts: contracts.filter((c) => c.record_type === "service_contract").length,
+      warranties: contracts.filter((c) => c.record_type === "warranty").length,
+    }),
+    [contracts, shown]
+  );
+
+  const close = useCallback(() => {
+    setModal({ kind: "closed" });
+    setViewTitle(null);
+    setQuery({ view: null, asset_id: null });
+  }, []);
+  const openView = (id: string) => {
+    setViewTitle(null);
+    setModal({ kind: "view", id });
+    setQuery({ view: id });
+  };
+  const onDetailLoaded = useCallback((detail: ServiceContractDetail | null) => {
+    setViewTitle(detail ? detail.contractTitle : null);
+  }, []);
+
+  function chooseFilter(next: RecordTypeFilter) {
+    setFilter(next);
+    setQuery({ type: next === "all" ? null : next });
   }
+
+  const locked = pending || uploading;
+  const modalTitle =
+    modal.kind === "create"
+      ? "New Service Contract / Warranty"
+      : modal.kind === "edit"
+        ? `Edit ${RECORD_WORDING[modal.detail.recordType].typeLabel}`
+        : (viewTitle ?? "Service Contract / Warranty");
+
+  const formFooter = (label: string) =>
+    uploading ? undefined : (
+      <>
+        <button type="submit" form={SERVICE_CONTRACT_FORM_ID} disabled={pending || (modal.kind === "create" && assets.length === 0)} className={saveBtn}>
+          {pending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+          {pending ? "Saving…" : label}
+        </button>
+        <button type="button" onClick={() => (modal.kind === "edit" ? setModal({ kind: "view", id: modal.detail.id }) : close())} disabled={pending} className={cancelBtn}>
+          Cancel
+        </button>
+      </>
+    );
 
   return (
     <>
       <PageHeader
-        title="Service Contracts"
-        description="Track service contracts linked to assets — service provider, coverage, expiry dates, and renewal schedules."
+        title={MODULE_TITLE}
+        description={MODULE_DESCRIPTION}
         actions={
           <>
-            {/* Back, New Service Contract, Print Report — other modules are
-                in the sidebar. New opens the existing registration modal;
-                Print Report is the existing Service Contracts report. Both
-                need assets.view, the same permission as this page. */}
+            {/* Back, New, Print Report — other modules are in the sidebar.
+                New needs canManage; Back and Print need only assets.view. */}
             <PageBackButton />
-            <button type="button" onClick={() => setOpenModal(true)} className={headerPrimaryBtn}>
-              <Plus className="h-4 w-4" aria-hidden />
-              New Service Contract
-            </button>
+            {canManage && (
+              <button type="button" onClick={() => setModal({ kind: "create" })} className={headerPrimaryBtn}>
+                <Plus className="h-4 w-4" aria-hidden />
+                New Service Contract / Warranty
+              </button>
+            )}
             <Link href="/reports/service-contracts-expiry/print" className={headerSecondaryBtn}>
               <Printer className="h-4 w-4" aria-hidden />
               Print Report
@@ -451,23 +268,45 @@ export function ServiceContractsShell({
       />
 
       <div className="space-y-4 p-4 lg:p-6">
-
-        {/* Success banner */}
         {successMsg && (
-          <div className="flex items-center gap-3 rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm">
+          <div role="status" className="flex items-center gap-3 rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm">
             <CheckCircle2 className="h-4 w-4 shrink-0 text-green-600" aria-hidden />
             <span className="font-semibold text-green-700">{successMsg}</span>
           </div>
         )}
 
-        {/* KPI cards */}
-        <section className="grid gap-3 grid-cols-3">
-          <KpiCard title="Active Contracts" value={activeCount}       tone="green" icon={CheckCircle2} />
-          <KpiCard title="Expiring Soon"    value={expiringSoonCount} tone="amber" icon={AlertTriangle} />
-          <KpiCard title="Expired"          value={expiredCount}      tone="red"   icon={XCircle} />
+        {contracts.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div role="radiogroup" aria-label="Show records" className="inline-flex rounded-md border border-[#E5E7EB] bg-white p-1 shadow-sm">
+              {RECORD_FILTER_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={filter === option.value}
+                  onClick={() => chooseFilter(option.value)}
+                  className={cn(
+                    "min-h-10 rounded px-3 text-sm font-bold transition",
+                    filter === option.value ? "bg-[#2b2b2b] text-white" : "text-[#4B5563] hover:bg-gray-100"
+                  )}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-[#4B5563]">
+              {counts.contracts} service contract{counts.contracts === 1 ? "" : "s"} · {counts.warranties} warrant{counts.warranties === 1 ? "y" : "ies"}
+            </p>
+          </div>
+        )}
+
+        {/* KPI cards: the status of the records shown by the filter. */}
+        <section className="grid grid-cols-3 gap-3" aria-label="Coverage status">
+          <KpiCard title="Active" value={counts.active} tone="green" icon={CheckCircle2} />
+          <KpiCard title="Expiring Soon" value={counts.expiring} tone="amber" icon={AlertTriangle} />
+          <KpiCard title="Expired" value={counts.expired} tone="red" icon={XCircle} />
         </section>
 
-        {/* Table or empty state */}
         {contracts.length === 0 ? (
           <div className="rounded-md border border-[#E5E7EB] bg-white shadow-sm">
             <div className="flex flex-col items-center gap-6 px-4 py-20 text-center">
@@ -475,122 +314,219 @@ export function ServiceContractsShell({
                 <FileText className="h-8 w-8 text-[#9CA3AF]" aria-hidden />
               </div>
               <div>
-                <h2 className="text-lg font-black text-[#111827]">No service contracts yet</h2>
-                <p className="mt-2 text-sm leading-relaxed text-[#4B5563]">
-                  Create a service contract linked to an asset to track the provider, expiry, and renewal.
-                </p>
+                <h2 className="text-lg font-black text-[#111827]">No service contracts or warranties yet</h2>
+                {canManage && (
+                  <p className="mt-2 text-sm leading-relaxed text-[#4B5563]">
+                    Add a service contract or warranty for an asset to track its coverage and expiry.
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setOpenModal(true)}
-                className="inline-flex items-center gap-2 rounded-md bg-[#ED1C24] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#c8181e]"
-              >
-                <Plus className="h-4 w-4" aria-hidden />
-                New Service Contract
-              </button>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => setModal({ kind: "create" })}
+                  className="inline-flex min-h-11 items-center gap-2 rounded-md bg-[#ED1C24] px-5 text-sm font-bold text-white transition hover:bg-[#c8181e]"
+                >
+                  <Plus className="h-4 w-4" aria-hidden />
+                  Add Contract / Warranty
+                </button>
+              )}
             </div>
           </div>
         ) : (
           <div className="overflow-hidden rounded-md border border-[#E5E7EB] bg-white shadow-sm">
             <div className="border-b border-[#E5E7EB] px-5 py-3">
-              <h2 className="text-sm font-bold text-[#111827]">All Contracts</h2>
+              <h2 className="text-sm font-bold text-[#111827]">
+                {filter === "all" ? "All Records" : RECORD_FILTER_OPTIONS.find((o) => o.value === filter)?.label}
+              </h2>
               <p className="text-xs text-[#4B5563]">
-                {contracts.length} contract{contracts.length !== 1 ? "s" : ""}
+                {shown.length} record{shown.length !== 1 ? "s" : ""}
               </p>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-left text-xs font-bold uppercase tracking-wide text-[#4B5563]">
-                  <tr>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Contract Title</th>
-                    <th className="px-4 py-3">Asset</th>
-                    <th className="px-4 py-3">Service Company</th>
-                    <th className="px-4 py-3">Start</th>
-                    <th className="px-4 py-3">End / Expiry</th>
-                    <th className="px-4 py-3">Renewal</th>
-                    <th className="px-4 py-3">Frequency</th>
-                    <th className="px-4 py-3">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F3F4F6]">
-                  {contracts.map((c) => (
-                    <tr key={c.id} className="hover:bg-gray-50">
-                      <td className="px-4 py-3">
-                        <StatusBadge label={c.status_label} tone={c.status_tone} />
-                      </td>
-                      <td className="px-4 py-3 font-semibold text-[#111827]">
-                        {c.contract_title}
-                      </td>
-                      <td className="px-4 py-3">
-                        {c.asset_code ? (
-                          <Link
-                            href={`/assets/${c.asset_id}?tab=service-contracts`}
-                            className="text-xs font-bold text-[#ED1C24] hover:underline"
-                          >
-                            {c.asset_code} — {c.asset_name}
-                          </Link>
-                        ) : (
-                          <span className="text-[#9CA3AF]">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-[#111827]">{c.service_company}</td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">
-                        {fmtDate(c.start_date)}
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3">
-                        <span
-                          className={
-                            c.status_label === "Expired"
-                              ? "font-bold text-[#ED1C24]"
-                              : c.status_label === "Expiring Soon"
-                              ? "font-bold text-[#F59E0B]"
-                              : "text-[#4B5563]"
-                          }
-                        >
-                          {fmtDate(c.end_date)}
-                          {c.status_label === "Expiring Soon" && (
-                            <span className="ml-1 text-xs text-[#F59E0B]">
-                              ({c.days_until_expiry}d)
-                            </span>
-                          )}
-                          {c.status_label === "Expired" && (
-                            <span className="ml-1 text-xs text-[#ED1C24]">
-                              ({Math.abs(c.days_until_expiry)}d ago)
-                            </span>
-                          )}
+            {shown.length === 0 ? (
+              <p className="px-5 py-10 text-center text-sm text-[#4B5563]">
+                No {filter === "warranty" ? "warranties" : "service contracts"} yet.
+              </p>
+            ) : (
+              <>
+              {/* Phones: one card per record, so View is never off-screen. */}
+              <ul className="divide-y divide-[#F3F4F6] sm:hidden" aria-label="Records">
+                {shown.map((c) => (
+                  <li key={c.id} className="space-y-2 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge label={c.status_label} tone={c.status_tone} />
+                      <StatusBadge label={RECORD_WORDING[c.record_type].typeLabel} tone={c.record_type === "warranty" ? "blue" : "gray"} />
+                      {c.attachment_count > 0 && (
+                        <span className="inline-flex items-center gap-1 text-xs text-[#4B5563]">
+                          <Paperclip className="h-3.5 w-3.5" aria-hidden />
+                          {c.attachment_count} file{c.attachment_count === 1 ? "" : "s"}
                         </span>
-                      </td>
-                      <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">
-                        {fmtDate(c.renewal_date)}
-                      </td>
-                      <td className="px-4 py-3 text-[#4B5563]">{c.service_frequency}</td>
-                      <td className="px-4 py-3">
-                        <Link
-                          href={`/assets/${c.asset_id}?tab=service-contracts`}
-                          className="text-xs font-bold text-[#ED1C24] hover:underline"
-                        >
-                          View
-                        </Link>
-                      </td>
+                      )}
+                    </div>
+                    <p className="font-semibold text-[#111827] [overflow-wrap:anywhere]">{c.contract_title}</p>
+                    <p className="text-sm text-[#4B5563] [overflow-wrap:anywhere]">
+                      {c.service_company}
+                      {c.asset_code ? ` · ${c.asset_code} — ${c.asset_name}` : ""}
+                    </p>
+                    <p className="text-sm text-[#4B5563]">
+                      {fmtDate(c.start_date)} – <span className={c.status_label === "Expired" ? "font-bold text-[#ED1C24]" : c.status_label === "Expiring Soon" ? "font-bold text-[#B45309]" : undefined}>{fmtDate(c.end_date)}</span>
+                      {c.status_label === "Expiring Soon" && ` (${c.days_until_expiry}d)`}
+                      {c.status_label === "Expired" && ` (${Math.abs(c.days_until_expiry)}d ago)`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => openView(c.id)}
+                      className="min-h-11 w-full rounded-md border border-[#E5E7EB] text-sm font-bold text-[#ED1C24] hover:bg-red-50"
+                      aria-label={`View ${c.contract_title}`}
+                    >
+                      View
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <div className="hidden overflow-x-auto sm:block">
+                <table className="w-full text-sm">
+                  <thead className="whitespace-nowrap border-b border-[#E5E7EB] bg-[#F9FAFB] text-left text-xs font-bold uppercase tracking-wide text-[#4B5563]">
+                    <tr>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Type / Title</th>
+                      <th className="px-4 py-3">Asset</th>
+                      <th className="px-4 py-3">Provider</th>
+                      <th className="px-4 py-3">Coverage</th>
+                      <th className="px-4 py-3">Renewal</th>
+                      <th className="px-4 py-3">Frequency</th>
+                      <th className="px-4 py-3">Files</th>
+                      <th className="px-4 py-3">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#F3F4F6]">
+                    {shown.map((c) => (
+                      <tr key={c.id} className="hover:bg-gray-50">
+                        <td className="whitespace-nowrap px-4 py-3">
+                          <StatusBadge label={c.status_label} tone={c.status_tone} />
+                        </td>
+                        <td className="min-w-[11rem] px-4 py-3">
+                          <StatusBadge label={RECORD_WORDING[c.record_type].typeLabel} tone={c.record_type === "warranty" ? "blue" : "gray"} />
+                          <p className="mt-1 font-semibold text-[#111827]">{c.contract_title}</p>
+                        </td>
+                        <td className="min-w-[8rem] px-4 py-3">
+                          {c.asset_code ? (
+                            <Link href={`/assets/${c.asset_id}?tab=service-contracts`} className="text-xs font-bold text-[#ED1C24] hover:underline">
+                              {c.asset_code} — {c.asset_name}
+                            </Link>
+                          ) : (
+                            <span className="text-[#9CA3AF]">—</span>
+                          )}
+                        </td>
+                        <td className="min-w-[8rem] px-4 py-3 text-[#111827]">{c.service_company}</td>
+                        <td className="whitespace-nowrap px-4 py-3">
+                          <span className="block text-[#4B5563]">{fmtDate(c.start_date)} –</span>
+                          <span
+                            className={
+                              c.status_label === "Expired"
+                                ? "font-bold text-[#ED1C24]"
+                                : c.status_label === "Expiring Soon"
+                                  ? "font-bold text-[#F59E0B]"
+                                  : "text-[#4B5563]"
+                            }
+                          >
+                            {fmtDate(c.end_date)}
+                            {c.status_label === "Expiring Soon" && <span className="ml-1 text-xs text-[#F59E0B]">({c.days_until_expiry}d)</span>}
+                            {c.status_label === "Expired" && <span className="ml-1 text-xs text-[#ED1C24]">({Math.abs(c.days_until_expiry)}d ago)</span>}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">{fmtDate(c.renewal_date)}</td>
+                        <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">{c.service_frequency}</td>
+                        <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">
+                          {c.attachment_count > 0 ? (
+                            <span className="inline-flex items-center gap-1" aria-label={`${c.attachment_count} files`}>
+                              <Paperclip className="h-3.5 w-3.5" aria-hidden />
+                              {c.attachment_count}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <button
+                            type="button"
+                            onClick={() => openView(c.id)}
+                            className="min-h-9 text-xs font-bold text-[#ED1C24] hover:underline"
+                            aria-label={`View ${c.contract_title}`}
+                          >
+                            View
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              </>
+            )}
           </div>
         )}
       </div>
 
-      {/* Modal */}
-      {openModal && (
-        <Modal title="New Service Contract" onClose={() => setOpenModal(false)}>
-          <NewContractForm
+      {modal.kind === "create" && canManage && (
+        <Modal title={modalTitle} onClose={close} locked={locked} footer={formFooter("Save")}>
+          <ServiceContractForm
+            mode="create"
             assets={assets}
             preselectedAssetId={preselectedAssetId}
-            onClose={() => setOpenModal(false)}
-            onSuccess={handleSuccess}
+            canAttach={canManage}
+            onPendingChange={setPending}
+            onUploadingChange={setUploading}
+            onSaved={({ id, recordType, uploaded }) => {
+              setSuccessMsg(`${RECORD_WORDING[recordType].typeLabel} saved${uploaded ? " with its files" : ""}.`);
+              router.refresh();
+              if (uploaded) openView(id);
+              else close();
+            }}
           />
+        </Modal>
+      )}
+
+      {modal.kind === "edit" && (
+        <Modal title={modalTitle} onClose={() => setModal({ kind: "view", id: modal.detail.id })} locked={locked} footer={formFooter("Save")}>
+          <ServiceContractForm
+            mode="edit"
+            assets={assets}
+            initial={modal.detail}
+            canAttach={canManage}
+            onPendingChange={setPending}
+            onSaved={({ id, recordType }) => {
+              setSuccessMsg(`${RECORD_WORDING[recordType].typeLabel} updated.`);
+              router.refresh();
+              setRefreshKey((k) => k + 1);
+              setModal({ kind: "view", id });
+            }}
+          />
+        </Modal>
+      )}
+
+      {modal.kind === "view" && (
+        <Modal
+          title={modalTitle}
+          onClose={() => {
+            close();
+            router.refresh();
+          }}
+          locked={false}
+          footer={
+            <button
+              type="button"
+              className={cancelBtn}
+              onClick={() => {
+                close();
+                router.refresh();
+              }}
+            >
+              Close
+            </button>
+          }
+        >
+          <ServiceContractDetailView contractId={modal.id} refreshKey={refreshKey} onLoaded={onDetailLoaded} onEdit={(detail) => setModal({ kind: "edit", detail })} />
         </Modal>
       )}
     </>

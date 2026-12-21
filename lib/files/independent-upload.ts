@@ -26,6 +26,8 @@ async function isLinked(tx: BackendTransaction, input: AttachmentRequest, path: 
   switch (input.kind) {
     case "purchase": return tx.purchase_requests.count({ where: { id: input.parent, [purchaseSlot(input.category)]: path } });
     case "asset": return tx.asset_documents.count({ where: { ...where, asset_id: input.parent } });
+    case "contract":
+    case "new-contract": return tx.service_contract_attachments.count({ where: { ...where, service_contract_id: input.parent } });
     case "materials":
     case "new-materials": return tx.parts_request_attachments.count({ where: { ...where, parts_request_id: input.parent } });
     default: return tx.work_order_attachments.count({ where: { ...where, work_order_id: input.parent } });
@@ -45,6 +47,11 @@ async function link(tx: BackendTransaction, actor: string, input: AttachmentRequ
     case "asset":
       await tx.asset_documents.create({ data: { ...data, asset_id: parent, document_type: category } });
       break;
+    case "service_contract":
+      await tx.service_contract_attachments.create({
+        data: { ...data, service_contract_id: parent, asset_id: dest.folder, document_type: category, remarks: input.remarks || null },
+      });
+      break;
     case "parts_request":
       await tx.parts_request_attachments.create({ data: { ...data, work_order_id: dest.folder, parts_request_id: parent, attachment_type: category } });
       break;
@@ -61,6 +68,7 @@ export async function independentUpload(request: Request, actor: CurrentUserCont
   const dest = await uploadDestination(prisma, actor, input).catch(async error => {
     if (error instanceof UploadProblem && error.status === 403) {
       const entityType = input.kind === "purchase" ? "purchase_request" : input.kind === "asset" ? "asset"
+        : input.kind.endsWith("contract") ? "service_contract"
         : input.kind.endsWith("materials") ? "parts_request" : "work_order";
       await writeAuditLog({
         actorId: actor.userId, entityType, entityId: input.parent, action: "file.upload_denied",

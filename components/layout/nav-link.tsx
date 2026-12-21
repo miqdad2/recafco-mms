@@ -123,7 +123,8 @@ export function NavLink({ href, label, iconKey, disabled = false, disabledLabel 
       <span className={cn("flex h-7 w-7 shrink-0 items-center justify-center rounded-md", isActive ? "bg-red-50 text-[#ED1C24]" : "text-[#93A0BD] group-hover:text-white")}>
         <Icon className="h-4 w-4" aria-hidden="true" />
       </span>
-      <span className="truncate">{label}</span>
+      {/* A long label wraps to a second line instead of being cut off. */}
+      <span className="line-clamp-2 leading-snug">{label}</span>
     </Link>
   );
 }

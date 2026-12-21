@@ -26,6 +26,7 @@ import {
   canCreateJobCardFromAsset,
   canManageAssetLocations,
   canManageAssets,
+  canManageServiceContracts,
   canMoveAssets,
   canPrintAssets,
 } from "@/lib/security/permissions";
@@ -36,6 +37,7 @@ import { canViewEntityFile } from "@/lib/security/file-access";
 import { prisma } from "@/lib/db/prisma";
 import { getAssetMaintenanceSummary } from "@/lib/backend/assets/service";
 import { computeContractStatus } from "@/lib/display/service-contract-status";
+import { readRecordType, RECORD_WORDING } from "@/lib/assets/service-contract-record";
 import { getExpiryStatus } from "@/lib/assets/vehicle-status";
 import { extractNoteField } from "@/lib/assets/asset-excel-mapping";
 import { getActiveAssetMovement, getAssetMovementHistory, getUserNamesByIds } from "@/lib/assets/movements-data";
@@ -59,7 +61,7 @@ const TABS = [
   { id: "repair-orders",      label: "Job Cards" },
   { id: "materials-history",  label: "Materials History" },
   { id: "movements",          label: "Site Movement" },
-  { id: "service-contracts",  label: "Service Contracts" },
+  { id: "service-contracts",  label: "Service Contracts & Warranty" },
   { id: "documents",          label: "Documents" },
   { id: "history",            label: "History" },
 ] as const;
@@ -153,6 +155,7 @@ export default async function AssetDetailPage({
     }),
     prisma.service_contracts.findMany({
       where: { asset_id: id, deleted_at: null },
+      include: { _count: { select: { attachments: true } } },
       orderBy: { end_date: "asc" },
     }),
     getActiveAssetMovement(id),
@@ -188,6 +191,9 @@ export default async function AssetDetailPage({
   // Maintenance Data Entry is view-only in Assets & Equipment: every flag
   // below is false for that role (see lib/security/permissions.ts).
   const canEdit = canManageAssets(context);
+  // Service Contracts & Warranty has its own write permission (Data Entry may
+  // keep these records without asset-register edit rights).
+  const canEditContracts = canManageServiceContracts(context);
   const canUploadFiles =
     context.role?.slug === "super_admin" || (canEdit && context.permissions.includes("files.upload"));
   // "Create Job Card" / "New" buttons on this page.
@@ -1170,19 +1176,19 @@ export default async function AssetDetailPage({
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-[11px] font-black uppercase tracking-widest text-[#ED1C24]">
-                  Service Contracts
+                  Service Contracts &amp; Warranty
                 </p>
                 <p className="mt-0.5 text-sm text-[#4B5563]">
-                  Contracts covering maintenance and servicing for this asset.
+                  Service agreements and warranties covering this asset.
                 </p>
               </div>
-              {canEdit && (
+              {canEditContracts && (
                 <Link
                   href={`/assets/service-contracts?asset_id=${asset.id}&open=new`}
                   className="inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-3 py-2 text-sm font-bold text-white transition hover:bg-[#c8181e]"
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
-                  Add Service Contract
+                  Add Service Contract / Warranty
                 </Link>
               )}
             </div>
@@ -1193,20 +1199,20 @@ export default async function AssetDetailPage({
                   <FileText className="h-6 w-6 text-[#9CA3AF]" aria-hidden="true" />
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-[#374151]">No service contracts yet</p>
-                  {canEdit && (
+                  <p className="text-sm font-semibold text-[#374151]">No service contracts or warranties yet</p>
+                  {canEditContracts && (
                     <p className="mt-0.5 text-xs text-[#6B7280]">
-                      Add a service contract to track coverage and renewal for this asset.
+                      Add a service contract or warranty for this asset to track its coverage and expiry.
                     </p>
                   )}
                 </div>
-                {canEdit && (
+                {canEditContracts && (
                   <Link
                     href={`/assets/service-contracts?asset_id=${asset.id}&open=new`}
                     className="inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#c8181e]"
                   >
                     <Plus className="h-4 w-4" aria-hidden="true" />
-                    Add Service Contract
+                    Add Contract / Warranty
                   </Link>
                 )}
               </div>
@@ -1216,13 +1222,14 @@ export default async function AssetDetailPage({
                   <table className="w-full text-sm">
                     <thead className="border-b border-[#E5E7EB] bg-[#F9FAFB] text-left text-xs font-bold uppercase tracking-wide text-[#4B5563]">
                       <tr>
-                        <th className="px-4 py-3">Status</th>
-                        <th className="px-4 py-3">Contract Title</th>
-                        <th className="px-4 py-3">Service Company</th>
-                        <th className="px-4 py-3">Start</th>
-                        <th className="px-4 py-3">End / Expiry</th>
-                        <th className="px-4 py-3">Renewal</th>
-                        <th className="px-4 py-3">Frequency</th>
+                        <th className="whitespace-nowrap px-4 py-3">Status</th>
+                        <th className="whitespace-nowrap px-4 py-3">Type / Title</th>
+                        <th className="whitespace-nowrap px-4 py-3">Provider</th>
+                        <th className="whitespace-nowrap px-4 py-3">Coverage</th>
+                        <th className="whitespace-nowrap px-4 py-3">Renewal</th>
+                        <th className="whitespace-nowrap px-4 py-3">Frequency</th>
+                        <th className="whitespace-nowrap px-4 py-3">Files</th>
+                        <th className="whitespace-nowrap px-4 py-3">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F3F4F6]">
@@ -1234,7 +1241,7 @@ export default async function AssetDetailPage({
                             : "—";
                         return (
                           <tr key={c.id} className="hover:bg-gray-50">
-                            <td className="px-4 py-3">
+                            <td className="whitespace-nowrap px-4 py-3">
                               <span
                                 className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold ${
                                   meta.tone === "green"
@@ -1249,14 +1256,21 @@ export default async function AssetDetailPage({
                                 {meta.label}
                               </span>
                             </td>
-                            <td className="px-4 py-3 font-semibold text-[#111827]">
-                              {c.contract_title}
+                            <td className="min-w-[13rem] px-4 py-3">
+                              <span
+                                className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold ${
+                                  readRecordType(c.record_type) === "warranty"
+                                    ? "border-blue-200 bg-blue-50 text-blue-700"
+                                    : "border-gray-200 bg-gray-50 text-gray-700"
+                                }`}
+                              >
+                                {RECORD_WORDING[readRecordType(c.record_type)].typeLabel}
+                              </span>
+                              <p className="mt-1 font-semibold text-[#111827]">{c.contract_title}</p>
                             </td>
-                            <td className="px-4 py-3 text-[#111827]">{c.service_company}</td>
-                            <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">
-                              {fmtD(c.start_date)}
-                            </td>
+                            <td className="min-w-[9rem] px-4 py-3 text-[#111827]">{c.service_company}</td>
                             <td className="whitespace-nowrap px-4 py-3">
+                              <span className="block text-[#4B5563]">{fmtD(c.start_date)} –</span>
                               <span
                                 className={
                                   meta.label === "Expired"
@@ -1282,7 +1296,20 @@ export default async function AssetDetailPage({
                             <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">
                               {fmtD(c.renewal_date ?? null)}
                             </td>
-                            <td className="px-4 py-3 text-[#4B5563]">{c.service_frequency}</td>
+                            <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">{c.service_frequency}</td>
+                            <td className="whitespace-nowrap px-4 py-3 text-[#4B5563]">
+                              {c._count.attachments > 0 ? c._count.attachments : "—"}
+                            </td>
+                            <td className="px-4 py-3">
+                              {/* Details and files open in the module's record view. */}
+                              <Link
+                                href={`/assets/service-contracts?view=${c.id}`}
+                                className="text-xs font-bold text-[#ED1C24] hover:underline"
+                                aria-label={`View ${c.contract_title}`}
+                              >
+                                View
+                              </Link>
+                            </td>
                           </tr>
                         );
                       })}

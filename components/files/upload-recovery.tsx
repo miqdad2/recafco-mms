@@ -8,6 +8,7 @@ import { rememberBatch, savedBatches, UploadOwner, UploadQueue } from "./upload-
 function recordUrl({ parent, kind }: UploadBatch) {
   if (kind === "purchase") return "/purchase/requests/" + parent;
   if (kind === "asset") return "/assets/" + parent + "?tab=documents";
+  if (kind === "contract" || kind === "new-contract") return "/assets/service-contracts?view=" + parent;
   if (kind === "materials" || kind === "new-materials") return "/store/parts-requests/" + parent;
   return "/maintenance/work-orders/" + parent + "?tab=attachments";
 }

@@ -8,7 +8,9 @@ import { selectAttachments, WIZARD_FILE_BUDGET } from "@/lib/files/attachment-se
 
 export type ClosureFile = { file: File; type: string };
 type Props = {
-  subject?: "Job Card" | "Materials Request" | "asset" | "Purchase Request" | "receipt";
+  subject?: "Job Card" | "Materials Request" | "asset" | "Purchase Request" | "receipt" | "record";
+  // Replaces the default "Add photos or documents related to this …" line.
+  description?: string;
   children?: ReactNode;
   disabled?: boolean;
   showCamera?: boolean;
@@ -113,7 +115,7 @@ export function AttachmentUploadFields(props: Props) {
     <section aria-label="File selection" className="min-w-0 space-y-4 text-base text-gray-900">
       <header>
         <h2 className="text-lg font-bold">Attachments (Optional)</h2>
-        <p className="mt-1 text-gray-700">Add photos or documents related to this {props.subject ?? "Job Card"}.</p>
+        <p className="mt-1 text-gray-700">{props.description ?? `Add photos or documents related to this ${props.subject ?? "Job Card"}.`}</p>
       </header>
       {props.children}
       <div className={`rounded-md border border-dashed px-3 py-5 text-center ${dragging ? "border-red-600 bg-red-50" : "border-gray-400 bg-gray-50"}`}

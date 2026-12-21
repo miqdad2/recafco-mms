@@ -89,6 +89,17 @@ export function canManageAssets(context: CurrentUserContext): boolean {
   return context.permissions.includes("assets.manage");
 }
 
+// Service Contracts & Warranty: create, edit, and add or remove files. A
+// dedicated permission (service_contracts.manage, seeded by migration
+// 20261221010000 to Maintenance Manager, Supervisor, Data Entry and Purchase
+// Manager) so Data Entry can keep these records without asset-register edit
+// rights; neither assets.manage nor files.upload grants it. Viewing stays on
+// assets.view (canViewAssets), which the role also needs here.
+export function canManageServiceContracts(context: CurrentUserContext): boolean {
+  if (context.role?.slug === "super_admin") return true;
+  return canViewAssets(context) && context.permissions.includes("service_contracts.manage");
+}
+
 // Excel import ("Add these assets"). Replacing the whole register stays
 // Super Admin only, checked in replaceAssetRegisterAction itself.
 export function canImportAssets(context: CurrentUserContext): boolean {

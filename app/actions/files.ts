@@ -752,5 +752,11 @@ export async function findAttachmentParent(kind: string, submission: string) {
     });
     if (mr) return { parent: mr.id, label: "Materials Request saved · " + (mr.parts_request_number ?? mr.id) };
   }
+  if (kind === "new-contract") {
+    const contract = await prisma.service_contracts.findFirst({
+      where: { ...where, deleted_at: null }, select: { id: true, contract_title: true },
+    });
+    if (contract) return { parent: contract.id, label: "Service Contract / Warranty saved · " + contract.contract_title };
+  }
   return null;
 }

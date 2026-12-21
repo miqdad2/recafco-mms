@@ -140,8 +140,8 @@ export default async function ReportsLandingPage() {
             <ReportCard
               href="/assets/service-contracts"
               icon={FileText}
-              title="Service Contracts Expiry"
-              description="Monitor service contract end dates, renewals, and upcoming expirations."
+              title="Service Contracts & Warranty Expiry"
+              description="Monitor service contract and warranty end dates, renewals, and upcoming expirations."
               badge={stats.expiringContracts > 0 ? `${stats.expiringContracts} expiring soon` : undefined}
               badgeTone="amber"
               printReady

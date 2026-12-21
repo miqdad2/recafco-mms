@@ -46,9 +46,10 @@ export default async function ServiceContractsExpiryPrintPage({
   const status = sp.status?.trim() || "";
   const vendor = sp.vendor?.trim() || "";
   const assetType = sp.assetType?.trim() || "";
+  const recordType = sp.recordType === "service_contract" || sp.recordType === "warranty" ? sp.recordType : "";
 
   const [report, vendorRows, assetTypeRows] = await Promise.all([
-    getServiceContractsExpiryPrintReport({ expiryRange, customFrom, customTo, status, vendor, assetType }),
+    getServiceContractsExpiryPrintReport({ expiryRange, customFrom, customTo, status, vendor, assetType, recordType }),
     prisma.service_contracts.findMany({ where: { deleted_at: null }, select: { service_company: true }, distinct: ["service_company"] }),
     prisma.service_contracts.findMany({
       where: { deleted_at: null },
@@ -60,15 +61,15 @@ export default async function ServiceContractsExpiryPrintPage({
   const assetTypes = [...new Set(assetTypeRows.map((r) => r.assets.category))].sort((a, b) => a.localeCompare(b));
 
   const summaryItems: PrintSummaryItem[] = [
-    { label: "Total Contracts", value: report.summary.totalContracts, tone: "blue" },
-    { label: "Active Contracts", value: report.summary.activeContracts, tone: "green" },
+    { label: "Total Records", value: report.summary.totalContracts, tone: "blue" },
+    { label: "Active", value: report.summary.activeContracts, tone: "green" },
     { label: "Expiring in 30 Days", value: report.summary.expiring30, tone: report.summary.expiring30 > 0 ? "amber" : "green" },
     { label: "Expiring in 60 Days", value: report.summary.expiring60, tone: report.summary.expiring60 > 0 ? "amber" : "green" },
-    { label: "Expired Contracts", value: report.summary.expiredContracts, tone: report.summary.expiredContracts > 0 ? "red" : "green" },
+    { label: "Expired", value: report.summary.expiredContracts, tone: report.summary.expiredContracts > 0 ? "red" : "green" },
   ];
 
   const colHeaders = [
-    "Contract No.", "Contract Name / Description", "Vendor / Supplier", "Linked Asset",
+    "Type", "Contract / Warranty No.", "Title / Description", "Vendor / Provider", "Linked Asset",
     "Start Date", "End Date", "Days Remaining", "Status", "Remarks",
   ];
 
@@ -138,6 +139,19 @@ export default async function ServiceContractsExpiryPrintPage({
           </select>
         </div>
         <div>
+          <label htmlFor="rpf-record-type" className="mb-1 block text-xs font-bold text-[#4B5563]">Record Type</label>
+          <select
+            id="rpf-record-type"
+            name="recordType"
+            defaultValue={recordType}
+            className="w-full rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-[#ED1C24]"
+          >
+            <option value="">All</option>
+            <option value="service_contract">Service Contracts</option>
+            <option value="warranty">Warranty</option>
+          </select>
+        </div>
+        <div>
           <label htmlFor="rpf-asset-type" className="mb-1 block text-xs font-bold text-[#4B5563]">Asset Type</label>
           <select
             id="rpf-asset-type"
@@ -154,11 +168,12 @@ export default async function ServiceContractsExpiryPrintPage({
       </ReportPrintFilterBar>
 
       <ReportPrintShell
-        reportTitle="Service Contracts Expiry Report"
+        reportTitle="Service Contracts & Warranty Expiry Report"
         generatedBy={context.profile.full_name}
         generatedAtIso={new Date().toISOString()}
         filters={[
           { label: "Expiry Range", value: EXPIRY_RANGE_OPTIONS.find((o) => o.value === expiryRange)?.label ?? "All" },
+          { label: "Record Type", value: recordType === "warranty" ? "Warranty" : recordType === "service_contract" ? "Service Contracts" : "All" },
           { label: "Status", value: status || "All" },
           { label: "Vendor", value: vendor || "All Vendors" },
           { label: "Asset Type", value: assetType || "All Asset Types" },
@@ -167,7 +182,7 @@ export default async function ServiceContractsExpiryPrintPage({
       >
         <section className="mt-3">
           <h3 className="print-table-heading border-b border-[#E5E7EB] pb-1 text-[10px] font-black uppercase tracking-wide">
-            Service Contracts ({report.rows.length})
+            Service Contracts &amp; Warranty ({report.rows.length})
           </h3>
           {report.rows.length ? (
             <table className="print-table mt-1.5 w-full border-collapse text-left">
@@ -183,6 +198,7 @@ export default async function ServiceContractsExpiryPrintPage({
               <tbody>
                 {report.rows.map((c) => (
                   <tr key={c.id}>
+                    <td className="whitespace-nowrap border border-[#E5E7EB] p-1">{c.recordTypeLabel}</td>
                     <td className="border border-[#E5E7EB] p-1 font-semibold">{c.contractNumber ?? "—"}</td>
                     <td className="border border-[#E5E7EB] p-1">{c.contractTitle}</td>
                     <td className="border border-[#E5E7EB] p-1">{c.vendor}</td>
@@ -197,7 +213,7 @@ export default async function ServiceContractsExpiryPrintPage({
               </tbody>
             </table>
           ) : (
-            <p className="mt-1 text-[10px] text-[#6B7280]">No service contracts match the selected filters.</p>
+            <p className="mt-1 text-[10px] text-[#6B7280]">No service contracts or warranties match the selected filters.</p>
           )}
         </section>
       </ReportPrintShell>

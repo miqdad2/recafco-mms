@@ -3,7 +3,7 @@ import "server-only";
 import type { CurrentUserContext } from "@/lib/auth/context";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
-import { canManageAssets } from "@/lib/security/permissions";
+import { canManageAssets, canManageServiceContracts } from "@/lib/security/permissions";
 import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { isRecentCreation, UploadProblem, type AttachmentRequest } from "./upload-contract";
@@ -25,6 +25,21 @@ export async function uploadDestination(db: BackendTransaction, actor: CurrentUs
       where: { id: parent, deleted_at: null }, select: { id: true },
     })) deny();
     return { bucket: "asset-files", folder: parent, entity: "asset", url: `/assets/${parent}` } as const;
+  }
+  // Service Contract / Warranty files (canManageServiceContracts). They are
+  // stored in the asset folder of the private asset-files bucket, so
+  // downloads keep the asset's check (assets.view + the asset).
+  if (kind === "contract" || kind === "new-contract") {
+    const contract = await db.service_contracts.findFirst({
+      where: { id: parent, deleted_at: null, assets: { deleted_at: null } },
+      select: { asset_id: true, created_by: true, client_submission_id: true, created_at: true },
+    });
+    if (!contract || !canManageServiceContracts(actor)) deny();
+    if (kind === "new-contract") {
+      if (contract.created_by !== user || contract.client_submission_id !== batch) deny();
+      if (!isRecentCreation(contract.created_at)) expired();
+    }
+    return { bucket: "asset-files", folder: contract.asset_id, entity: "service_contract", url: `/assets/service-contracts?view=${parent}` } as const;
   }
   if (kind === "purchase") {
     if (!general || !(can("purchase_requests.manage") || can("finance.approve")) ||

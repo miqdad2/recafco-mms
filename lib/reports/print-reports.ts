@@ -7,6 +7,7 @@ import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility
 import { getActiveMovementsByAsset } from "@/lib/assets/movements-data";
 import { getMovementBadge, daysBetween } from "@/lib/assets/movement-status";
 import { computeContractStatus } from "@/lib/display/service-contract-status";
+import { readRecordType, RECORD_WORDING } from "@/lib/assets/service-contract-record";
 
 // Printable Division-Based Reports Foundation Unit 10G.69.
 //
@@ -768,10 +769,12 @@ export type ServiceContractsExpiryFilters = {
   status?: string; // "Active" | "Expired" | "Cancelled"
   vendor?: string;
   assetType?: string;
+  recordType?: string; // "" | "service_contract" | "warranty"
 };
 
 export type ServiceContractRow = {
   id: string;
+  recordTypeLabel: string;
   contractNumber: string | null;
   contractTitle: string;
   vendor: string;
@@ -798,9 +801,11 @@ export async function getServiceContractsExpiryPrintReport(filters: ServiceContr
       deleted_at: null,
       ...(filters.vendor ? { service_company: filters.vendor } : {}),
       ...(filters.assetType ? { assets: { category: filters.assetType } } : {}),
+      ...(filters.recordType === "service_contract" || filters.recordType === "warranty" ? { record_type: filters.recordType } : {}),
     },
     select: {
       id: true,
+      record_type: true,
       contract_number: true,
       contract_title: true,
       service_company: true,
@@ -818,6 +823,7 @@ export async function getServiceContractsExpiryPrintReport(filters: ServiceContr
     const meta = computeContractStatus(c.end_date, c.contract_status);
     return {
       id: c.id,
+      recordTypeLabel: RECORD_WORDING[readRecordType(c.record_type)].typeLabel,
       contractNumber: c.contract_number,
       contractTitle: c.contract_title,
       vendor: c.service_company,

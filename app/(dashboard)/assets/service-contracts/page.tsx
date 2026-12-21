@@ -1,28 +1,36 @@
 import { requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { computeContractStatus } from "@/lib/display/service-contract-status";
+import { readRecordType, readRecordTypeFilter } from "@/lib/assets/service-contract-record";
+import { canManageServiceContracts } from "@/lib/security/permissions";
 import {
   ServiceContractsShell,
   type ContractRow,
   type AssetOption,
 } from "@/components/assets/service-contracts-shell";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Service Contracts & Warranty. The route and its ?open=new&asset_id=
+// bookmarks are unchanged; ?view=<id> opens a record, ?type= filters.
 export default async function ServiceContractsPage({
   searchParams,
 }: {
   searchParams?: Promise<Record<string, string | undefined>>;
 }) {
-  await requirePermission("assets.view");
+  const context = await requirePermission("assets.view");
 
-  const sp                = (await searchParams) ?? {};
+  const sp                 = (await searchParams) ?? {};
   const preselectedAssetId = sp.asset_id ?? null;
   const autoOpen           = sp.open === "new";
+  const initialViewId      = sp.view && UUID_RE.test(sp.view) ? sp.view : null;
 
   const [contractsRaw, assetsRaw] = await Promise.all([
     prisma.service_contracts.findMany({
       where: { deleted_at: null },
       include: {
         assets: { select: { asset_code: true, asset_name: true } },
+        _count: { select: { attachments: true } },
       },
       orderBy: { end_date: "asc" },
     }),
@@ -39,6 +47,7 @@ export default async function ServiceContractsPage({
     const meta = computeContractStatus(c.end_date, c.contract_status);
     return {
       id:               c.id,
+      record_type:      readRecordType(c.record_type),
       asset_id:         c.asset_id,
       asset_code:       c.assets?.asset_code ?? null,
       asset_name:       c.assets?.asset_name ?? null,
@@ -52,6 +61,7 @@ export default async function ServiceContractsPage({
       status_label:     meta.label,
       status_tone:      meta.tone,
       days_until_expiry: meta.days,
+      attachment_count: c._count.attachments,
     };
   });
 
@@ -61,19 +71,15 @@ export default async function ServiceContractsPage({
     asset_name: a.asset_name,
   }));
 
-  const activeCount       = contracts.filter((c) => c.status_label === "Active").length;
-  const expiringSoonCount = contracts.filter((c) => c.status_label === "Expiring Soon").length;
-  const expiredCount      = contracts.filter((c) => c.status_label === "Expired").length;
-
   return (
     <ServiceContractsShell
       contracts={contracts}
       assets={assets}
-      activeCount={activeCount}
-      expiringSoonCount={expiringSoonCount}
-      expiredCount={expiredCount}
       autoOpen={autoOpen}
       preselectedAssetId={preselectedAssetId}
+      initialFilter={readRecordTypeFilter(sp.type)}
+      initialViewId={initialViewId}
+      canManage={canManageServiceContracts(context)}
     />
   );
 }

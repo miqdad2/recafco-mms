@@ -85,7 +85,7 @@ const navigationGroups: NavGroup[] = [
       { href: "/maintenance/work-orders",  label: "Job Cards",                 iconKey: "ClipboardList", permission: "work_orders.view" },
       { href: "/store/parts-requests",     label: "Materials Requests",        iconKey: "ShoppingCart",  permission: "parts_requests.view" },
       { href: "/store/offline-inventory",  label: "Inventory Control", iconKey: "ArrowDownUp",   permission: "parts.view" },
-      { href: "/assets/service-contracts", label: "Service Contracts",         iconKey: "FileText",      permission: "assets.view" }
+      { href: "/assets/service-contracts", label: "Service Contracts & Warranty", iconKey: "FileText",      permission: "assets.view" }
     ]
   },
   {
@@ -126,7 +126,7 @@ const maintenanceManagerNavigationGroups: NavGroup[] = [
       { href: "/maintenance/work-orders",  label: "Job Cards",                 iconKey: "ClipboardList", permission: "work_orders.view" },
       { href: "/store/parts-requests",     label: "Materials Requests",        iconKey: "ShoppingCart",  permission: "parts_requests.view" },
       { href: "/store/offline-inventory",  label: "Inventory Control", iconKey: "ArrowDownUp",   permission: "parts.view" },
-      { href: "/assets/service-contracts", label: "Service Contracts",         iconKey: "FileText",      permission: "assets.view" }
+      { href: "/assets/service-contracts", label: "Service Contracts & Warranty", iconKey: "FileText",      permission: "assets.view" }
     ]
   },
   {
@@ -295,7 +295,7 @@ const normalUserNavigationGroups: NavGroup[] = [
       { href: "/maintenance/work-orders",  label: "Job Cards",                 iconKey: "ClipboardList", permission: "work_orders.view" },
       { href: "/store/parts-requests",     label: "Materials Requests",        iconKey: "ShoppingCart",  permission: "parts_requests.view" },
       { href: "/store/offline-inventory",  label: "Inventory Control", iconKey: "ArrowDownUp",   permission: "parts.view" },
-      { href: "/assets/service-contracts", label: "Service Contracts",         iconKey: "FileText",      permission: "assets.view" }
+      { href: "/assets/service-contracts", label: "Service Contracts & Warranty", iconKey: "FileText",      permission: "assets.view" }
     ]
   },
   {
