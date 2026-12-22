@@ -45,6 +45,7 @@ export function WorkTimeTracking({
   corrections = [],
   canRequestCorrection = false,
   canReviewCorrections = false,
+  closureRequested = false,
 }: {
   workOrderId: string;
   summary: WorkOrderLaborSummary;
@@ -57,6 +58,9 @@ export function WorkTimeTracking({
   corrections?: TimeCorrectionView[];
   canRequestCorrection?: boolean;
   canReviewCorrections?: boolean;
+  // The Job Card's closure is requested: manual hours are locked until it is
+  // returned for correction (display only; the server enforces it).
+  closureRequested?: boolean;
 }) {
   if (summary.workers.length === 0) {
     return (
@@ -188,6 +192,7 @@ export function WorkTimeTracking({
               canViewCosts={canViewCosts}
               canRequestCorrection={canRequestCorrection}
               jobCardNumber={jobCardNumber}
+              closureRequested={closureRequested}
               corrections={{
                 pending: myCorrections.filter((c) => c.status === "Pending").length,
                 approved: myCorrections.filter((c) => c.status === "Approved").length,
@@ -206,7 +211,11 @@ export function WorkTimeTracking({
         <p className="mt-3 text-xs text-[#9CA3AF]">This Job Card is closed — work sessions are read-only.</p>
       )}
 
-      <TimeCorrectionsPanel corrections={corrections} canReview={canReviewCorrections} />
+      <TimeCorrectionsPanel
+        corrections={corrections}
+        canReview={canReviewCorrections}
+        edit={canManageSessions ? { isManager, canRequestCorrection, canViewCosts, jobCardNumber: jobCardNumber ?? null, closureRequested } : null}
+      />
     </section>
   );
 }

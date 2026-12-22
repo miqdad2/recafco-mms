@@ -1516,6 +1516,7 @@ export default async function WorkOrderDetailPage({
               summary={laborSummary}
               canManageSessions={canManageWorkSessions}
               isManager={isManagerRoleForSessions}
+              closureRequested={wo.status === "Closure Requested"}
               canViewCosts={canViewCosts}
               canAssign={hasPermission(context, "work_orders.assign") || context.role?.slug === "super_admin"}
               // Job Card Estimated Hours UX Simplification Unit 10G.22, Task

@@ -919,6 +919,7 @@ export function DailyActivitySelectedPanel({
                 pendingManualEntries={card.timeSummary?.pendingByAssignment[w.worker_assignment_id] ?? []}
                 manualMinutes={card.timeSummary?.manualMinutesByAssignment[w.worker_assignment_id] ?? 0}
                 canRequestCorrection={card.canRequestManualTime && card.canManageSessions}
+                closureRequested={card.status === "Closure Requested"}
               />
             ))}
           </div>

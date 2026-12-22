@@ -450,7 +450,7 @@ await check("R1", "technician cannot enter or change manual time; Manager uses A
 
 await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no silent recalculation)", async () => {
   const span = await prisma.workOrderWorkSession.findFirstOrThrow({ where: { worker_assignment_id: aB1.id, period_is_span: true } });
-  await rejects(sessions.editWorkSession(manager, { sessionId: span.id, startedAt: `${day(-4)}T08:00`, stoppedAt: `${day(-2)}T17:00`, correctionReason: "edit" }), /Change Manual Time/, "edit span");
+  await rejects(sessions.editWorkSession(manager, { sessionId: span.id, startedAt: `${day(-4)}T08:00`, stoppedAt: `${day(-2)}T17:00`, correctionReason: "edit" }), /Edit Hours/, "edit span");
 });
 
 // ── Manual Time Recorded: per-assignment Start lock + Record Additional Work ─

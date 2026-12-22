@@ -3,7 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, CheckCircle2, FileText, Loader2, XCircle } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, FileText, Loader2, Pencil, RotateCcw, XCircle } from "lucide-react";
+import { timeDismissButton, timeEditButton, timeIcon, timeSaveButton } from "@/components/work-orders/work-time-action-styles";
+
+// Return for Correction keeps its existing amber look, at the same 44 px size.
+const returnButton =
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-amber-400 bg-amber-50 px-4 text-sm font-bold leading-tight text-amber-900 transition hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 disabled:cursor-not-allowed disabled:opacity-50";
+const returnConfirmButton =
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-amber-700 px-4 text-sm font-bold leading-tight text-white transition hover:bg-amber-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700 disabled:cursor-not-allowed disabled:opacity-50";
 
 import { getClosureReviewDetailAction, type ClosureReviewDetail, type ClosureReviewWorker, type ClosureReviewAttachment } from "@/app/actions/closure-requests";
 import { getSessionsForAssignmentAction } from "@/app/actions/work-sessions";
@@ -157,13 +164,15 @@ function SessionTable({
                   </>
                 ) : null}
               </span>
-              {canCorrect ? (
-                <button
-                  type="button"
-                  onClick={() => onCorrect(s.id)}
-                  className="inline-flex min-h-7 items-center rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#111827] transition hover:bg-gray-50"
-                >
-                  Correct Session
+              {canCorrect && s.is_manual_entry ? (
+                <span className="text-sm font-semibold text-amber-800">To change these hours, select Return for Correction.</span>
+              ) : canCorrect ? (
+                // Timer periods: the Manager's Correct Time, as before.
+                // Manual entries are locked while closure is requested
+                // (note above): Return for Correction, then Edit Hours.
+                <button type="button" onClick={() => onCorrect(s.id)} className={timeEditButton}>
+                  <Pencil className={timeIcon} aria-hidden />
+                  Correct Time
                 </button>
               ) : null}
             </div>
@@ -489,6 +498,7 @@ export function ClosureReviewModal({
         workerAssignmentId={sessionsFor.workerAssignmentId}
         workerName={sessionsFor.workerName}
         isManager
+        closureRequested
         canViewCosts={detail?.canViewCosts ?? false}
         initialEditSessionId={sessionsFor.sessionId}
         jobCardNumber={detail?.workOrderNumber ?? null}
@@ -916,58 +926,39 @@ export function ClosureReviewModal({
                 The Job Card becomes active again so Data Entry can correct it and request closure again. Nothing recorded is deleted.
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleReturn}
-                  disabled={isReturning}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-amber-600 px-3.5 py-1.5 text-sm font-bold text-white transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {isReturning && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                <button type="button" onClick={handleReturn} disabled={isReturning} className={returnConfirmButton}>
+                  {isReturning ? (
+                    <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden="true" />
+                  ) : (
+                    <RotateCcw className={timeIcon} aria-hidden="true" />
+                  )}
                   {isReturning ? "Returning…" : "Confirm Return for Correction"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setReturnMode(false)}
-                  disabled={isReturning}
-                  className="inline-flex min-h-9 items-center rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-sm font-bold text-[#4B5563] transition hover:bg-gray-50"
-                >
+                <button type="button" onClick={() => setReturnMode(false)} disabled={isReturning} className={timeDismissButton}>
                   Back
                 </button>
               </div>
             </div>
           ) : null}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleApprove}
-              disabled={isApproving || isReturning}
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#16A34A] px-3.5 py-1.5 text-sm font-bold text-white transition hover:bg-[#15803d] disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isApproving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            <button type="button" onClick={handleApprove} disabled={isApproving || isReturning} className={timeSaveButton}>
+              {isApproving ? (
+                <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden="true" />
+              ) : (
+                <Check className={timeIcon} aria-hidden="true" />
+              )}
               {isApproving ? "Approving…" : "Approve Closure"}
             </button>
             {!returnMode ? (
-              <button
-                type="button"
-                onClick={() => setReturnMode(true)}
-                disabled={isApproving}
-                className="inline-flex min-h-9 items-center rounded-md border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-sm font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-60"
-              >
+              <button type="button" onClick={() => setReturnMode(true)} disabled={isApproving} className={returnButton}>
+                <RotateCcw className={timeIcon} aria-hidden="true" />
                 Return for Correction
               </button>
             ) : null}
-            <Link
-              href={detail.detailHref}
-              className="inline-flex min-h-9 items-center rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-sm font-bold text-[#111827] transition hover:bg-gray-50"
-            >
+            <Link href={detail.detailHref} className={timeDismissButton}>
               Open Full Job Card
             </Link>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isApproving}
-              className="inline-flex min-h-9 items-center rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-sm font-bold text-[#4B5563] transition hover:bg-gray-50"
-            >
+            <button type="button" onClick={onClose} disabled={isApproving} className={timeDismissButton}>
               Back to List
             </button>
           </div>

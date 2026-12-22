@@ -1,15 +1,24 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Check, Loader2, Pencil, XCircle } from "lucide-react";
+import { useRouter } from "next/navigation";
 
 import {
   approveWorkTimeCorrectionAction,
   rejectWorkTimeCorrectionAction,
   type WorkTimeCorrectionActionState,
 } from "@/app/actions/work-time-corrections";
-import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { SessionHistoryModal } from "@/components/work-orders/session-history-modal";
+import {
+  timeDangerButton,
+  timeDangerConfirmButton,
+  timeDismissButton,
+  timeEditButton,
+  timeIcon,
+  timeSaveButton,
+} from "@/components/work-orders/work-time-action-styles";
 import { dispatchActionToast } from "@/lib/action-messages";
 import { formatDurationMinutes, formatKuwaitDateTime, formatKuwaitMoment } from "@/lib/format/kuwait-time";
 import type { TimeCorrectionView } from "@/lib/backend/work-orders/work-time-corrections";
@@ -72,13 +81,14 @@ function ReviewButtons({ correctionId, kind }: { correctionId: string; kind: Tim
           </label>
           <input id={`approve-remarks-${correctionId}`} name="remarks" maxLength={500} disabled={busy} className="focus-ring min-h-11 w-full rounded-md border border-[#D1D5DB] px-3 text-base sm:text-sm" />
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button type="submit" className="min-h-11" disabled={busy}>
-              {approving ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+            <button type="submit" className={timeSaveButton} disabled={busy}>
+              {approving ? <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden="true" /> : <Check className={timeIcon} aria-hidden="true" />}
               {manual ? "Approve and Add Time" : "Approve Correction"}
-            </Button>
-            <Button type="button" variant="secondary" className="min-h-11" disabled={busy} onClick={() => setMode("reject")}>
+            </button>
+            <button type="button" className={`${timeDangerButton} sm:ml-auto`} disabled={busy} onClick={() => setMode("reject")}>
+              <XCircle className={timeIcon} aria-hidden="true" />
               Reject
-            </Button>
+            </button>
           </div>
         </form>
       ) : (
@@ -89,13 +99,13 @@ function ReviewButtons({ correctionId, kind }: { correctionId: string; kind: Tim
           </label>
           <input id={`reject-remarks-${correctionId}`} name="remarks" required minLength={3} maxLength={500} disabled={busy} className="focus-ring min-h-11 w-full rounded-md border border-[#D1D5DB] px-3 text-base sm:text-sm" />
           <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <Button type="button" variant="secondary" className="min-h-11" disabled={busy} onClick={() => setMode("idle")}>
+            <button type="button" className={timeDismissButton} disabled={busy} onClick={() => setMode("idle")}>
               Back
-            </Button>
-            <Button type="submit" variant="danger" className="min-h-11" disabled={busy}>
-              {rejecting ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+            </button>
+            <button type="submit" className={timeDangerConfirmButton} disabled={busy}>
+              {rejecting ? <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden="true" /> : <XCircle className={timeIcon} aria-hidden="true" />}
               {manual ? "Reject — Do Not Add Time" : "Reject and Keep System Time"}
-            </Button>
+            </button>
           </div>
         </form>
       )}
@@ -130,9 +140,47 @@ function TimeBlock({
   );
 }
 
-export function TimeCorrectionsPanel({ corrections, canReview }: { corrections: TimeCorrectionView[]; canReview: boolean }) {
+// Who may open a period's edit form from here — the same flags the Sessions
+// modal already uses (null: read-only, e.g. a closed Job Card).
+export type TimeCorrectionEditAccess = {
+  isManager: boolean;
+  canRequestCorrection: boolean;
+  canViewCosts: boolean;
+  jobCardNumber: string | null;
+  closureRequested?: boolean;
+};
+
+export function TimeCorrectionsPanel({
+  corrections,
+  canReview,
+  edit = null,
+}: {
+  corrections: TimeCorrectionView[];
+  canReview: boolean;
+  edit?: TimeCorrectionEditAccess | null;
+}) {
+  const router = useRouter();
+  const [sessionsFor, setSessionsFor] = useState<{ workerAssignmentId: string; workerName: string; sessionId: string } | null>(null);
   if (corrections.length === 0) return null;
   const pendingCount = corrections.filter((c) => c.status === "Pending").length;
+  // One edit action per period: on its newest card (the list is newest first).
+  const newestForSession = new Set<string>();
+  const seenSessions = new Set<string>();
+  for (const c of corrections) {
+    if (c.sessionId && !seenSessions.has(c.sessionId)) {
+      seenSessions.add(c.sessionId);
+      newestForSession.add(c.id);
+    }
+  }
+  const mayEdit = Boolean(edit && (edit.isManager || edit.canRequestCorrection));
+  function editLabel(c: TimeCorrectionView): string | null {
+    if (!mayEdit || !c.sessionId || !newestForSession.has(c.id) || c.status === "Pending") return null;
+    // While closure is requested manual hours are locked (Return for
+    // Correction); only the Manager's Correct Time on timer periods remains.
+    if (c.sessionIsManual) return c.sessionStatus === "Completed" && !edit?.closureRequested ? "Edit Hours" : null;
+    if (edit?.closureRequested && !edit.isManager) return null;
+    return c.sessionStatus === "Completed" || c.sessionStatus === "Paused" ? "Correct Time" : null;
+  }
 
   return (
     <div className="mt-5 border-t border-[#E5E7EB] pt-4" aria-labelledby="time-corrections-heading">
@@ -207,6 +255,21 @@ export function TimeCorrectionsPanel({ corrections, canReview }: { corrections: 
               <p className="mt-1 text-xs text-[#6B7280]">
                 {manual ? "Entered by" : c.directByManager ? "Corrected directly by the Manager" : "Corrected by"} {c.requestedByName} on {formatKuwaitDateTime(c.requestedAt)}
               </p>
+              {(() => {
+                const label = editLabel(c);
+                return label ? (
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      className={timeEditButton}
+                      onClick={() => setSessionsFor({ workerAssignmentId: c.workerAssignmentId, workerName: c.workerName, sessionId: c.sessionId! })}
+                    >
+                      <Pencil className={timeIcon} aria-hidden="true" />
+                      {label}
+                    </button>
+                  </div>
+                ) : null;
+              })()}
               {c.directByManager || c.status === "Recorded" ? null : c.status !== "Pending" ? (
                 <p className="mt-1 text-xs text-[#6B7280]">
                   {c.status === "Approved" ? "Approved" : "Rejected"} by {c.reviewedByName ?? "-"} on {formatKuwaitDateTime(c.reviewedAt)}
@@ -221,6 +284,22 @@ export function TimeCorrectionsPanel({ corrections, canReview }: { corrections: 
           );
         })}
       </div>
+      {sessionsFor && edit ? (
+        <SessionHistoryModal
+          workerAssignmentId={sessionsFor.workerAssignmentId}
+          workerName={sessionsFor.workerName}
+          isManager={edit.isManager}
+          canRequestCorrection={edit.canRequestCorrection}
+          canViewCosts={edit.canViewCosts}
+          initialEditSessionId={sessionsFor.sessionId}
+          jobCardNumber={edit.jobCardNumber}
+          closureRequested={edit.closureRequested}
+          onClose={() => {
+            setSessionsFor(null);
+            router.refresh();
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, useActionState } from "react";
-import { AlertCircle, Loader2, X } from "lucide-react";
+import { useEffect, useRef, useState, useActionState } from "react";
+import { AlertCircle, Check, Loader2, Pencil, X, XCircle } from "lucide-react";
 
 import { getSessionsForAssignmentAction, editWorkSessionAction, cancelWorkSessionAction, type WorkSessionState } from "@/app/actions/work-sessions";
 import { CorrectTimeForm } from "@/components/work-orders/correct-time-form";
@@ -10,11 +10,20 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { dispatchActionToast } from "@/lib/action-messages";
 import { formatDurationMinutes, formatKuwaitDateTime, formatKuwaitMoment, parseKuwaitInputValue, toKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { LongPeriodConfirm } from "@/components/work-orders/long-period-confirm";
+import {
+  timeDangerButton,
+  timeDangerConfirmButton,
+  timeDismissButton,
+  timeEditButton,
+  timeIcon,
+  timeSaveButton,
+} from "@/components/work-orders/work-time-action-styles";
 import { isUnusuallyLongPeriod, periodMinutes, workPeriodSource } from "@/lib/work-orders/work-time-correction-rules";
 import type { SessionRow } from "@/lib/work-orders/work-session-totals";
 
 const inp =
-  "w-full rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-[#ED1C24] disabled:bg-gray-50";
+  "min-h-11 w-full rounded-md border border-[#D1D5DB] bg-white px-3 text-base focus:outline-none focus:ring-2 focus:ring-[#1D4ED8] disabled:bg-gray-50 sm:text-sm";
+const fieldLabel = "mb-1 block text-xs font-bold text-[#374151]";
 
 function statusTone(status: string): "green" | "amber" | "blue" | "red" | "gray" {
   if (status === "Active") return "green";
@@ -112,11 +121,11 @@ function EditSessionForm({
       )}
       <div className="grid grid-cols-2 gap-2">
         <div>
-          <label className="mb-0.5 block text-[10px] font-bold text-[#4B5563]">Start</label>
+          <label className={fieldLabel}>Start</label>
           <input type="datetime-local" name="started_at" value={start} onChange={(e) => setStart(e.target.value)} required className={inp} disabled={isPending} />
         </div>
         <div>
-          <label className="mb-0.5 block text-[10px] font-bold text-[#4B5563]">Stop</label>
+          <label className={fieldLabel}>Stop</label>
           <input
             type="datetime-local"
             name="stopped_at"
@@ -128,21 +137,21 @@ function EditSessionForm({
           />
         </div>
       </div>
-      <p className="text-[10px] text-[#6B7280]">Kuwait time. For work past midnight, choose the next day as the stop date.</p>
+      <p className="text-xs text-[#6B7280]">Kuwait time. For work past midnight, choose the next day as the stop date.</p>
       {isLong && enteredMinutes !== null ? (
         <LongPeriodConfirm id={`edit-confirm-long-${session.id}`} minutes={enteredMinutes} checked={confirmLong} onChange={setConfirmLong} disabled={isPending} />
       ) : null}
       <div>
-        <label className="mb-0.5 block text-[10px] font-bold text-[#4B5563]">Correction reason (required)</label>
+        <label className={fieldLabel}>Correction reason (required)</label>
         <input type="text" name="correction_reason" required minLength={5} placeholder="Why is this being corrected?" className={inp} disabled={isPending} />
       </div>
-      <div className="flex gap-2">
-        <button type="submit" disabled={isPending || (isLong && !confirmLong)} className="inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-2.5 py-1 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60">
-          {isPending && <Loader2 className="h-3 w-3 animate-spin" />}
-          Save Correction
-        </button>
-        <button type="button" onClick={onDone} className="rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#4B5563] hover:bg-gray-50">
+      <div className="flex flex-col-reverse gap-2 sm:flex-row">
+        <button type="button" onClick={onDone} disabled={isPending} className={timeDismissButton}>
           Cancel
+        </button>
+        <button type="submit" disabled={isPending || (isLong && !confirmLong)} className={timeSaveButton}>
+          {isPending ? <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden /> : <Check className={timeIcon} aria-hidden />}
+          Save Correction
         </button>
       </div>
     </form>
@@ -163,16 +172,17 @@ function CancelSessionForm({ session, onDone }: { session: SessionRow; onDone: (
   return (
     <form action={formAction} className="mt-2 space-y-2 rounded-md border border-red-200 bg-red-50 p-2">
       <input type="hidden" name="session_id" value={session.id} />
-      {state?.ok === false && <p className="text-xs text-red-700">{state.error}</p>}
-      <label className="mb-0.5 block text-[10px] font-bold text-[#7F1D1D]">Reason for cancelling (required)</label>
+      {state?.ok === false && <p className="text-sm text-red-700">{state.error}</p>}
+      <p className="text-sm font-bold text-[#7F1D1D]">Cancel this session? Its time will no longer count for this worker.</p>
+      <label className={fieldLabel}>Reason for cancelling (required)</label>
       <input type="text" name="correction_reason" required minLength={5} placeholder="Why is this session wrong?" className={inp} disabled={isPending} />
-      <div className="flex gap-2">
-        <button type="submit" disabled={isPending} className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-2.5 py-1 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-60">
-          {isPending && <Loader2 className="h-3 w-3 animate-spin" />}
-          Confirm Cancel Session
-        </button>
-        <button type="button" onClick={onDone} className="rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#4B5563] hover:bg-gray-50">
+      <div className="flex flex-col-reverse gap-2 sm:flex-row">
+        <button type="button" onClick={onDone} disabled={isPending} className={timeDismissButton}>
           Back
+        </button>
+        <button type="submit" disabled={isPending} className={timeDangerConfirmButton}>
+          {isPending ? <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden /> : <XCircle className={timeIcon} aria-hidden />}
+          Confirm Cancel Session
         </button>
       </div>
     </form>
@@ -189,6 +199,7 @@ export function SessionHistoryModal({
   jobCardNumber,
   assetLabel,
   canRequestCorrection = false,
+  closureRequested = false,
 }: {
   workerAssignmentId: string;
   workerName: string;
@@ -207,6 +218,12 @@ export function SessionHistoryModal({
   // the caller (WorkerActivityDetailModal) does.
   jobCardNumber?: string | null;
   assetLabel?: string | null;
+  // The Job Card's closure is requested (Closure Review, or the Job Card /
+  // Daily Activity while it waits): manual hours are locked on the server
+  // (changeManualWorkTime, correctRecordedWorkTime), so no Edit Hours and no
+  // Data Entry Correct Time; the Manager sees "select Return for
+  // Correction". The Manager's Correct Time on timer periods is unchanged.
+  closureRequested?: boolean;
 }) {
   const [sessions, setSessions] = useState<SessionRow[] | null>(null);
   const [editingId, setEditingId] = useState<string | null>(initialEditSessionId ?? null);
@@ -216,16 +233,35 @@ export function SessionHistoryModal({
   const [changingManual, setChangingManual] = useState<SessionRow | null>(null);
   const canChangeManual = canRequestCorrection || isManager;
   const [reloadToken, setReloadToken] = useState(0);
+  // initialEditSessionId opens the form that fits that session, once, on the
+  // first load: a manual entry → Edit Hours; a timer period → the Manager's
+  // Correct Time, or Data Entry's Correct Time for a non-Manager.
+  const routedInitial = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     getSessionsForAssignmentAction(workerAssignmentId).then((rows) => {
-      if (!cancelled) setSessions(rows);
+      if (cancelled) return;
+      setSessions(rows);
+      if (routedInitial.current || !initialEditSessionId) return;
+      routedInitial.current = true;
+      const target = rows.find((r) => r.id === initialEditSessionId);
+      if (!target) return;
+      if (target.is_manual_entry && closureRequested) {
+        // Locked until the closure is returned for correction.
+        setEditingId(null);
+      } else if (target.is_manual_entry) {
+        setEditingId(null);
+        if (canChangeManual && target.status === "Completed" && !target.pending_correction) setChangingManual(target);
+      } else if (!isManager) {
+        setEditingId(null);
+        if (canRequestCorrection && !closureRequested) setCorrectingId(target.id);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [workerAssignmentId, reloadToken]);
+  }, [workerAssignmentId, reloadToken, initialEditSessionId, canChangeManual, isManager, canRequestCorrection, closureRequested]);
 
   function afterChange() {
     setEditingId(null);
@@ -244,8 +280,13 @@ export function SessionHistoryModal({
             <h2 id="session-history-heading" className="text-lg font-bold text-[#111827]">
               Sessions — {workerName}
             </h2>
-            <button type="button" onClick={onClose} className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-gray-100 hover:text-[#4B5563]" aria-label="Close">
-              <X className="h-5 w-5" />
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[#4B5563] hover:bg-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#6B7280]"
+              aria-label="Close"
+            >
+              <X className="h-5 w-5" aria-hidden />
             </button>
           </div>
 
@@ -314,28 +355,54 @@ export function SessionHistoryModal({
                     {canRequestCorrection && s.status === "Active" ? (
                       <p className="mt-2 text-xs font-semibold text-amber-700">Pause or finish the work before correcting this time.</p>
                     ) : null}
-                    {canChangeManual && s.is_manual_entry && s.status === "Completed" && !s.pending_correction ? (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          onClick={() => setChangingManual(s)}
-                          className="min-h-11 rounded-md border border-[#E5E7EB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50 sm:min-h-9 sm:text-xs"
-                        >
-                          Change Manual Time
-                        </button>
-                      </div>
-                    ) : null}
-                    {canRequestCorrection && !s.is_manual_entry && (s.status === "Completed" || s.status === "Paused") && !s.pending_correction && correctingId !== s.id ? (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          onClick={() => setCorrectingId(s.id)}
-                          className="min-h-11 rounded-md border border-[#E5E7EB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50 sm:min-h-9 sm:text-xs"
-                        >
-                          Correct Time
-                        </button>
-                      </div>
-                    ) : null}
+                    {(() => {
+                      // One edit action per session (same rules as before):
+                      //   manual entry → Edit Hours (the manual-time form);
+                      //   timer period → Correct Time (the Manager's direct
+                      //   correction, or Data Entry's for a non-Manager).
+                      // Cancel Session (Manager) stays apart, in red.
+                      if (s.status === "Active" || s.status === "Cancelled") return null;
+                      if (editingId === s.id || cancellingId === s.id || correctingId === s.id) return null;
+                      const editHours = !closureRequested && canChangeManual && s.is_manual_entry && s.status === "Completed" && !s.pending_correction;
+                      const manualLocked = closureRequested && s.is_manual_entry;
+                      const managerCorrect = isManager && !s.period_is_span && !editHours && !manualLocked;
+                      const requestCorrect =
+                        !closureRequested && !isManager && canRequestCorrection && !s.is_manual_entry && (s.status === "Completed" || s.status === "Paused") && !s.pending_correction;
+                      if (!editHours && !managerCorrect && !requestCorrect && !isManager) return null;
+                      return (
+                        <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[#F3F4F6] pt-3">
+                          {manualLocked && isManager ? (
+                            <p className="w-full text-sm font-semibold text-amber-800">
+                              To change these hours, select Return for Correction.
+                            </p>
+                          ) : null}
+                          {editHours ? (
+                            <button type="button" onClick={() => setChangingManual(s)} className={timeEditButton}>
+                              <Pencil className={timeIcon} aria-hidden />
+                              Edit Hours
+                            </button>
+                          ) : null}
+                          {managerCorrect ? (
+                            <button type="button" onClick={() => setEditingId(s.id)} className={timeEditButton}>
+                              <Pencil className={timeIcon} aria-hidden />
+                              Correct Time
+                            </button>
+                          ) : null}
+                          {requestCorrect ? (
+                            <button type="button" onClick={() => setCorrectingId(s.id)} className={timeEditButton}>
+                              <Pencil className={timeIcon} aria-hidden />
+                              Correct Time
+                            </button>
+                          ) : null}
+                          {isManager ? (
+                            <button type="button" onClick={() => setCancellingId(s.id)} className={`${timeDangerButton} sm:ml-auto`}>
+                              <XCircle className={timeIcon} aria-hidden />
+                              Cancel Session
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })()}
                     {canRequestCorrection && correctingId === s.id ? (
                       <CorrectTimeForm session={s} workerName={workerName} jobCardNumber={jobCardNumber} onDone={afterChange} />
                     ) : null}
@@ -345,19 +412,6 @@ export function SessionHistoryModal({
                       // hiding the buttons, so the Manager understands why
                       // this session can't be corrected yet.
                       <p className="mt-2 text-xs font-semibold text-amber-700">Stop or pause this session before correction.</p>
-                    )}
-                    {isManager && s.status !== "Active" && s.status !== "Cancelled" && editingId !== s.id && cancellingId !== s.id && (
-                      <div className="mt-2 flex gap-2">
-                        {/* Hours over dates: changed with Change Manual Time above. */}
-                        {!s.period_is_span ? (
-                          <button type="button" onClick={() => setEditingId(s.id)} className="rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#4B5563] hover:bg-gray-50">
-                            Edit / Correct
-                          </button>
-                        ) : null}
-                        <button type="button" onClick={() => setCancellingId(s.id)} className="rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-50">
-                          Cancel Session
-                        </button>
-                      </div>
                     )}
                     {isManager && editingId === s.id && (
                       <EditSessionForm
@@ -391,6 +445,7 @@ export function SessionHistoryModal({
             endTimeKnown: changingManual.end_time_known,
             minutes: changingManual.duration_minutes,
           }}
+          managerChange={isManager}
           onClose={() => setChangingManual(null)}
           onSaved={afterChange}
         />

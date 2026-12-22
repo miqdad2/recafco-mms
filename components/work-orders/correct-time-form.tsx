@@ -1,12 +1,13 @@
 "use client";
 
 import { useActionState, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Loader2 } from "lucide-react";
+import { AlertCircle, Check, Loader2 } from "lucide-react";
 
 import { requestWorkTimeCorrectionAction, type WorkTimeCorrectionActionState } from "@/app/actions/work-time-corrections";
 import { dispatchActionToast } from "@/lib/action-messages";
 import { formatDurationMinutes, formatKuwaitDateTime, parseKuwaitInputValue, toKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { LongPeriodConfirm } from "@/components/work-orders/long-period-confirm";
+import { timeDismissButton, timeIcon, timeSaveButton } from "@/components/work-orders/work-time-action-styles";
 import { checkTimeCorrection, CORRECTION_REASON_MAX_LENGTH, CORRECTION_REASON_MIN_LENGTH } from "@/lib/work-orders/work-time-correction-rules";
 import type { SessionRow } from "@/lib/work-orders/work-session-totals";
 
@@ -177,20 +178,15 @@ export function CorrectTimeForm({
 
       <p className="text-xs text-[#6B7280]">Saved at once. The system-recorded time is kept in the history, and the Manager reviews the correction when closing the Job Card.</p>
       <div className="flex flex-col-reverse gap-2 sm:flex-row">
-        <button
-          type="button"
-          onClick={onDone}
-          disabled={isPending}
-          className="min-h-11 rounded-md border border-[#E5E7EB] bg-white px-4 text-sm font-bold text-[#4B5563] hover:bg-gray-50"
-        >
+        <button type="button" onClick={onDone} disabled={isPending} className={timeDismissButton}>
           Cancel
         </button>
-        <button
-          type="submit"
-          disabled={isPending || !preview.ok}
-          className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md bg-[#ED1C24] px-4 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60"
-        >
-          {isPending ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : null}
+        <button type="submit" disabled={isPending || !preview.ok} className={timeSaveButton}>
+          {isPending ? (
+            <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden="true" />
+          ) : (
+            <Check className={timeIcon} aria-hidden="true" />
+          )}
           Save Correction
         </button>
       </div>

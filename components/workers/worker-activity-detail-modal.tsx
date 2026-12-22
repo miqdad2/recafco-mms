@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { Eye, Pencil } from "lucide-react";
 
 import { getWorkerActivityDetailAction } from "@/app/actions/worker-activity";
 import { SessionHistoryModal } from "@/components/work-orders/session-history-modal";
+import { timeEditButton, timeIcon } from "@/components/work-orders/work-time-action-styles";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatDateTime } from "@/lib/utils";
@@ -249,9 +251,11 @@ export function WorkerActivityDetailModal({
                               assetLabel: jc.assetLabel,
                             })
                           }
-                          className="inline-flex min-h-7 items-center justify-center rounded-md border border-[#E5E7EB] bg-white px-2 text-[11px] font-bold text-[#111827] transition hover:bg-gray-50"
+                          className={timeEditButton}
                         >
-                          {isManager ? "Correct Session" : "View Sessions"}
+                          {/* Opens this Job Card's sessions list (no single session). */}
+                          <Eye className={timeIcon} aria-hidden />
+                          View Sessions
                         </button>
                       </div>
                     </div>
@@ -313,9 +317,10 @@ export function WorkerActivityDetailModal({
                               assetLabel: s.assetLabel,
                             })
                           }
-                          className="inline-flex min-h-7 items-center justify-center rounded-md border border-[#E5E7EB] bg-white px-2 text-[11px] font-bold text-[#111827] transition hover:bg-gray-50"
+                          className={timeEditButton}
                         >
-                          Correct Session
+                          <Pencil className={timeIcon} aria-hidden />
+                          {s.isManualEntry ? "Edit Hours" : "Correct Time"}
                         </button>
                       ) : null}
                     </div>

@@ -536,7 +536,7 @@ export async function editWorkSession(context: CurrentUserContext, input: EditWo
     // minus start, so a start/end edit here would change it. Change Manual
     // Time edits the dates and hours together.
     if (existing.period_is_span) {
-      throw new AppError("This time was entered as hours over dates. Use Change Manual Time to change it.", { code: "WORKFLOW_ERROR" });
+      throw new AppError("This time was entered as hours over dates. Use View Sessions → Edit Hours to change it.", { code: "WORKFLOW_ERROR" });
     }
 
     const wo = await tx.work_orders.findFirst({

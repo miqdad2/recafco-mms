@@ -228,7 +228,7 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
         throw new AppError("This work period was cancelled and cannot be corrected.", { code: "WORKFLOW_ERROR" });
       }
       if (session.is_manual_entry) {
-        throw new AppError("This time was entered manually. Use Change Manual Time to change it.", { code: "WORKFLOW_ERROR" });
+        throw new AppError("This time was entered manually. Use View Sessions → Edit Hours to change it.", { code: "WORKFLOW_ERROR" });
       }
       const originalEnd = periodEnd(session);
       if (!originalEnd) throw new AppError("This work period has no end time yet.", { code: "WORKFLOW_ERROR" });
@@ -383,7 +383,7 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
       const wo = await loadTimeEditableJobCard(tx, context, assignment.work_order_id);
       if (assignment.status === "finished") {
         throw new AppError(
-          "This worker's work is already marked Finished. To change hours already entered, use View Sessions → Change Manual Time, or ask the Maintenance Manager to add the time.",
+          "This worker's work is already marked Finished. To change hours already entered, use View Sessions → Edit Hours, or ask the Maintenance Manager to add the time.",
           { code: "WORKFLOW_ERROR" }
         );
       }
@@ -484,15 +484,23 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
   };
 }
 
+// Stored as the correction's reason (a required column) when the Manager
+// changes manual time without writing one. Who, when, and the previous and new
+// values are kept in the correction row and the audit log either way.
+export const MANAGER_CHANGE_NO_REASON = "Changed by the Maintenance Manager (no reason entered)";
+
 // Change a manual entry (Data Entry, or the Manager): the period row takes
 // the new dates and hours; its first values stay in original_*, and this
-// change is one audit row (entry_kind "correction").
+// change is one audit row (entry_kind "correction"). Data Entry must give a
+// reason; for the Manager (canReviewTimeCorrection) it is optional.
 export async function changeManualWorkTime(context: CurrentUserContext, input: ManualWorkTimeFields & { sessionId: string }) {
   assertActiveUser(context);
-  if (!canRequestTimeCorrection(context) && !canReviewTimeCorrection(context)) {
+  const managerChange = canReviewTimeCorrection(context);
+  if (!canRequestTimeCorrection(context) && !managerChange) {
     throw new AppError("You do not have permission to change worker time.", { code: "FORBIDDEN" });
   }
-  const reason = cleanReason(input.reason, "the change");
+  const reasonEntered = input.reason.trim() !== "";
+  const reason = managerChange && !reasonEntered ? MANAGER_CHANGE_NO_REASON : cleanReason(input.reason, "the change");
 
   const run = () =>
     withBackendTransaction(context.userId, async (tx) => {
@@ -505,7 +513,7 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
       if (!session) throw new AppError("Work period was not found.", { code: "NOT_FOUND" });
       await lockWorkerTime(tx, session.worker_id);
       const saved = await findSavedSubmission(tx, input.submissionId, context.userId);
-      if (saved) return { correction: saved, workerName: session.worker_profiles.name, workOrderNumber: null as string | null, alreadySaved: true };
+      if (saved) return { correction: saved, workerName: session.worker_profiles.name, workOrderNumber: null as string | null, workerAssignmentId: session.worker_assignment_id, alreadySaved: true };
 
       const wo = await loadTimeEditableJobCard(tx, context, session.work_order_id);
       if (!session.is_manual_entry || session.status !== "Completed") {
@@ -569,7 +577,7 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
           updated_at: now,
         },
       });
-      return { correction, workerName: session.worker_profiles.name, workOrderNumber: wo.work_order_number, alreadySaved: false };
+      return { correction, workerName: session.worker_profiles.name, workOrderNumber: wo.work_order_number, workerAssignmentId: session.worker_assignment_id, alreadySaved: false };
     });
 
   const result = await runOnce(run, input.submissionId, context.userId);
@@ -585,6 +593,9 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
         metadata: {
           correction_id: c.id,
           session_id: c.work_session_id,
+          job_card_number: result.workOrderNumber,
+          worker_id: c.worker_id,
+          worker_assignment_id: result.workerAssignmentId,
           worker_name: result.workerName,
           original_started_at: c.original_started_at?.toISOString() ?? null,
           original_ended_at: c.original_ended_at?.toISOString() ?? null,
@@ -593,6 +604,8 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
           corrected_ended_at: c.corrected_ended_at.toISOString(),
           corrected_minutes: c.corrected_duration_minutes,
           reason,
+          reason_entered: reasonEntered,
+          changed_by_role: context.role?.slug ?? null,
         },
       }),
       emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_WORK_TIME_UPDATED, c.work_order_id, context.userId),
@@ -897,6 +910,10 @@ export type TimeCorrectionView = {
   // entry without times; then show the date only).
   startTimeKnown: boolean;
   endTimeKnown: boolean;
+  // The period as it is now (display only): picks Edit Hours (manual entry)
+  // or Correct Time (timer), and hides the action for a cancelled period.
+  sessionIsManual: boolean;
+  sessionStatus: string | null;
   reason: string;
   requestedByName: string;
   requestedAt: string;
@@ -923,7 +940,7 @@ export async function getTimeCorrectionsForWorkOrder(
       worker_profiles: { select: { name: true } },
       profiles_requested_by: { select: { full_name: true } },
       profiles_reviewed_by: { select: { full_name: true } },
-      work_session: { select: { hourly_rate_snapshot: true, worker_assignment_id: true, start_time_known: true, end_time_known: true } },
+      work_session: { select: { hourly_rate_snapshot: true, worker_assignment_id: true, start_time_known: true, end_time_known: true, is_manual_entry: true, status: true } },
       worker_assignment: { select: { hourly_rate_snapshot: true } },
     },
   });
@@ -949,6 +966,8 @@ export async function getTimeCorrectionsForWorkOrder(
       correctedMinutes: r.corrected_duration_minutes,
       startTimeKnown: r.work_session?.start_time_known ?? true,
       endTimeKnown: r.work_session?.end_time_known ?? true,
+      sessionIsManual: r.work_session?.is_manual_entry ?? kind === "manual_entry",
+      sessionStatus: r.work_session?.status ?? null,
       reason: r.reason,
       requestedByName: r.profiles_requested_by.full_name,
       requestedAt: r.requested_at.toISOString(),

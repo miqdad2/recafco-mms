@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState } from "react";
-import { CheckCircle2, Clock, Loader2, Pause, Play, PlusCircle, X } from "lucide-react";
+import { Eye, CheckCircle2, Clock, Loader2, Pause, Play, PlusCircle, X } from "lucide-react";
+import { timeEditButton, timeIcon } from "@/components/work-orders/work-time-action-styles";
 
 import {
   startWorkSessionAction,
@@ -215,6 +216,7 @@ export function WorkerSessionRow({
   // row's "Time Manually Corrected" / "Correction waiting" indicators.
   canRequestCorrection = false,
   jobCardNumber,
+  closureRequested = false,
   corrections,
   // Manual Worker Time Entry (all optional): Data Entry's "Enter Time
   // Manually" (saved at once, reviewed in Closure Review), this worker's
@@ -232,6 +234,8 @@ export function WorkerSessionRow({
   todayHours?: number;
   canRequestCorrection?: boolean;
   jobCardNumber?: string | null;
+  // Closure requested: manual hours locked (see SessionHistoryModal).
+  closureRequested?: boolean;
   corrections?: { pending: number; approved: number };
   canRequestManualTime?: boolean;
   pendingManualEntries?: { start: string; end: string; minutes: number }[];
@@ -420,7 +424,8 @@ export function WorkerSessionRow({
                       Add Manual Entry
                     </button>
                   )}
-                  <button type="button" onClick={() => setShowHistory(true)} className={btnSecondary}>
+                  <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+                    <Eye className={timeIcon} aria-hidden />
                     View Sessions
                   </button>
                 </>
@@ -471,7 +476,8 @@ export function WorkerSessionRow({
                 toastTitle="Worker Finished"
                 className={btnFinish}
               />
-              <button type="button" onClick={() => setShowHistory(true)} className={btnSecondary}>
+              <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+                <Eye className={timeIcon} aria-hidden />
                 View Sessions
               </button>
               {canRequestManualTime && (
@@ -486,7 +492,8 @@ export function WorkerSessionRow({
           {/* Finished — no Resume, read-only from here on (Task 3). Session
               history stays reachable so the recorded time is never hidden. */}
           {canManageSessions && simpleState === "Finished" ? (
-            <button type="button" onClick={() => setShowHistory(true)} className={btnSecondary}>
+            <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+              <Eye className={timeIcon} aria-hidden />
               View Sessions
             </button>
           ) : null}
@@ -494,7 +501,8 @@ export function WorkerSessionRow({
           {/* Read-only viewer (no work_orders.assign permission) — history
               stays reachable regardless of state. */}
           {!canManageSessions && (
-            <button type="button" onClick={() => setShowHistory(true)} className={btnSecondary}>
+            <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+              <Eye className={timeIcon} aria-hidden />
               View Sessions
             </button>
           )}
@@ -558,6 +566,7 @@ export function WorkerSessionRow({
           onClose={() => setShowHistory(false)}
           canRequestCorrection={canRequestCorrection && canManageSessions}
           jobCardNumber={jobCardNumber}
+          closureRequested={closureRequested}
         />
       )}
     </div>
