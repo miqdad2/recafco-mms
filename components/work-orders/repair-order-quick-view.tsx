@@ -152,6 +152,9 @@ export type QuickViewData = {
   // kept on the data contract only so callers don't need a special case.
   reviewed: boolean;
   closeHref: string;
+  // Worker-time fingerprint of the hours this view shows (Close Job Card's
+  // stale-hours check); optional — without it the server asks to reload.
+  timeFingerprint?: string | null;
   // Manager Approval Success Popup and Materials Awaiting Receipt Flow Task
   // 1/2: the query-param name THIS host page uses to open this same Job
   // Card's quick-view again (e.g. "preview" on the dashboard/Job Cards list,
@@ -1972,6 +1975,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
 
                 <form action={closeWorkOrderAction} className="mt-4 space-y-2 rounded-md border border-[#E5E7EB] p-3">
                   <input type="hidden" name="work_order_id" value={data.id} />
+                  <input type="hidden" name="time_fingerprint" value={data.timeFingerprint ?? ""} />
                   <p className="text-xs font-black uppercase tracking-wide text-[#4B5563]">Closing note</p>
                   <textarea
                     name="comments"

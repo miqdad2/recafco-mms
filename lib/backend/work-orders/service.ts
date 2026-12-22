@@ -31,6 +31,7 @@ import { checkWorkCompletedEntry, workEndProvenByWorkerTime } from "@/lib/work-o
 import { checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
 import { assertClosureRequirementsMet } from "@/lib/backend/work-orders/closure-requirements";
 import { assertNoPendingTimeCorrections } from "@/lib/backend/work-orders/work-time-corrections";
+import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 
 type WorkflowResult = {
   workOrderId: string;
@@ -1156,7 +1157,31 @@ export async function requestJobCardClosure(context: CurrentUserContext, workOrd
  * Manager (or super_admin) approves a pending closure request.
  * Closure Requested -> Closed. The other decision is returnJobCardClosure below.
  */
-export async function approveJobCardClosure(context: CurrentUserContext, workOrderId: string, comments?: string) {
+// Closing a Job Card freezes its worker time. The Manager can change hours
+// right up to closure (Manager Working Hours), so EVERY closing path —
+// Closure Review, the Job Card page's Approve Closure form, and the direct
+// Close Job Card form — must send the worker-time fingerprint of the hours
+// its screen showed. Checked inside the closing transaction, after the Job
+// Card lock that every hours change also takes: a missing or different
+// fingerprint (hours changed after the screen loaded) refuses the closure,
+// so outdated totals can never be approved.
+export const HOURS_CHANGED_MESSAGE =
+  "The working hours have changed since you opened this page. Please reload to see the latest hours, then approve again.";
+
+async function assertHoursUnchanged(tx: BackendTransaction, workOrderId: string, expectedTimeFingerprint: string | null | undefined) {
+  if (!expectedTimeFingerprint || expectedTimeFingerprint !== (await getWorkTimeFingerprint(tx, workOrderId))) {
+    throw new AppError(HOURS_CHANGED_MESSAGE, { code: "CONFLICT" });
+  }
+}
+
+export type ClosureTimeCheck = { expectedTimeFingerprint: string | null };
+
+export async function approveJobCardClosure(
+  context: CurrentUserContext,
+  workOrderId: string,
+  comments: string | undefined,
+  options: ClosureTimeCheck
+) {
   assertIsManager(context);
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
@@ -1181,6 +1206,7 @@ export async function approveJobCardClosure(context: CurrentUserContext, workOrd
     // Worker Time Correction: closing freezes work time, so a correction
     // still waiting for review must be decided first.
     await assertNoPendingTimeCorrections(tx, workOrderId);
+    await assertHoursUnchanged(tx, workOrderId, options.expectedTimeFingerprint);
 
     const row = await updateWorkOrderStatus(tx, workOrderId, "Closed", context.userId);
     await tx.approvals.create({
@@ -1306,7 +1332,7 @@ export async function returnJobCardClosure(context: CurrentUserContext, workOrde
 // external-assignment completion) are separate functions with their own
 // permission checks, untouched by this unit. Same pending-materials gate as
 // requestJobCardClosure (Task 6/12).
-export async function closeWorkOrder(context: CurrentUserContext, workOrderId: string, comments?: string) {
+export async function closeWorkOrder(context: CurrentUserContext, workOrderId: string, comments: string | undefined, options: ClosureTimeCheck) {
   assertIsManager(context);
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
@@ -1333,6 +1359,7 @@ export async function closeWorkOrder(context: CurrentUserContext, workOrderId: s
 
     await assertWorkersReadyForClosure(tx, workOrderId);
     await assertNoPendingTimeCorrections(tx, workOrderId);
+    await assertHoursUnchanged(tx, workOrderId, options.expectedTimeFingerprint);
 
     return transitionWorkOrderInTransaction(tx, context, workOrderId, "Closed");
   });

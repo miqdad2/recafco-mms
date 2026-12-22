@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import {
   Activity,
   AlertTriangle,
@@ -2118,9 +2119,12 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         select: { full_name: true },
       })
     : null;
+  // Close Job Card's stale-hours check (read with the rest of the preview).
+  const previewTimeFingerprint = previewWO ? await getWorkTimeFingerprint(prisma, previewWO.id) : null;
   const drawerData: QuickViewData | null = previewWO
     ? {
         id: previewWO.id,
+        timeFingerprint: previewTimeFingerprint,
         work_order_number: previewWO.work_order_number,
         status: previewWO.status,
         displayStatus: displaySimplifiedStatus(previewWO.status),

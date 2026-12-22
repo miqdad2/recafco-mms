@@ -17,6 +17,9 @@ if (!dbName.endsWith("_test")) {
 
 const { prisma } = await import("@/lib/db/prisma");
 const service = await import("@/lib/backend/work-orders/service");
+const { getWorkTimeFingerprint } = await import("@/lib/backend/work-orders/manager-work-hours");
+// Closing needs the fingerprint of the hours being approved (stale-hours check).
+const currentHours = async (id: string) => ({ expectedTimeFingerprint: await getWorkTimeFingerprint(prisma, id) });
 const requirements = await import("@/lib/backend/work-orders/closure-requirements");
 const { getJobCardTiming } = await import("@/lib/work-orders/job-card-dates-data");
 const { getWorkOrderLaborSummary } = await import("@/lib/work-orders/work-session-totals");
@@ -207,8 +210,8 @@ describe("Job Card Time Details (disposable DB)", () => {
     await service.requestJobCardClosure(dataEntry, wo.id, "");
     const before = await timingOf(wo.id);
 
-    await assert.rejects(service.approveJobCardClosure(dataEntry, wo.id), /permission/);
-    await service.approveJobCardClosure(admin, wo.id);
+    await assert.rejects(service.approveJobCardClosure(dataEntry, wo.id, undefined, await currentHours(wo.id)), /permission/);
+    await service.approveJobCardClosure(admin, wo.id, undefined, await currentHours(wo.id));
     const t = await timingOf(wo.id);
     assert.equal(t.completedText, before.completedText);
     assert.equal(t.durationText, before.durationText);

@@ -11,6 +11,7 @@ import {
 } from "@/app/actions/work-time-corrections";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SessionHistoryModal } from "@/components/work-orders/session-history-modal";
+import { ManagerHoursDialog } from "@/components/work-orders/manager-hours-dialog";
 import {
   timeDangerButton,
   timeDangerConfirmButton,
@@ -175,8 +176,10 @@ export function TimeCorrectionsPanel({
   const mayEdit = Boolean(edit && (edit.isManager || edit.canRequestCorrection));
   function editLabel(c: TimeCorrectionView): string | null {
     if (!mayEdit || !c.sessionId || !newestForSession.has(c.id) || c.status === "Pending") return null;
-    // While closure is requested manual hours are locked (Return for
-    // Correction); only the Manager's Correct Time on timer periods remains.
+    // The Manager sets the hours directly (Manager Working Hours), also
+    // while closure is requested.
+    if (edit?.isManager) return c.sessionStatus === "Completed" || c.sessionStatus === "Paused" ? "Edit Hours" : null;
+    // Data Entry: manual hours locked while closure is requested.
     if (c.sessionIsManual) return c.sessionStatus === "Completed" && !edit?.closureRequested ? "Edit Hours" : null;
     if (edit?.closureRequested && !edit.isManager) return null;
     return c.sessionStatus === "Completed" || c.sessionStatus === "Paused" ? "Correct Time" : null;
@@ -197,6 +200,54 @@ export function TimeCorrectionsPanel({
         {corrections.map((c) => {
           const status = STATUS_LABEL[c.status];
           const manual = c.kind === "manual_entry";
+          if (c.kind === "manager_adjustment") {
+            const added = c.originalMinutes === null;
+            const label = editLabel(c);
+            return (
+              <article key={c.id} className="rounded-md border border-[#E5E7EB] bg-white p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-black text-[#111827]">{c.workerName}</p>
+                  <div className="flex flex-wrap gap-1">
+                    <StatusBadge label="Manager Adjustment" tone="blue" />
+                    <StatusBadge label={status.label} tone={status.tone} />
+                  </div>
+                </div>
+                <p className="mt-2 text-sm text-[#111827]">
+                  {added ? (
+                    <>
+                      Hours added: <strong>{formatDurationMinutes(c.correctedMinutes)}</strong> on {formatKuwaitMoment(c.correctedStart, false)}
+                    </>
+                  ) : (
+                    <>
+                      Hours: {formatDurationMinutes(c.originalMinutes ?? 0)} → <strong>{formatDurationMinutes(c.correctedMinutes)}</strong> (
+                      {signedDuration(c.correctedMinutes - (c.originalMinutes ?? 0))})
+                    </>
+                  )}
+                  {c.costImpact ? (
+                    <span className="text-[#4B5563]">
+                      {" "}· Labor cost {added ? "+" : `${c.costImpact.originalAmount.toFixed(3)} → `}
+                      {c.costImpact.correctedAmount.toFixed(3)} KWD
+                    </span>
+                  ) : null}
+                </p>
+                <p className="mt-1 text-xs text-[#6B7280]">
+                  Set by {c.requestedByName} on {formatKuwaitDateTime(c.requestedAt)}
+                </p>
+                {label ? (
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      className={timeEditButton}
+                      onClick={() => setSessionsFor({ workerAssignmentId: c.workerAssignmentId, workerName: c.workerName, sessionId: c.sessionId! })}
+                    >
+                      <Pencil className={timeIcon} aria-hidden="true" />
+                      {label}
+                    </button>
+                  </div>
+                ) : null}
+              </article>
+            );
+          }
           return (
             <article key={c.id} className="rounded-md border border-[#E5E7EB] bg-white p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -284,7 +335,16 @@ export function TimeCorrectionsPanel({
           );
         })}
       </div>
-      {sessionsFor && edit ? (
+      {sessionsFor && edit?.isManager ? (
+        <ManagerHoursDialog
+          workerAssignmentId={sessionsFor.workerAssignmentId}
+          workerName={sessionsFor.workerName}
+          jobCardNumber={edit.jobCardNumber}
+          focusSessionId={sessionsFor.sessionId}
+          onClose={() => setSessionsFor(null)}
+          onSaved={() => router.refresh()}
+        />
+      ) : sessionsFor && edit ? (
         <SessionHistoryModal
           workerAssignmentId={sessionsFor.workerAssignmentId}
           workerName={sessionsFor.workerName}

@@ -320,7 +320,8 @@ export function WorkerActivityDetailModal({
                           className={timeEditButton}
                         >
                           <Pencil className={timeIcon} aria-hidden />
-                          {s.isManualEntry ? "Edit Hours" : "Correct Time"}
+                          {/* Opens the Manager's Edit Hours for this period. */}
+                          Edit Hours
                         </button>
                       ) : null}
                     </div>

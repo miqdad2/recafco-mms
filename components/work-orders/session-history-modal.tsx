@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState, useActionState } from "react";
-import { AlertCircle, Check, Loader2, Pencil, X, XCircle } from "lucide-react";
+import { AlertCircle, Check, History, Loader2, Pencil, X, XCircle } from "lucide-react";
 
 import { getSessionsForAssignmentAction, editWorkSessionAction, cancelWorkSessionAction, type WorkSessionState } from "@/app/actions/work-sessions";
 import { CorrectTimeForm } from "@/components/work-orders/correct-time-form";
 import { ManualWorkTimeForm } from "@/components/work-orders/manual-work-time-form";
+import { ManagerHoursDialog, sourceName } from "@/components/work-orders/manager-hours-dialog";
+import { OVERLAP_WARNING } from "@/lib/work-orders/manager-hours-rules";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { dispatchActionToast } from "@/lib/action-messages";
 import { formatDurationMinutes, formatKuwaitDateTime, formatKuwaitMoment, parseKuwaitInputValue, toKuwaitInputValue } from "@/lib/format/kuwait-time";
@@ -18,7 +20,7 @@ import {
   timeIcon,
   timeSaveButton,
 } from "@/components/work-orders/work-time-action-styles";
-import { isUnusuallyLongPeriod, periodMinutes, workPeriodSource } from "@/lib/work-orders/work-time-correction-rules";
+import { isUnusuallyLongPeriod, periodMinutes } from "@/lib/work-orders/work-time-correction-rules";
 import type { SessionRow } from "@/lib/work-orders/work-session-totals";
 
 const inp =
@@ -226,7 +228,10 @@ export function SessionHistoryModal({
   closureRequested?: boolean;
 }) {
   const [sessions, setSessions] = useState<SessionRow[] | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(initialEditSessionId ?? null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  // Manager Working Hours: Edit Hours opens the worker's hours at this line.
+  const [managerHoursFocus, setManagerHoursFocus] = useState<string | null>(null);
+  const [historyId, setHistoryId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [correctingId, setCorrectingId] = useState<string | null>(null);
   // Change Manual Time (manual entries): Data Entry, or the Manager.
@@ -247,15 +252,14 @@ export function SessionHistoryModal({
       routedInitial.current = true;
       const target = rows.find((r) => r.id === initialEditSessionId);
       if (!target) return;
-      if (target.is_manual_entry && closureRequested) {
-        // Locked until the closure is returned for correction.
-        setEditingId(null);
+      if (isManager) {
+        // The Manager sets the hours directly — also while closure is requested.
+        if (target.status !== "Active" && target.status !== "Cancelled") setManagerHoursFocus(target.id);
       } else if (target.is_manual_entry) {
-        setEditingId(null);
-        if (canChangeManual && target.status === "Completed" && !target.pending_correction) setChangingManual(target);
-      } else if (!isManager) {
-        setEditingId(null);
-        if (canRequestCorrection && !closureRequested) setCorrectingId(target.id);
+        // Data Entry: locked while closure is requested.
+        if (!closureRequested && canChangeManual && target.status === "Completed" && !target.pending_correction) setChangingManual(target);
+      } else if (canRequestCorrection && !closureRequested) {
+        setCorrectingId(target.id);
       }
     });
     return () => {
@@ -265,6 +269,7 @@ export function SessionHistoryModal({
 
   function afterChange() {
     setEditingId(null);
+    setManagerHoursFocus(null);
     setCancellingId(null);
     setCorrectingId(null);
     setChangingManual(null);
@@ -290,147 +295,173 @@ export function SessionHistoryModal({
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-6 py-4">
+          <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
             {sessions === null ? (
               <p className="text-sm text-[#9CA3AF]">Loading…</p>
             ) : sessions.length === 0 ? (
               <p className="text-sm text-[#9CA3AF]">No sessions yet.</p>
             ) : (
               <div className="space-y-2">
-                {sessions.map((s) => (
-                  <div key={s.id} className="rounded-md border border-[#E5E7EB] p-3 text-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold text-[#111827]">
-                          {formatKuwaitMoment(s.started_at, s.start_time_known)}
-                          {s.stopped_at || s.paused_at
-                            ? ` → ${formatKuwaitMoment(s.stopped_at ?? s.paused_at!, s.end_time_known)}`
-                            : " → (in progress)"}
-                        </p>
-                        <p className="text-xs text-[#6B7280]">
-                          {s.period_is_span ? "Hours worked: " : ""}
-                          {formatDurationMinutes(s.duration_minutes)}
-                          {s.is_manual_entry && s.entered_by_name ? ` — entered by ${s.entered_by_name} on ${formatKuwaitDateTime(s.created_at)}` : ""}
-                          {canViewCosts ? ` — ${s.calculated_amount.toFixed(3)} KWD` : ""}
-                        </p>
+                {sessions.map((s) => {
+                  const source = sourceName(s);
+                  const recorded = s.original_duration_minutes ?? s.duration_minutes;
+                  const end = s.stopped_at ?? s.paused_at;
+                  const open = s.status !== "Active" && s.status !== "Cancelled";
+                  const hasHistory = Boolean(s.notes || s.correction_reason || s.original_started_at || s.entered_by_name);
+                  const showingHistory = historyId === s.id;
+                  // Data Entry keeps its own rules (reason required; locked while closure is requested).
+                  const deEditHours = !isManager && !closureRequested && canRequestCorrection && s.is_manual_entry && s.status === "Completed" && !s.pending_correction;
+                  const deCorrect =
+                    !isManager && !closureRequested && canRequestCorrection && !s.is_manual_entry && (s.status === "Completed" || s.status === "Paused") && !s.pending_correction;
+                  const busy = editingId === s.id || cancellingId === s.id || correctingId === s.id;
+                  return (
+                    <div key={s.id} className={`rounded-md border p-3 text-sm ${s.status === "Cancelled" ? "border-[#E5E7EB] bg-gray-50" : "border-[#E5E7EB]"}`}>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[#111827]">
+                            {formatKuwaitMoment(s.started_at, s.start_time_known)}
+                            {end ? ` → ${formatKuwaitMoment(end, s.end_time_known)}` : " → (in progress)"}
+                          </p>
+                          <p className="mt-0.5 text-[#374151]">
+                            {recorded !== s.duration_minutes ? (
+                              <>
+                                Recorded: {formatDurationMinutes(recorded)} · Effective: <strong className="text-[#111827]">{formatDurationMinutes(s.duration_minutes)}</strong>
+                              </>
+                            ) : (
+                              <>
+                                Hours: <strong className="text-[#111827]">{formatDurationMinutes(s.duration_minutes)}</strong>
+                              </>
+                            )}
+                            {canViewCosts ? <span className="text-[#6B7280]"> · {s.calculated_amount.toFixed(3)} KWD</span> : null}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <StatusBadge label={source} tone={source === "System" ? "gray" : "blue"} />
+                          <StatusBadge label={s.status} tone={statusTone(s.status)} />
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        {(() => {
-                          const source = workPeriodSource(s);
-                          return <StatusBadge label={source} tone={source === "System Recorded" ? "gray" : "blue"} />;
-                        })()}
-                        <StatusBadge label={s.status} tone={statusTone(s.status)} />
-                      </div>
-                    </div>
-                    {s.notes && <p className="mt-1 text-xs text-[#4B5563]">Note: {s.notes}</p>}
-                    {s.possible_conflicts.length ? (
-                      // Hours over dates cannot be checked hour by hour — a
-                      // note for the Manager's review, not an error.
-                      <p className="mt-1 text-xs text-[#1D4ED8]">
-                        Other work of this worker is recorded in these dates (Job Card {[...new Set(s.possible_conflicts)].join(", ")}). Please check the hours do not overlap.
-                      </p>
-                    ) : null}
-                    {s.correction_reason && (
-                      <p className="mt-1 text-xs text-amber-700">
-                        Corrected{s.edited_by_name ? ` by ${s.edited_by_name}` : ""}: {s.correction_reason}
-                      </p>
-                    )}
-                    {s.original_started_at ? (
-                      <p className="mt-1 text-xs text-[#4B5563]">
-                        System recorded: {formatKuwaitDateTime(s.original_started_at)} → {formatKuwaitDateTime(s.original_ended_at)} (
-                        {formatDurationMinutes(s.original_duration_minutes ?? 0)})
-                      </p>
-                    ) : null}
-                    {s.pending_correction ? (
-                      <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-                        <p className="font-bold">Older correction waiting for the Manager&apos;s decision</p>
-                        <p className="mt-0.5">
-                          Corrected: {formatKuwaitDateTime(s.pending_correction.corrected_started_at)} →{" "}
-                          {formatKuwaitDateTime(s.pending_correction.corrected_ended_at)} (
-                          {formatDurationMinutes(s.pending_correction.corrected_duration_minutes)}) — sent by {s.pending_correction.requested_by_name}
+                      {s.possible_conflicts.length ? (
+                        <p className="mt-1.5 text-sm font-semibold text-amber-800">
+                          {OVERLAP_WARNING} (Job Card {[...new Set(s.possible_conflicts)].join(", ")})
                         </p>
-                        <p className="mt-0.5">The system time above is used until the Manager approves.</p>
-                      </div>
-                    ) : null}
-                    {canRequestCorrection && s.status === "Active" ? (
-                      <p className="mt-2 text-xs font-semibold text-amber-700">Pause or finish the work before correcting this time.</p>
-                    ) : null}
-                    {(() => {
-                      // One edit action per session (same rules as before):
-                      //   manual entry → Edit Hours (the manual-time form);
-                      //   timer period → Correct Time (the Manager's direct
-                      //   correction, or Data Entry's for a non-Manager).
-                      // Cancel Session (Manager) stays apart, in red.
-                      if (s.status === "Active" || s.status === "Cancelled") return null;
-                      if (editingId === s.id || cancellingId === s.id || correctingId === s.id) return null;
-                      const editHours = !closureRequested && canChangeManual && s.is_manual_entry && s.status === "Completed" && !s.pending_correction;
-                      const manualLocked = closureRequested && s.is_manual_entry;
-                      const managerCorrect = isManager && !s.period_is_span && !editHours && !manualLocked;
-                      const requestCorrect =
-                        !closureRequested && !isManager && canRequestCorrection && !s.is_manual_entry && (s.status === "Completed" || s.status === "Paused") && !s.pending_correction;
-                      if (!editHours && !managerCorrect && !requestCorrect && !isManager) return null;
-                      return (
+                      ) : null}
+                      {s.pending_correction ? (
+                        <div className="mt-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+                          <p className="font-bold">Older correction waiting for the Manager&apos;s decision</p>
+                          <p className="mt-0.5">
+                            Corrected: {formatKuwaitDateTime(s.pending_correction.corrected_started_at)} →{" "}
+                            {formatKuwaitDateTime(s.pending_correction.corrected_ended_at)} (
+                            {formatDurationMinutes(s.pending_correction.corrected_duration_minutes)}) — sent by {s.pending_correction.requested_by_name}
+                          </p>
+                          <p className="mt-0.5">The system time above is used until the Manager approves.</p>
+                        </div>
+                      ) : null}
+                      {s.status === "Active" && (isManager || canRequestCorrection) ? (
+                        <p className="mt-2 text-sm font-semibold text-amber-700">Pause or finish the timer to change these hours.</p>
+                      ) : null}
+
+                      {!busy && (open || hasHistory) ? (
                         <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[#F3F4F6] pt-3">
-                          {manualLocked && isManager ? (
-                            <p className="w-full text-sm font-semibold text-amber-800">
-                              To change these hours, select Return for Correction.
-                            </p>
+                          {isManager && open ? (
+                            <button type="button" onClick={() => setManagerHoursFocus(s.id)} className={timeEditButton}>
+                              <Pencil className={timeIcon} aria-hidden />
+                              Edit Hours
+                            </button>
                           ) : null}
-                          {editHours ? (
+                          {deEditHours ? (
                             <button type="button" onClick={() => setChangingManual(s)} className={timeEditButton}>
                               <Pencil className={timeIcon} aria-hidden />
                               Edit Hours
                             </button>
                           ) : null}
-                          {managerCorrect ? (
-                            <button type="button" onClick={() => setEditingId(s.id)} className={timeEditButton}>
-                              <Pencil className={timeIcon} aria-hidden />
-                              Correct Time
-                            </button>
-                          ) : null}
-                          {requestCorrect ? (
+                          {deCorrect ? (
                             <button type="button" onClick={() => setCorrectingId(s.id)} className={timeEditButton}>
                               <Pencil className={timeIcon} aria-hidden />
                               Correct Time
                             </button>
                           ) : null}
-                          {isManager ? (
+                          {hasHistory ? (
+                            <button
+                              type="button"
+                              onClick={() => setHistoryId(showingHistory ? null : s.id)}
+                              aria-expanded={showingHistory}
+                              className={timeDismissButton}
+                            >
+                              <History className={timeIcon} aria-hidden />
+                              {showingHistory ? "Hide History" : "View History"}
+                            </button>
+                          ) : null}
+                          {isManager && open ? (
                             <button type="button" onClick={() => setCancellingId(s.id)} className={`${timeDangerButton} sm:ml-auto`}>
                               <XCircle className={timeIcon} aria-hidden />
                               Cancel Session
                             </button>
                           ) : null}
                         </div>
-                      );
-                    })()}
-                    {canRequestCorrection && correctingId === s.id ? (
-                      <CorrectTimeForm session={s} workerName={workerName} jobCardNumber={jobCardNumber} onDone={afterChange} />
-                    ) : null}
+                      ) : null}
 
-                    {isManager && s.status === "Active" && (
-                      // Task 4 — an explicit message instead of silently
-                      // hiding the buttons, so the Manager understands why
-                      // this session can't be corrected yet.
-                      <p className="mt-2 text-xs font-semibold text-amber-700">Stop or pause this session before correction.</p>
-                    )}
-                    {isManager && editingId === s.id && (
-                      <EditSessionForm
-                        session={s}
-                        workerName={workerName}
-                        jobCardNumber={jobCardNumber}
-                        assetLabel={assetLabel}
-                        canViewCosts={canViewCosts}
-                        onDone={afterChange}
-                      />
-                    )}
-                    {isManager && cancellingId === s.id && <CancelSessionForm session={s} onDone={afterChange} />}
-                  </div>
-                ))}
+                      {showingHistory ? (
+                        <div className="mt-3 space-y-1 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3 text-xs text-[#4B5563]">
+                          {s.is_manual_entry && s.entered_by_name ? (
+                            <p>
+                              Entered by {s.entered_by_name} on {formatKuwaitDateTime(s.created_at)}
+                            </p>
+                          ) : null}
+                          {s.notes ? <p>Note: {s.notes}</p> : null}
+                          {s.correction_reason ? (
+                            <p>
+                              Last changed{s.edited_by_name ? ` by ${s.edited_by_name}` : ""}: {s.correction_reason}
+                            </p>
+                          ) : null}
+                          {s.original_started_at ? (
+                            <p>
+                              First recorded: {formatKuwaitMoment(s.original_started_at, s.start_time_known)} → {formatKuwaitMoment(s.original_ended_at, s.end_time_known)} (
+                              {formatDurationMinutes(s.original_duration_minutes ?? 0)})
+                            </p>
+                          ) : null}
+                          {isManager && open && !s.is_manual_entry && !s.period_is_span ? (
+                            <div className="pt-2">
+                              <button type="button" onClick={() => setEditingId(s.id)} className={timeDismissButton}>
+                                <Pencil className={timeIcon} aria-hidden />
+                                Change start / stop times
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {canRequestCorrection && correctingId === s.id ? (
+                        <CorrectTimeForm session={s} workerName={workerName} jobCardNumber={jobCardNumber} onDone={afterChange} />
+                      ) : null}
+                      {isManager && editingId === s.id && (
+                        <EditSessionForm
+                          session={s}
+                          workerName={workerName}
+                          jobCardNumber={jobCardNumber}
+                          assetLabel={assetLabel}
+                          canViewCosts={canViewCosts}
+                          onDone={afterChange}
+                        />
+                      )}
+                      {isManager && cancellingId === s.id && <CancelSessionForm session={s} onDone={afterChange} />}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
       </div>
+      {managerHoursFocus ? (
+        <ManagerHoursDialog
+          workerAssignmentId={workerAssignmentId}
+          workerName={workerName}
+          jobCardNumber={jobCardNumber ?? null}
+          focusSessionId={managerHoursFocus}
+          onClose={() => setManagerHoursFocus(null)}
+          onSaved={afterChange}
+        />
+      ) : null}
       {changingManual ? (
         <ManualWorkTimeForm
           workerAssignmentId={workerAssignmentId}

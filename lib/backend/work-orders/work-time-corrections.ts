@@ -276,6 +276,8 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
           duration_minutes: check.durationMinutes,
           calculated_amount: computeAmount(check.durationMinutes, Number(session.hourly_rate_snapshot)),
           correction_reason: reason,
+          // Hours recomputed from the corrected times: no longer a Manager Adjustment.
+          duration_source: "recorded",
           edited_by: context.userId,
           updated_at: now,
         },
@@ -573,6 +575,8 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
           end_time_known: check.endTimeKnown,
           period_is_span: check.isSpan,
           correction_reason: reason,
+          // Hours recomputed from the corrected times: no longer a Manager Adjustment.
+          duration_source: "recorded",
           edited_by: context.userId,
           updated_at: now,
         },
@@ -778,6 +782,7 @@ export async function approveWorkTimeCorrection(context: CurrentUserContext, inp
         duration_minutes: durationMinutes,
         calculated_amount: computeAmount(durationMinutes, Number(session.hourly_rate_snapshot)),
         correction_reason: c.reason,
+        duration_source: "recorded",
         edited_by: context.userId,
         updated_at: now,
       },
@@ -891,7 +896,8 @@ async function afterReview(context: CurrentUserContext, result: ReviewResult, de
 
 export type TimeCorrectionView = {
   id: string;
-  kind: "correction" | "manual_entry";
+  // manager_adjustment: hours set directly by the Manager (manager-work-hours.ts).
+  kind: "correction" | "manual_entry" | "manager_adjustment";
   // The period it changed / created (null for a manual entry not yet approved).
   sessionId: string | null;
   workerAssignmentId: string;
@@ -945,7 +951,8 @@ export async function getTimeCorrectionsForWorkOrder(
     },
   });
   return rows.map((r) => {
-    const kind: TimeCorrectionView["kind"] = r.entry_kind === "manual_entry" ? "manual_entry" : "correction";
+    const kind: TimeCorrectionView["kind"] =
+      r.entry_kind === "manual_entry" ? "manual_entry" : r.entry_kind === "manager_adjustment" ? "manager_adjustment" : "correction";
     // The rate the period is (or will be) priced at: the period's own frozen
     // snapshot, or for a waiting manual entry the assignment's snapshot.
     const rate = Number(r.work_session?.hourly_rate_snapshot ?? r.worker_assignment?.hourly_rate_snapshot ?? 0);

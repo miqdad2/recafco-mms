@@ -55,6 +55,9 @@ type WorkflowActionsProps = {
   workCompletedEntry?: string | null;
   // Help under that field (job-card-timing.ts workCompletedHelp).
   workCompletedHelpText?: string;
+  // Worker-time fingerprint of the hours this page shows; sent with Approve
+  // Closure / Close Job Card so a stale page can never close (server check).
+  timeFingerprint?: string | null;
 };
 
 function can(context: CurrentUserContext, permission: PermissionKey) {
@@ -142,6 +145,7 @@ export function WorkflowActions({
   hideApproveClosureForm = false,
   workCompletedEntry = null,
   workCompletedHelpText = "",
+  timeFingerprint = null,
 }: WorkflowActionsProps) {
   const canSubmit  = can(context, "work_orders.manage") && status === "Created";
   const canApprove = can(context, "work_orders.approve") && status === "Under Review" && !hasPendingCorrection;
@@ -265,6 +269,7 @@ export function WorkflowActions({
         {showApproveClosureForm ? (
           <form action={approveJobCardClosureAction} className="space-y-2">
             <input type="hidden" name="work_order_id" value={workOrderId} />
+            <input type="hidden" name="time_fingerprint" value={timeFingerprint ?? ""} />
             <textarea
               className="focus-ring min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
               name="comments"
@@ -281,6 +286,7 @@ export function WorkflowActions({
         {canClose ? (
           <form action={closeWorkOrderAction} className="space-y-2">
             <input type="hidden" name="work_order_id" value={workOrderId} />
+            <input type="hidden" name="time_fingerprint" value={timeFingerprint ?? ""} />
             <textarea
               className="focus-ring min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
               name="comments"

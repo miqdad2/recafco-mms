@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import Link from "next/link";
 import { Boxes, CheckCircle2, ClipboardList, Plus, Printer, ShoppingCart, Wrench } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -725,9 +726,12 @@ export default async function PartsRequestsPage({
       })
     : null;
 
+  // Close Job Card's stale-hours check (read with the rest of the preview).
+  const previewTimeFingerprint = previewWO ? await getWorkTimeFingerprint(prisma, previewWO.id) : null;
   const drawerData: QuickViewData | null = previewWO
     ? {
         id: previewWO.id,
+        timeFingerprint: previewTimeFingerprint,
         work_order_number: previewWO.work_order_number,
         status: previewWO.status,
         displayStatus: displaySimplifiedStatus(previewWO.status),

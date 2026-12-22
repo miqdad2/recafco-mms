@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Check, CheckCircle2, FileText, Loader2, Pencil, RotateCcw, XCircle } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, FileText, Loader2, Pencil, Plus, RotateCcw, XCircle } from "lucide-react";
 import { timeDismissButton, timeEditButton, timeIcon, timeSaveButton } from "@/components/work-orders/work-time-action-styles";
 
 // Return for Correction keeps its existing amber look, at the same 44 px size.
@@ -16,7 +16,8 @@ import { getClosureReviewDetailAction, type ClosureReviewDetail, type ClosureRev
 import { getSessionsForAssignmentAction } from "@/app/actions/work-sessions";
 import { approveJobCardClosureModalAction, returnJobCardClosureModalAction } from "@/app/actions/workflow";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
-import { SessionHistoryModal } from "@/components/work-orders/session-history-modal";
+import { ManagerHoursDialog } from "@/components/work-orders/manager-hours-dialog";
+import { OVERLAP_WARNING } from "@/lib/work-orders/manager-hours-rules";
 import { AttachmentPreviewModal } from "@/components/dashboard/attachment-preview-modal";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { dispatchActionToast } from "@/lib/action-messages";
@@ -67,7 +68,8 @@ function formatSessionTime(iso: string | null, timeKnown = true): string {
 }
 
 // Plain source labels for the Manager — informative, not alarming.
-function sourceLabel(s: SessionRow): "System Recorded" | "Manually Entered" | "Manually Corrected" {
+function sourceLabel(s: SessionRow): "System Recorded" | "Manually Entered" | "Manually Corrected" | "Manager Adjustment" {
+  if (s.duration_source === "manager_adjustment") return "Manager Adjustment";
   if (s.is_manual_entry) return "Manually Entered";
   return s.original_started_at ? "Manually Corrected" : "System Recorded";
 }
@@ -78,9 +80,11 @@ function hoursBySource(sessions: SessionRow[]) {
   const live = sessions.filter((s) => s.status !== "Cancelled");
   const sum = (rows: SessionRow[]) => rows.reduce((t, s) => t + s.duration_minutes, 0);
   return {
-    system: sum(live.filter((s) => sourceLabel(s) === "System Recorded")),
+    // By where the period came from (a Manager Adjustment of a timer period
+    // counts as corrected), so the three always add up to the total.
+    system: sum(live.filter((s) => !s.is_manual_entry && !s.original_started_at)),
     manual: sum(live.filter((s) => s.is_manual_entry)),
-    corrected: sum(live.filter((s) => sourceLabel(s) === "Manually Corrected")),
+    corrected: sum(live.filter((s) => !s.is_manual_entry && s.original_started_at)),
     effective: sum(live),
     // Which kinds of periods exist (a 0-minute timer period still counts as "timer used").
     timerPeriods: live.filter((s) => !s.is_manual_entry).length,
@@ -118,12 +122,10 @@ function SessionTable({
   sessions,
   canViewCosts,
   loading,
-  onCorrect,
 }: {
   sessions: SessionRow[] | null;
   canViewCosts: boolean;
   loading: boolean;
-  onCorrect: (sessionId: string) => void;
 }) {
   // Closure Review Cleanup Unit 10G.25, Task 5: session rows bumped from
   // text-[11px]/text-[10px] to text-sm/text-xs with more padding/gap — same
@@ -136,7 +138,6 @@ function SessionTable({
   return (
     <div className="mt-2 space-y-1.5">
       {sessions.map((s) => {
-        const canCorrect = s.status !== "Active" && s.status !== "Cancelled";
         return (
           <div key={s.id} className="rounded-md border border-[#F3F4F6] bg-white px-3 py-2 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -164,17 +165,6 @@ function SessionTable({
                   </>
                 ) : null}
               </span>
-              {canCorrect && s.is_manual_entry ? (
-                <span className="text-sm font-semibold text-amber-800">To change these hours, select Return for Correction.</span>
-              ) : canCorrect ? (
-                // Timer periods: the Manager's Correct Time, as before.
-                // Manual entries are locked while closure is requested
-                // (note above): Return for Correction, then Edit Hours.
-                <button type="button" onClick={() => onCorrect(s.id)} className={timeEditButton}>
-                  <Pencil className={timeIcon} aria-hidden />
-                  Correct Time
-                </button>
-              ) : null}
             </div>
             {s.is_manual_entry ? (
               <p className="mt-1 text-xs text-[#4B5563]">
@@ -193,7 +183,7 @@ function SessionTable({
             {enteredReason(s) ? <p className="mt-1 text-xs text-[#374151]">Reason: {enteredReason(s)}</p> : null}
             {s.possible_conflicts.length ? (
               <p className="mt-1 text-xs text-[#1D4ED8]">
-                Possible overlap: other work of this worker is recorded in these dates (Job Card {[...new Set(s.possible_conflicts)].join(", ")}). The hours cannot be checked hour by hour — please confirm them.
+                {OVERLAP_WARNING} (Job Card {[...new Set(s.possible_conflicts)].join(", ")})
               </p>
             ) : null}
           </div>
@@ -208,13 +198,14 @@ function WorkerReviewCard({
   canViewCosts,
   sessions,
   sessionsLoading,
-  onCorrect,
+  onEditHours,
 }: {
   worker: ClosureReviewWorker;
   canViewCosts: boolean;
   sessions: SessionRow[] | null;
   sessionsLoading: boolean;
-  onCorrect: (workerAssignmentId: string, sessionId: string) => void;
+  // Manager Working Hours: set this worker's hours here, without returning the closure.
+  onEditHours: () => void;
 }) {
   return (
     <div className="rounded-md border border-[#E5E7EB] bg-white p-3.5">
@@ -231,10 +222,16 @@ function WorkerReviewCard({
             else — by the time a Job Card reaches this review, every worker
             here should already read "Finished" (closure is now gated on
             it), not the raw, now-inconsistent session status "Completed". */}
-        <StatusBadge
-          label={deriveSimpleWorkerState(worker.assignmentStatus, worker.status)}
-          tone={simpleWorkerStateTone(deriveSimpleWorkerState(worker.assignmentStatus, worker.status))}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge
+            label={deriveSimpleWorkerState(worker.assignmentStatus, worker.status)}
+            tone={simpleWorkerStateTone(deriveSimpleWorkerState(worker.assignmentStatus, worker.status))}
+          />
+          <button type="button" onClick={onEditHours} className={timeEditButton}>
+            {worker.sessionsCount > 0 ? <Pencil className={timeIcon} aria-hidden /> : <Plus className={timeIcon} aria-hidden />}
+            {worker.sessionsCount > 0 ? "Edit Hours" : "Add Hours"}
+          </button>
+        </div>
       </div>
       {/* Unit 10G.21, Task 6 (data/logic unchanged this unit — Task 4 of
           10G.25 keeps this exact block): Estimated/Actual/Variance/Status —
@@ -336,7 +333,6 @@ function WorkerReviewCard({
         sessions={sessions}
         canViewCosts={canViewCosts}
         loading={sessionsLoading}
-        onCorrect={(sessionId) => onCorrect(worker.workerAssignmentId, sessionId)}
       />
     </div>
   );
@@ -368,7 +364,7 @@ export function ClosureReviewModal({
   const [detail, setDetail] = useState<ClosureReviewDetail | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [sessionsByWorker, setSessionsByWorker] = useState<Map<string, SessionRow[]>>(new Map());
-  const [sessionsFor, setSessionsFor] = useState<{ workerAssignmentId: string; workerName: string; sessionId: string } | null>(null);
+  const [hoursFor, setHoursFor] = useState<{ workerAssignmentId: string; workerName: string } | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   // Closure Review Cleanup and Attachment Preview Unit 10G.25, Task 7: which
   // attachment's preview modal is open, if any — stacks above this popup
@@ -452,9 +448,12 @@ export function ClosureReviewModal({
       const form = new FormData();
       form.set("work_order_id", detail.id);
       form.set("comments", managerNote.trim());
+      form.set("time_fingerprint", detail.timeFingerprint);
       const result = await approveJobCardClosureModalAction(null, form);
       if (!result?.ok) {
         setApproveError(result?.error ?? "Failed to approve closure.");
+        // Hours changed since this review was opened: show the latest now.
+        if (/working hours have changed/i.test(result?.error ?? "")) refetch();
         return;
       }
       dispatchActionToast({ tone: "success", title: "Job Card Closed", description: `${detail.workOrderNumber ?? "Job Card"} has been closed.` });
@@ -490,25 +489,6 @@ export function ClosureReviewModal({
     } finally {
       setIsReturning(false);
     }
-  }
-
-  if (sessionsFor) {
-    return (
-      <SessionHistoryModal
-        workerAssignmentId={sessionsFor.workerAssignmentId}
-        workerName={sessionsFor.workerName}
-        isManager
-        closureRequested
-        canViewCosts={detail?.canViewCosts ?? false}
-        initialEditSessionId={sessionsFor.sessionId}
-        jobCardNumber={detail?.workOrderNumber ?? null}
-        assetLabel={detail?.assetLabel ?? null}
-        onClose={() => {
-          setSessionsFor(null);
-          refetch();
-        }}
-      />
-    );
   }
 
   if (loadError) {
@@ -616,7 +596,7 @@ export function ClosureReviewModal({
                   canViewCosts={detail.canViewCosts}
                   sessions={sessionsByWorker.get(w.workerAssignmentId) ?? null}
                   sessionsLoading={sessionsLoading}
-                  onCorrect={(workerAssignmentId, sessionId) => setSessionsFor({ workerAssignmentId, workerName: w.name, sessionId })}
+                  onEditHours={() => setHoursFor({ workerAssignmentId: w.workerAssignmentId, workerName: w.name })}
                 />
               ))}
             </div>
@@ -969,6 +949,16 @@ export function ClosureReviewModal({
           AttachmentPreviewModal's own doc comment for the z-index/stacking
           rationale. */}
       {previewAttachment ? <AttachmentPreviewModal attachment={previewAttachment} onClose={() => setPreviewAttachment(null)} /> : null}
+      {hoursFor ? (
+        <ManagerHoursDialog
+          workerAssignmentId={hoursFor.workerAssignmentId}
+          workerName={hoursFor.workerName}
+          jobCardNumber={detail?.workOrderNumber ?? null}
+          onClose={() => setHoursFor(null)}
+          // The review shows the new totals (and a new fingerprint) at once.
+          onSaved={refetch}
+        />
+      ) : null}
     </>
   );
 }

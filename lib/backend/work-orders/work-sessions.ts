@@ -638,6 +638,8 @@ export async function editWorkSession(context: CurrentUserContext, input: EditWo
         duration_minutes: durationMinutes,
         calculated_amount: calculatedAmount,
         correction_reason: reason,
+        // Hours recomputed from the corrected times: no longer a Manager Adjustment.
+        duration_source: "recorded",
         edited_by: context.userId,
       },
     });

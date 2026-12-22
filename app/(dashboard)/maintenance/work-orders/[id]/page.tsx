@@ -69,6 +69,7 @@ import {
   canReviewTimeCorrection,
   getTimeCorrectionsForWorkOrder,
 } from "@/lib/backend/work-orders/work-time-corrections";
+import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import { formatDurationMinutes, formatKuwaitDateTime } from "@/lib/format/kuwait-time";
 import { JobCardTabHashRedirect } from "@/components/work-orders/job-card-tab-hash-redirect";
 import {
@@ -342,6 +343,10 @@ export default async function WorkOrderDetailPage({
     ? `/store/parts-requests/${activeMaterialsRequest.id}`
     : `/store/parts-requests/new?repair_order_id=${wo.id}`;
 
+  // Worker-time fingerprint for Approve Closure / Close Job Card — read BEFORE
+  // the hours below, so a change in between makes it stale (closure refused)
+  // rather than approving hours this page never showed.
+  const timeFingerprint = await getWorkTimeFingerprint(prisma, wo.id);
   const [auditLogs, partsRequestAuditLogs, offlineMovements, pendingClarification, materialFulfillment, laborSummary] = await Promise.all([
     prisma.audit_logs.findMany({
       where: { entity_type: "work_order", entity_id: wo.id },
@@ -994,6 +999,7 @@ export default async function WorkOrderDetailPage({
             <AttachmentDecision parent={wo.id}>
             <WorkflowActions
               section="status"
+              timeFingerprint={timeFingerprint}
               workOrderId={wo.id}
               status={wo.status}
               context={context}
@@ -2010,6 +2016,7 @@ export default async function WorkOrderDetailPage({
                     <AttachmentDecision parent={wo.id}>
                     <WorkflowActions
                       section="closure"
+                      timeFingerprint={timeFingerprint}
                       workCompletedEntry={suggestedWorkCompleted(jobCardTiming)}
                       workCompletedHelpText={workCompletedHelp(jobCardTiming)}
                       workOrderId={wo.id}

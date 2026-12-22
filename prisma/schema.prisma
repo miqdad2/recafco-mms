@@ -1522,6 +1522,10 @@ model WorkOrderWorkSession {
   start_time_known          Boolean   @default(true)
   end_time_known            Boolean   @default(true)
   period_is_span            Boolean   @default(false)
+  // Manager Working Hours (migration 20261222000000): 'recorded' or
+  // 'manager_adjustment' (duration_minutes set by a Manager; the times stay
+  // as recorded, the first values in original_*).
+  duration_source           String    @default("recorded")
   created_at                DateTime  @default(now()) @db.Timestamptz(6)
   updated_at                DateTime  @default(now()) @db.Timestamptz(6)
 

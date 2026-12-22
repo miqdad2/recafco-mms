@@ -29,6 +29,9 @@ if (!/test/i.test(dbName)) {
 const { prisma } = await import("@/lib/db/prisma");
 const requirements = await import("@/lib/backend/work-orders/closure-requirements");
 const service = await import("@/lib/backend/work-orders/service");
+const { getWorkTimeFingerprint } = await import("@/lib/backend/work-orders/manager-work-hours");
+// Closing needs the fingerprint of the hours being approved (stale-hours check).
+const currentHours = async (id: string) => ({ expectedTimeFingerprint: await getWorkTimeFingerprint(prisma, id) });
 const sessions = await import("@/lib/backend/work-orders/work-sessions");
 const roster = await import("@/lib/backend/work-orders/worker-roster");
 const partsRequests = await import("@/lib/backend/parts-requests/service");
@@ -182,7 +185,7 @@ await check("R4", "both present: closure allowed, Manager approves", async () =>
   await materialUsedLine(jc.id);
   await requestClosure(jc.id);
   assert((await statusOf(jc.id)) === "Closure Requested", "not requested");
-  await service.approveJobCardClosure(manager, jc.id, "ok");
+  await service.approveJobCardClosure(manager, jc.id, "ok", await currentHours(jc.id));
   assert((await statusOf(jc.id)) === "Closed", "not closed");
   return "Closure Requested → Closed";
 });
@@ -227,7 +230,7 @@ await check("R7", "both Not Required: request → Manager returns → request ag
   const rows = await confirmations(jc.id);
   assert(rows.every((r) => r.superseded_at === null), "return must keep the confirmations");
   await requestClosure(jc.id);
-  await service.approveJobCardClosure(manager, jc.id);
+  await service.approveJobCardClosure(manager, jc.id, undefined, await currentHours(jc.id));
   assert((await statusOf(jc.id)) === "Closed", "not closed");
   return `returned to ${returned}, then closed`;
 });
@@ -286,7 +289,7 @@ await check("R13", "existing Job Cards: pending requests still approve; others n
   });
   let approved = 0;
   for (const wo of pending) {
-    await service.approveJobCardClosure(manager, wo.id, "approved in verification");
+    await service.approveJobCardClosure(manager, wo.id, "approved in verification", await currentHours(wo.id));
     if ((await statusOf(wo.id)) === "Closed") approved += 1;
   }
   assert(approved === pending.length, `approved ${approved}/${pending.length}`);

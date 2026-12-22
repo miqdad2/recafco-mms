@@ -265,9 +265,11 @@ export type WorkPeriodSource =
   | "System Recorded"
   | "System Recorded — Manually Corrected"
   | "Manually Entered"
-  | "Manually Entered — Corrected";
+  | "Manually Entered — Corrected"
+  | "Manager Adjustment";
 
-export function workPeriodSource(period: { is_manual_entry: boolean; original_started_at: string | Date | null }): WorkPeriodSource {
+export function workPeriodSource(period: { is_manual_entry: boolean; original_started_at: string | Date | null; duration_source?: string }): WorkPeriodSource {
+  if (period.duration_source === "manager_adjustment") return "Manager Adjustment";
   if (period.is_manual_entry) return period.original_started_at ? "Manually Entered — Corrected" : "Manually Entered";
   return period.original_started_at ? "System Recorded — Manually Corrected" : "System Recorded";
 }

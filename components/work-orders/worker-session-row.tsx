@@ -1,8 +1,10 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState } from "react";
-import { Eye, CheckCircle2, Clock, Loader2, Pause, Play, PlusCircle, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Eye, CheckCircle2, Clock, Loader2, Pause, Pencil, Play, Plus, PlusCircle, X } from "lucide-react";
 import { timeEditButton, timeIcon } from "@/components/work-orders/work-time-action-styles";
+import { ManagerHoursDialog } from "@/components/work-orders/manager-hours-dialog";
 
 import {
   startWorkSessionAction,
@@ -245,6 +247,9 @@ export function WorkerSessionRow({
   const [showManualEntry, setShowManualEntry] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showAdditionalWork, setShowAdditionalWork] = useState(false);
+  // Manager Working Hours: one Edit Hours / Add Hours action per worker.
+  const [showManagerHours, setShowManagerHours] = useState(false);
+  const router = useRouter();
   // Worker Timer and Closure Logic Hardening Unit 10G.53, Task 2: the single
   // simple state everything below (badge, live timer, buttons) reads from.
   const simpleState = deriveSimpleWorkerState(worker.assignment_status, worker.status);
@@ -255,6 +260,8 @@ export function WorkerSessionRow({
   // the old "Completed"-only gate for these two (see the removed status
   // === "Completed" branch this replaces).
   const hasHistory = worker.total_minutes > 0;
+  // Any recorded period (a 0-minute timer period too): Edit Hours; none: Add Hours.
+  const hasPeriods = (worker.sessions_count ?? (worker.total_minutes > 0 ? 1 : 0)) > 0;
   // Manual Time Recorded — from the stored periods of THIS assignment (not
   // browser state): the plain Start is disabled (the server refuses it too)
   // and new work goes through Record Additional Work. The lifecycle stays
@@ -419,11 +426,8 @@ export function WorkerSessionRow({
                       path to recorded time is the real Start/Pause/Resume/
                       Finish flow. isManager already means super_admin OR
                       maintenance_manager (see page.tsx). */}
-                  {isManager && (
-                    <button type="button" onClick={() => setShowManualEntry(true)} className={btnSecondary}>
-                      Add Manual Entry
-                    </button>
-                  )}
+                  {/* The Manager now adds or changes hours with Edit Hours /
+                      Add Hours (below) — one action instead of Add Manual Entry. */}
                   <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
                     <Eye className={timeIcon} aria-hidden />
                     View Sessions
@@ -506,6 +510,16 @@ export function WorkerSessionRow({
               View Sessions
             </button>
           )}
+
+          {/* Manager Working Hours (Manager / Super Admin; the server
+              enforces it): set this worker's hours directly, in any state,
+              also while closure is requested. Not on a closed Job Card. */}
+          {isManager && canManageSessions ? (
+            <button type="button" onClick={() => setShowManagerHours(true)} className={timeEditButton}>
+              {hasPeriods ? <Pencil className={timeIcon} aria-hidden /> : <Plus className={timeIcon} aria-hidden />}
+              {hasPeriods ? "Edit Hours" : "Add Hours"}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -555,6 +569,15 @@ export function WorkerSessionRow({
           workerAssignmentId={worker.worker_assignment_id}
           workerName={worker.worker_name}
           onClose={() => setShowManualEntry(false)}
+        />
+      )}
+      {showManagerHours && (
+        <ManagerHoursDialog
+          workerAssignmentId={worker.worker_assignment_id}
+          workerName={worker.worker_name}
+          jobCardNumber={jobCardNumber ?? null}
+          onClose={() => setShowManagerHours(false)}
+          onSaved={() => router.refresh()}
         />
       )}
       {showHistory && (

@@ -40,6 +40,13 @@ import { markAllNotificationsRead } from "@/lib/notifications/service";
 // file redirected with a safe message but never wrote to system_error_logs —
 // centralizing the fix here covers every call site in one change instead of
 // touching 16 individual catch blocks.
+// The worker-time fingerprint the closing screen was rendered with (hex);
+// the closing services refuse without a current one (stale-hours check).
+function timeFingerprintFrom(formData: FormData): string | null {
+  const value = String(formData.get("time_fingerprint") ?? "");
+  return /^[0-9a-f]{32}$/.test(value) ? value : null;
+}
+
 async function workflowErrorPath(workOrderId: string, error: unknown, basePath = "/maintenance/work-orders") {
   const context = await getCurrentUserContext();
   await logSystemError(errorToLogInput(error, "workflow.action", context?.userId ?? null, {
@@ -513,7 +520,7 @@ export async function closeWorkOrderAction(formData: FormData) {
   }
 
   try {
-    const result = await closeWorkOrder(context, id, comments);
+    const result = await closeWorkOrder(context, id, comments, { expectedTimeFingerprint: timeFingerprintFrom(formData) });
     revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
     revalidatePath("/maintenance/work-orders");
     revalidatePath("/dashboard");
@@ -601,7 +608,7 @@ export async function approveJobCardClosureAction(formData: FormData) {
   let targetPath = `/maintenance/work-orders/${id}`;
 
   try {
-    const result = await approveJobCardClosure(context, id, comments);
+    const result = await approveJobCardClosure(context, id, comments, { expectedTimeFingerprint: timeFingerprintFrom(formData) });
     revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
     revalidatePath("/maintenance/work-orders");
     revalidatePath("/dashboard");
@@ -643,9 +650,8 @@ export async function approveJobCardClosureModalAction(
   }
 
   const comments = parseWorkflowComment(formData.get("comments"));
-
   try {
-    const result = await approveJobCardClosure(context, id, comments);
+    const result = await approveJobCardClosure(context, id, comments, { expectedTimeFingerprint: timeFingerprintFrom(formData) });
     revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
     revalidatePath("/maintenance/work-orders");
     revalidatePath("/dashboard");

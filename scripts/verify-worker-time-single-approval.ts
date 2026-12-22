@@ -33,6 +33,9 @@ const { prisma } = await import("@/lib/db/prisma");
 const time = await import("@/lib/backend/work-orders/work-time-corrections");
 const sessions = await import("@/lib/backend/work-orders/work-sessions");
 const service = await import("@/lib/backend/work-orders/service");
+const { getWorkTimeFingerprint } = await import("@/lib/backend/work-orders/manager-work-hours");
+// Closing needs the fingerprint of the hours being approved (stale-hours check).
+const currentHours = async (id: string) => ({ expectedTimeFingerprint: await getWorkTimeFingerprint(prisma, id) });
 const totals = await import("@/lib/work-orders/work-session-totals");
 const { kuwaitDateOf } = await import("@/lib/work-orders/work-time-correction-rules");
 
@@ -395,7 +398,7 @@ await check("T18", "Manager returns the closure for correction; Data Entry corre
 });
 
 await check("T19", "Manager approves closure (the only approval stage)", async () => {
-  await service.approveJobCardClosure(manager, jcA.id, "OK");
+  await service.approveJobCardClosure(manager, jcA.id, "OK", await currentHours(jcA.id));
   const wo = await prisma.work_orders.findUniqueOrThrow({ where: { id: jcA.id } });
   assert(wo.status === "Closed", wo.status);
 });
@@ -766,7 +769,7 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
   await check("C2", "Data Entry cannot approve or return a closure by calling the service directly", async () => {
     const jc = await makeJobCard("C2 permission");
     await service.requestJobCardClosure(dataEntry, jc.id, "");
-    await rejects(service.approveJobCardClosure(dataEntry, jc.id), /permission/i, "Data Entry approve");
+    await rejects(service.approveJobCardClosure(dataEntry, jc.id, undefined, await currentHours(jc.id)), /permission/i, "Data Entry approve");
     await rejects(service.returnJobCardClosure(dataEntry, jc.id, "please fix this"), /permission/i, "Data Entry return");
     assert((await status(jc.id)) === "Closure Requested", "status changed");
   });
@@ -775,8 +778,8 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
     const jc = await makeJobCard("C3 race");
     await service.requestJobCardClosure(dataEntry, jc.id, "");
     const settled = await Promise.allSettled([
-      service.approveJobCardClosure(manager, jc.id),
-      service.approveJobCardClosure(manager, jc.id),
+      service.approveJobCardClosure(manager, jc.id, undefined, await currentHours(jc.id)),
+      service.approveJobCardClosure(manager, jc.id, undefined, await currentHours(jc.id)),
       service.returnJobCardClosure(manager, jc.id, "Race check: please review"),
     ]);
     const ok = settled.filter((s) => s.status === "fulfilled").length;
@@ -840,7 +843,7 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
     const reads = await Promise.all([prisma.work_orders.count(), prisma.profiles.findFirst({ select: { id: true } }), prisma.$queryRaw`select 1 as ok`]);
     assert(reads.length === 3, "reads failed");
     await killConnections();
-    await service.approveJobCardClosure(manager, jc.id);
+    await service.approveJobCardClosure(manager, jc.id, undefined, await currentHours(jc.id));
     assert((await status(jc.id)) === "Closed", await status(jc.id));
     const decisions = await prisma.approvals.count({ where: { work_order_id: jc.id, status: "Closed" } });
     assert(decisions === 1, `${decisions} Closed rows`);
@@ -877,7 +880,7 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
 
   await check("C4", "Direct Manager close (now under the Job Card lock) still closes a ready Job Card once", async () => {
     const jc = await makeJobCard("C4 direct close");
-    const [a, b] = await Promise.allSettled([service.closeWorkOrder(manager, jc.id), service.closeWorkOrder(manager, jc.id)]);
+    const [a, b] = await Promise.allSettled([service.closeWorkOrder(manager, jc.id, undefined, await currentHours(jc.id)), service.closeWorkOrder(manager, jc.id, undefined, await currentHours(jc.id))]);
     assert((await status(jc.id)) === "Closed", await status(jc.id));
     const rows = await prisma.approvals.count({ where: { work_order_id: jc.id, status: "Closed" } });
     assert(rows === 1, `${rows} Closed approval rows (${a.status}/${b.status})`);

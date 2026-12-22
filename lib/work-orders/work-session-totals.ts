@@ -179,6 +179,8 @@ export async function getWorkOrderLaborSummary(db: DbClient, workOrderId: string
       status,
       total_minutes: minutes,
       manual_minutes: manualMinutes,
+      // Non-cancelled periods (Manager: "Edit Hours" vs "Add Hours").
+      sessions_count: rows.length,
       total_hours: Math.round((minutes / 60) * 100) / 100,
       total_amount: Math.round(amount * 1000) / 1000,
       active_session_id: activeSession?.id ?? null,
@@ -488,6 +490,8 @@ export type SessionRow = {
   start_time_known: boolean;
   end_time_known: boolean;
   period_is_span: boolean;
+  // 'recorded' or 'manager_adjustment' (effective hours set by a Manager).
+  duration_source: string;
   created_at: string;
   possible_conflicts: string[];
 };
@@ -563,6 +567,7 @@ export async function getSessionsForAssignment(
       start_time_known: r.start_time_known,
       end_time_known: r.end_time_known,
       period_is_span: r.period_is_span,
+      duration_source: r.duration_source,
       created_at: r.created_at.toISOString(),
       possible_conflicts: conflictsFor(r),
     };

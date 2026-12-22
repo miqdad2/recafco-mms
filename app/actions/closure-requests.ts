@@ -12,6 +12,7 @@ import { resolveEstimatedTotalHours } from "@/lib/work-orders/hours-variance";
 import { buildBalanceKey, getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
 import { getJobCardIndirectCostSetting } from "@/lib/work-orders/job-card-indirect-cost";
 import { getWorkTimeSourceSummaries } from "@/lib/backend/work-orders/work-time-corrections";
+import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import { checkClosureRequirements, countedWorkers, type ClosureRequirementsCheck } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
@@ -170,6 +171,8 @@ export type ClosureReviewDetail = {
   jobCardIndirectCost: number | null;
   grandTotalJobCost: number | null;
   hasUnpricedMaterial: boolean;
+  // Worker time this review shows; sent back on Approve (stale-approval check).
+  timeFingerprint: string;
 };
 
 export async function getClosureReviewDetailAction(workOrderId: string): Promise<ClosureReviewDetail | null> {
@@ -209,7 +212,7 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
   });
   if (!wo) return null;
 
-  const [laborMap, fulfillment, canViewFiles, requirementFacts, { timing }] = await Promise.all([
+  const [laborMap, fulfillment, canViewFiles, requirementFacts, { timing }, timeFingerprint] = await Promise.all([
     // Task 3 — the bulk variant (single-element array) is used deliberately
     // even for one Job Card: it's the only function that also carries
     // skill_category/sessions_count (see lib/work-orders/work-session-totals.ts) —
@@ -220,6 +223,7 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
     canViewEntityFile(context, "work-order-files", workOrderId),
     getClosureRequirementFactsFor(prisma, workOrderId),
     getJobCardTiming(prisma, wo),
+    getWorkTimeFingerprint(prisma, workOrderId),
   ]);
   const laborSummary = laborMap.get(workOrderId) ?? { workers: [], total_minutes: 0, total_hours: 0, total_amount: 0, has_active_session: false, today_minutes: 0, today_amount: 0, week_minutes: 0, week_amount: 0, month_minutes: 0, month_amount: 0 };
   const requirementsCheck = checkClosureRequirements({
@@ -317,6 +321,7 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
     assetLabel: wo.assets ? `${wo.assets.asset_name}${wo.assets.plate_number ? ` (${wo.assets.plate_number})` : ""}` : null,
     issue: wo.operator_complaint || wo.description_of_work || "No issue description",
     status: wo.status,
+    timeFingerprint,
     createdAtLabel: formatDateTimeLabel(wo.created_at),
     closureRequestedAtLabel: approval ? formatDateTimeLabel(approval.decided_at) : null,
     daysTakenLabel: approval ? daysTakenLabel(wo.created_at, approval.decided_at) : null,
