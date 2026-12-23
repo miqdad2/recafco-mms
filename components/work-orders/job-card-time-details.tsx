@@ -41,7 +41,7 @@ export function WorkerHoursSummary({ estimatedHours, actualHours }: { estimatedH
       <p className="text-[10px] font-black uppercase tracking-wide text-[#6B7280]">Workers&apos; Working Hours</p>
       <dl className="mt-1.5 grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
         <div className="flex flex-wrap gap-x-1.5">
-          <dt className="text-[#4B5563]">Estimated Worker Hours:</dt>
+          <dt className="text-[#4B5563]">Total Estimated Worker Hours:</dt>
           <dd className="font-bold text-[#111827]">{estimatedHours !== null ? `${estimatedHours} h` : "Not recorded"}</dd>
         </div>
         <div className="flex flex-wrap gap-x-1.5">

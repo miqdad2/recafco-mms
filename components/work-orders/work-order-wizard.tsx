@@ -1590,9 +1590,17 @@ function WizardBody({
     .map((w) => {
       const raw = (assignment.workerEstimates[w.id] ?? "").trim();
       const hours = Number(raw);
-      return raw !== "" && Number.isFinite(hours) && hours >= 0 ? { id: w.id, name: w.name, hours } : null;
+      // The role this person was picked for on this Job Card (not their
+      // profile type), shown next to their hours on Review & Save.
+      const role =
+        w.id === assignment.supervisorId
+          ? "Supervisor"
+          : assignment.technicianIds.includes(w.id)
+            ? "Technician"
+            : "Helper / Labor";
+      return raw !== "" && Number.isFinite(hours) && hours >= 0 ? { id: w.id, name: w.name, role, hours } : null;
     })
-    .filter((w): w is { id: string; name: string; hours: number } => w !== null);
+    .filter((w): w is { id: string; name: string; role: string; hours: number } => w !== null);
   const totalEstimatedHours =
     enteredWorkerEstimates.length > 0
       ? Math.round(enteredWorkerEstimates.reduce((sum, w) => sum + w.hours, 0) * 100) / 100
@@ -2710,11 +2718,23 @@ function WizardBody({
                     Task 5: shown as calculated from the worker-level fields. */}
                 {enteredWorkerEstimates.length > 0 && (
                   <div className="mt-3 border-t border-[#F3F4F6] pt-3">
-                    <p className="text-sm font-bold text-[#111827]">Estimated Worker Hours: {totalEstimatedHours} h</p>
-                    <dl className="mt-1 space-y-1">
+                    {/* Total Estimated Worker Hours = the sum of every assigned
+                        person's hours (Supervisor, Technicians, Helpers /
+                        Labor); each person stays listed below with the role
+                        they were picked for. */}
+                    <p className="text-base font-bold text-[#111827]">Total Estimated Worker Hours: <span className="whitespace-nowrap">{totalEstimatedHours} h</span></p>
+                    <dl className="mt-2 space-y-1">
                       {enteredWorkerEstimates.map((w) => (
                         <div key={w.id} className="flex items-center justify-between gap-3 text-sm">
-                          <dt className="min-w-0 truncate text-[#4B5563]">{w.name}</dt>
+                          {/* Phones: role on its own line under the name, so
+                              neither is cut off; same line from 640px. */}
+                          <dt className="min-w-0 break-words text-[#4B5563]">
+                            {w.name}
+                            <span className="block text-xs text-[#6B7280] sm:inline sm:text-sm">
+                              <span className="hidden sm:inline"> · </span>
+                              {w.role}
+                            </span>
+                          </dt>
                           <dd className="shrink-0 font-semibold text-[#111827]">{w.hours} h</dd>
                         </div>
                       ))}
@@ -2827,7 +2847,16 @@ function WizardBody({
                 </button>
               )}
             </div>
-            <div className={`flex items-center gap-2 ${step === 6 ? "w-full sm:w-auto" : ""}`}>
+            {/* Step 6 on narrow phones (< 420px): Save Draft and Create Job
+                Card stack full-width (Create on top) so neither label wraps
+                onto two lines; one row again from 420px. */}
+            <div
+              className={
+                step === 6
+                  ? "flex w-full flex-col-reverse gap-2 min-[420px]:flex-row min-[420px]:items-center sm:w-auto"
+                  : "flex items-center gap-2"
+              }
+            >
               {step < 6 ? (
                 <button
                   key="next"
@@ -2851,7 +2880,7 @@ function WizardBody({
                     type="button"
                     onClick={() => startSave("save_draft")}
                     disabled={busy}
-                    className="focus-ring inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-md border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-semibold text-[#4B5563] transition hover:bg-[#F3F4F6] disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+                    className="focus-ring inline-flex min-h-12 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-semibold text-[#4B5563] transition hover:bg-[#F3F4F6] disabled:cursor-not-allowed disabled:opacity-50 min-[420px]:flex-1 sm:flex-none"
                   >
                     {phase.kind === "saving" && phase.intent === "save_draft" ? (
                       <>
@@ -2867,7 +2896,7 @@ function WizardBody({
                     type="button"
                     onClick={() => startSave("submit_for_approval")}
                     disabled={busy}
-                    className="focus-ring inline-flex min-h-12 flex-[2] items-center justify-center gap-2 rounded-md bg-[#ED1C24] px-6 py-2 text-base font-black text-white shadow-sm transition hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-[#ED1C24]/70 sm:flex-none"
+                    className="focus-ring inline-flex min-h-12 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-[#ED1C24] px-6 py-2 text-base font-black text-white shadow-sm transition hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-[#ED1C24]/70 min-[420px]:flex-[2] sm:flex-none"
                   >
                     {phase.kind === "saving" && phase.intent === "submit_for_approval" ? (
                       <>

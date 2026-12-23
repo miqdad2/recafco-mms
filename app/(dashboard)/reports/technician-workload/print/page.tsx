@@ -54,7 +54,9 @@ export default async function TechnicianWorkloadPrintPage({
   const colHeaders = [
     "Worker Name", "Employee No.", "Worker Type", "Division", "Assigned Job Cards",
     "Completed Job Cards", "Active Job Cards", "Total Hours", "Current Status",
-    ...(canViewCosts ? ["Hourly Rate (KWD)", "Labor Cost (KWD)"] : []),
+    // The rate applied to the work in this range (frozen per Job Card), not
+    // today's profile rate; "Rates vary by Job Card" when it differed.
+    ...(canViewCosts ? ["Rate Applied (KWD/hr)", "Labor Cost (KWD)"] : []),
   ];
 
   return (
@@ -134,7 +136,7 @@ export default async function TechnicianWorkloadPrintPage({
                     <td className="border border-[#E5E7EB] p-1">{r.currentStatus}</td>
                     {canViewCosts && (
                       <>
-                        <td className="border border-[#E5E7EB] p-1 text-right">{r.hourlyRate.toFixed(3)}</td>
+                        <td className="border border-[#E5E7EB] p-1 text-right">{r.hourlyRate !== null ? r.hourlyRate.toFixed(3) : r.hourlyRateLabel}</td>
                         <td className="border border-[#E5E7EB] p-1 text-right">{r.laborCost.toFixed(3)}</td>
                       </>
                     )}

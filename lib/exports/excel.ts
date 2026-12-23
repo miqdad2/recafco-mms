@@ -74,9 +74,10 @@ function labelFor(key: string) {
   return key
     .replaceAll("_", " ")
     .replace(/\b\w/g, (letter) => letter.toUpperCase())
-    .replace("Km", "KM")
-    .replace("Wo", "WO")
-    .replace("Ss", "SS");
+    // Whole words only: a bare "Wo" replace turned "Work Order" into "WOrk Order".
+    .replace(/\bKm\b/g, "KM")
+    .replace(/\bWo\b/g, "WO")
+    .replace(/\bSs\b/g, "SS");
 }
 
 function widthFor(key: string, rows: Array<Record<string, unknown>>) {

@@ -3,6 +3,7 @@ import "server-only";
 import type { CurrentUserContext } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { isBreakdownMaintenanceType } from "@/lib/work-orders/maintenance-types";
+import { getJobCardCostTotalsBulk } from "@/lib/work-orders/job-card-cost-summary";
 
 export type ReportMode =
   | "overdue"
@@ -121,11 +122,9 @@ export async function getWorkOrderReport(filters: ReportFilters) {
   if (filters.maintenanceType) where.maintenance_type = filters.maintenanceType;
   if (filters.workerType) where.worker_type = filters.workerType;
   if (filters.priority) where.priority = filters.priority;
-  if (filters.costMin !== undefined || filters.costMax !== undefined) {
-    where.total_work_order_cost = {};
-    if (filters.costMin !== undefined) where.total_work_order_cost.gte = filters.costMin;
-    if (filters.costMax !== undefined) where.total_work_order_cost.lte = filters.costMax;
-  }
+  // The cost range (costMin / costMax) is applied below to the corrected
+  // total_cost (worker time labor included), not to the saved
+  // total_work_order_cost, which leaves worker time out.
 
   const rawRows = await prisma.work_orders.findMany({
     where,
@@ -155,9 +154,42 @@ export async function getWorkOrderReport(filters: ReportFilters) {
     }))
   ).catch(() => []);
 
-  const rows = rawRows.filter((row) => {
+  const technicianRows = rawRows.filter((row) => {
     if (!filters.technicianId) return true;
     return row.work_order_assignments?.some((a) => a.technician_id === filters.technicianId);
+  });
+
+  // Report cost columns: the same figures as the Job Card print / Closure
+  // Review "Final Job Card Cost" (getJobCardCostTotalsBulk — worker time
+  // labor, inventory-issued material, indirect cost), with old labor /
+  // material lines kept apart (lib/reports/job-card-cost-columns.ts). The
+  // saved total_labor_cost / total_material_cost / total_work_order_cost stay
+  // on the row unchanged.
+  // No catch: a cost report that silently showed 0 would be wrong.
+  const costsById = await getJobCardCostTotalsBulk(technicianRows);
+  const costedRows = technicianRows.map((row) => {
+    const c = costsById.get(row.id)!;
+    return {
+      ...row,
+      worker_labor_hours: c.workerLaborHours.toFixed(2),
+      worker_labor_cost: c.workerLaborCost.toFixed(3),
+      legacy_labor_lines_cost: c.legacyLaborLinesCost.toFixed(3),
+      labor_cost: c.laborCost.toFixed(3),
+      inventory_material_cost: c.inventoryMaterialCost.toFixed(3),
+      legacy_material_lines_cost: c.legacyMaterialLinesCost.toFixed(3),
+      material_cost: c.materialCost.toFixed(3),
+      indirect_cost: c.indirectCost.toFixed(3),
+      total_cost: c.totalCost.toFixed(3),
+      labor_cost_review: c.laborNeedsReview,
+      material_cost_review: c.materialNeedsReview,
+      unpriced_material_lines: c.unpricedMaterialLines,
+    };
+  });
+  const rows = costedRows.filter((row) => {
+    const total = Number(row.total_cost);
+    if (filters.costMin !== undefined && total < filters.costMin) return false;
+    if (filters.costMax !== undefined && total > filters.costMax) return false;
+    return true;
   });
 
   return {
@@ -241,22 +273,37 @@ export async function getCostReport(filters: ReportFilters) {
     rows,
     parts,
     purchases,
+    // Totals are the sum of the rows' cost columns (job-card-cost-columns.ts):
+    // the print's Final Job Card Cost per Job Card; old labor / material
+    // lines added only when the Job Card has nothing in the matching current
+    // source (otherwise shown apart and flagged).
     stats: {
-      totalCost: sum(rows, "total_work_order_cost"),
-      laborCost: sum(rows, "total_labor_cost"),
-      materialCost: sum(rows, "total_material_cost"),
+      totalCost: round3(sum(rows, "total_cost")),
+      laborCost: round3(sum(rows, "labor_cost")),
+      workerLaborCost: round3(sum(rows, "worker_labor_cost")),
+      workerLaborHours: Math.round(sum(rows, "worker_labor_hours") * 100) / 100,
+      legacyLaborLinesCost: round3(sum(rows, "legacy_labor_lines_cost")),
+      legacyLaborNotAdded: round3(rows.filter((row) => row.labor_cost_review).reduce((total, row) => total + Number(row.legacy_labor_lines_cost), 0)),
+      laborReviewCount: rows.filter((row) => row.labor_cost_review).length,
+      materialCost: round3(sum(rows, "material_cost")),
+      inventoryMaterialCost: round3(sum(rows, "inventory_material_cost")),
+      legacyMaterialLinesCost: round3(sum(rows, "legacy_material_lines_cost")),
+      legacyMaterialNotAdded: round3(rows.filter((row) => row.material_cost_review).reduce((total, row) => total + Number(row.legacy_material_lines_cost), 0)),
+      materialReviewCount: rows.filter((row) => row.material_cost_review).length,
+      unpricedMaterialLines: rows.reduce((total, row) => total + row.unpriced_material_lines, 0),
+      indirectCost: round3(sum(rows, "indirect_cost")),
       purchaseCost: sum(purchases, "estimated_total")
     },
-    byDepartment: sumBy(rows, (row) => relationName(row.departments), "total_work_order_cost"),
+    byDepartment: sumBy(rows, (row) => relationName(row.departments), "total_cost"),
     byAsset: sumBy(rows, (row) => {
       const asset = Array.isArray(row.assets) ? row.assets[0] : row.assets;
       return asset ? `${asset.asset_code} - ${asset.asset_name}` : "No asset";
-    }, "total_work_order_cost"),
-    monthlyTrend: sumBy(rows, (row) => String(row.date_of_order ?? "").slice(0, 7) || "No date", "total_work_order_cost"),
+    }, "total_cost"),
+    monthlyTrend: sumBy(rows, (row) => String(row.date_of_order ?? "").slice(0, 7) || "No date", "total_cost"),
     topExpensiveAssets: sumBy(rows, (row) => {
       const asset = Array.isArray(row.assets) ? row.assets[0] : row.assets;
       return asset ? `${asset.asset_code} - ${asset.asset_name}` : "No asset";
-    }, "total_work_order_cost").slice(0, 10),
+    }, "total_cost").slice(0, 10),
     topUsedParts: parts.sort((a, b) => Number(b.current_stock ?? 0) - Number(a.current_stock ?? 0)).slice(0, 10)
   };
 }
@@ -361,6 +408,10 @@ function groupBy<T extends Record<string, unknown>>(rows: T[], key: keyof T | ((
     map.set(label, (map.get(label) ?? 0) + 1);
   });
   return [...map.entries()].map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value);
+}
+
+function round3(value: number) {
+  return Math.round(value * 1000) / 1000;
 }
 
 function sum<T extends Record<string, unknown>>(rows: T[], key: keyof T) {

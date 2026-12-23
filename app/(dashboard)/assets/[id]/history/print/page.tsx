@@ -3,7 +3,9 @@ import { writeAuditLog } from "@/lib/audit/log";
 import { redirect } from "next/navigation";
 
 import { requirePermission } from "@/lib/auth/context";
-import { canPrintAssets } from "@/lib/security/permissions";
+import { canPrintAssets, canViewCosts } from "@/lib/security/permissions";
+import { getJobCardCostTotalsBulk } from "@/lib/work-orders/job-card-cost-summary";
+import type { JobCardCostColumns } from "@/lib/reports/job-card-cost-columns";
 import { createQrSvg, internalQrTarget } from "@/lib/qr/svg";
 import { prisma } from "@/lib/db/prisma";
 import { formatDateTime } from "@/lib/utils";
@@ -27,16 +29,28 @@ export default async function PrintAssetHistoryPage({ params }: { params: Promis
     })
   ]);
   if (!asset) return <div className="p-8">Asset not found.</div>;
+  // Costs only for a viewer with cost permission (same check as the Job Card
+  // print). Each Job Card's cost is its Total Job Card Cost — the print's
+  // Final Job Card Cost (getJobCardCostTotalsBulk), not the saved
+  // total_work_order_cost, which leaves out worker time, issued material and
+  // indirect cost. Nothing stored is changed.
+  const showCosts = canViewCosts(context);
+  const costsById = showCosts ? await getJobCardCostTotalsBulk(rawWorkOrders) : new Map<string, JobCardCostColumns>();
   const workOrders = rawWorkOrders.map((wo) => ({
-    ...wo,
-    date_of_order: wo.date_of_order?.toISOString() ?? null,
-    total_work_order_cost: wo.total_work_order_cost?.toFixed(3) ?? null
+    id: wo.id,
+    work_order_number: wo.work_order_number,
+    date_of_order: wo.date_of_order?.toISOString().slice(0, 10) ?? null,
+    maintenance_type: wo.maintenance_type,
+    worker_type: wo.worker_type,
+    priority: wo.priority,
+    status: wo.status,
+    total_job_card_cost: costsById.get(wo.id)?.totalCost.toFixed(3) ?? null
   }));
   const materials = rawMaterials.map((m) => ({
     ...m,
     quantity: m.quantity.toFixed(2),
-    unit_price: m.unit_price.toFixed(3),
-    amount: m.amount?.toFixed(3) ?? null
+    unit_price: showCosts ? m.unit_price.toFixed(3) : null,
+    amount: showCosts ? m.amount?.toFixed(3) ?? null : null
   }));
   await writeAuditLog({
     actorId: context.userId,
@@ -86,8 +100,8 @@ export default async function PrintAssetHistoryPage({ params }: { params: Promis
             <p className="mt-6 break-all text-xs text-[#4B5563]">Target: {qrTarget}</p>
           </div>
         </section>
-        <Table title="Related Work Orders" rows={workOrders ?? []} columns={["work_order_number", "date_of_order", "maintenance_type", "worker_type", "priority", "status", "total_work_order_cost"]} />
-        <Table title="Parts Used" rows={materials ?? []} columns={["material_name", "part_number", "ss_rec_code", "quantity", "unit_price", "amount"]} />
+        <Table title="Related Work Orders" rows={workOrders ?? []} columns={["work_order_number", "date_of_order", "maintenance_type", "worker_type", "priority", "status", ...(showCosts ? ["total_job_card_cost"] : [])]} />
+        <Table title="Parts Used" rows={materials ?? []} columns={["material_name", "part_number", "ss_rec_code", "quantity", ...(showCosts ? ["unit_price", "amount"] : [])]} />
       </article>
     </div>
   );

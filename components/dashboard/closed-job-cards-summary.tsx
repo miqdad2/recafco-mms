@@ -391,12 +391,13 @@ function ClosedJobCardDetailModal({ workOrderId, onBack, onClose }: { workOrderI
               const variance = computeHoursVariance(detail.estimatedHours, detail.totalHours);
               return (
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#4B5563]">
-                  <span>Estimated Worker Hours: <strong className="text-[#111827]">{detail.estimatedHours !== null ? `${detail.estimatedHours} h` : "Not recorded"}</strong></span>
+                  <span>Total Estimated Worker Hours: <strong className="text-[#111827]">{detail.estimatedHours !== null ? `${detail.estimatedHours} h` : "Not recorded"}</strong></span>
                   <span>Actual Worker Hours: <strong className="text-[#111827]">{detail.totalHours} h</strong></span>
                   {variance.varianceHours !== null && (
                     <span>Variance: <strong className="text-[#111827]">{variance.varianceHours >= 0 ? "+" : ""}{variance.varianceHours} h</strong></span>
                   )}
                   <StatusBadge label={variance.label} tone={hoursVarianceTone(variance.status)} />
+                  {detail.estimatedNote ? <span className="basis-full text-[#6B7280]">{detail.estimatedNote}</span> : null}
                 </div>
               );
             })()}

@@ -137,7 +137,7 @@ export const JOB_CARD_EDIT_AUDIT_FIELDS = [
   ["priority", "Priority"],
   ["running_hours", "Running hours"],
   ["kilometers", "Kilometers"],
-  ["estimated_labor_hours", "Estimated Worker Hours"],
+  ["estimated_labor_hours", "Total Estimated Worker Hours"],
   ["operator_complaint", "Operator complaint"],
   ["description_of_work", "Description of work"],
   ["notes", "Notes"],

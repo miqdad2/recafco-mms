@@ -10,6 +10,7 @@ import { assignmentGates } from "@/lib/work-orders/assignment-edit";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
 import { isJobCardEditable, toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
+import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { MANUAL_ENTRY_TYPE } from "@/lib/work-orders/manual-requirements";
 import { notFound, redirect } from "next/navigation";
@@ -55,7 +56,7 @@ export default async function EditWorkOrderPage({
     getMaterialFulfillmentForWorkOrder(prisma, id),
     prisma.workOrderWorkerAssignment.findMany({
       where: { work_order_id: id, status: { in: ON_TEAM_ASSIGNMENT_STATUSES } },
-      select: { worker_role: true, worker_profiles: { select: { name: true } } },
+      select: { worker_role: true, estimated_hours: true, worker_profiles: { select: { name: true } } },
       orderBy: [{ worker_role: "asc" }, { assigned_at: "asc" }],
     }),
     prisma.work_order_assignments.findFirst({
@@ -96,6 +97,14 @@ export default async function EditWorkOrderPage({
     next_service_running_hours: rawWorkOrder.next_service_running_hours?.toNumber() ?? null,
     estimated_labor_hours: rawWorkOrder.estimated_labor_hours?.toNumber() ?? null,
   };
+
+  // Total Estimated Worker Hours is derived from the workers' own estimates
+  // when any has one: shown read-only here, and the save leaves it alone.
+  const derivedEstimate = deriveEstimatedTotalHours({
+    savedHours: workOrder.estimated_labor_hours,
+    workerEstimates: roster.map((r) => (r.estimated_hours !== null ? Number(r.estimated_hours) : null)),
+    status: rawWorkOrder.status,
+  });
 
   const names = (role: string) => roster.filter((r) => r.worker_role === role).map((r) => r.worker_profiles.name);
   const external = externalAssignment
@@ -147,6 +156,7 @@ export default async function EditWorkOrderPage({
           assets={assets}
           related={related}
           cancelHref={cancelHref}
+          derivedEstimateHours={derivedEstimate.source === "workers" ? derivedEstimate.hours : null}
         />
       </div>
     </>

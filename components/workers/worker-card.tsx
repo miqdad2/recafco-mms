@@ -100,7 +100,7 @@ export function WorkerCard({ worker, canViewCosts, canManageWorkerProfiles, isMa
                 Task 10: this worker's own estimate for the current Job
                 Card, if set — today/month totals below stay unchanged. */}
             {jc.estimated_hours !== null ? (
-              <p className="mt-0.5 text-[11px] text-[#6B7280]">Estimated for this worker: <strong className="text-[#111827]">{jc.estimated_hours} h</strong></p>
+              <p className="mt-0.5 text-[11px] text-[#6B7280]">Estimated Hours: <strong className="text-[#111827]">{jc.estimated_hours} h</strong></p>
             ) : null}
             {jcDisplayStatus ? (
               <div className="mt-1">

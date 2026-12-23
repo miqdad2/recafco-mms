@@ -208,18 +208,27 @@ export function CriticalWorkflowPopup() {
     router.refresh();
   }
 
+  // print:hidden on every render below: this popup is mounted on every
+  // dashboard page, print pages included, and must never end up on paper
+  // (it printed over the Job Card print when it opened there).
   if (reviewing) {
     if (reviewing.mode === "closure_review") {
       return (
-        <ClosureReviewModal
-          workOrderId={reviewing.workOrderId}
-          onClose={closeReview}
-          onApproved={approveAndCloseReview}
-          onLoaded={markReviewLoaded}
-        />
+        <div className="print:hidden">
+          <ClosureReviewModal
+            workOrderId={reviewing.workOrderId}
+            onClose={closeReview}
+            onApproved={approveAndCloseReview}
+            onLoaded={markReviewLoaded}
+          />
+        </div>
       );
     }
-    return <JobCardSummaryModal workOrderId={reviewing.workOrderId} onClose={closeReview} onLoaded={markReviewLoaded} />;
+    return (
+      <div className="print:hidden">
+        <JobCardSummaryModal workOrderId={reviewing.workOrderId} onClose={closeReview} onLoaded={markReviewLoaded} />
+      </div>
+    );
   }
 
   if (!popup) return null;
@@ -233,6 +242,7 @@ export function CriticalWorkflowPopup() {
       : { kind: "link", label: popup.primaryLabel, href: popup.primaryHref, onClick: markReadAndClose };
 
   return (
+    <div className="print:hidden">
     <WorkflowSuccessModal
       title={popup.title}
       description={popup.message}
@@ -252,5 +262,6 @@ export function CriticalWorkflowPopup() {
       closeLabel="Dismiss"
       headingId="critical-workflow-popup-heading"
     />
+    </div>
   );
 }

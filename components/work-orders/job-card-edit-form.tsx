@@ -187,12 +187,15 @@ export function JobCardEditForm({
   assets,
   related,
   cancelHref,
+  derivedEstimateHours = null,
 }: {
   workOrder: FormRecord;
   departments: Option[];
   assets: AssetOption[];
   related: JobCardEditRelated;
   cancelHref: string;
+  /** Sum of the assigned workers estimates when any has one: the total is then read-only. */
+  derivedEstimateHours?: number | null;
 }) {
   const [state, action, pending] = useActionState<JobCardEditState, FormData>(saveJobCardEditAction, null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -303,10 +306,23 @@ export function JobCardEditForm({
         </label>
         <Field label="Running hours" name="running_hours" type="number" min="0" step="any" defaultValue={workOrder.running_hours} />
         <Field label="Kilometers" name="kilometers" type="number" min="0" step="any" defaultValue={workOrder.kilometers} />
-        <div>
-          <Field label="Estimated Worker Hours" name="estimated_labor_hours" type="number" min="0" step="any" defaultValue={workOrder.estimated_labor_hours} />
-          <Hint>Combined working hours expected for all workers. Not the time the Job Card stays open.</Hint>
-        </div>
+        {derivedEstimateHours !== null ? (
+          // Derived from the workers' own estimates: read-only, and no
+          // estimated_labor_hours field is posted (the save keeps the stored
+          // value untouched).
+          <div>
+            <ReadOnly label="Total Estimated Worker Hours" value={`${derivedEstimateHours} h`} />
+            <Hint>
+              The sum of each assigned worker&apos;s estimated hours. It updates by itself when workers are added or
+              removed.
+            </Hint>
+          </div>
+        ) : (
+          <div>
+            <Field label="Total Estimated Worker Hours" name="estimated_labor_hours" type="number" min="0" step="any" defaultValue={workOrder.estimated_labor_hours} />
+            <Hint>Combined working hours expected for all workers. Not the time the Job Card stays open.</Hint>
+          </div>
+        )}
       </FormSection>
 
       <FormSection title="3. Job Card Dates & Time" description="All times are Kuwait time.">

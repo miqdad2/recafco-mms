@@ -115,7 +115,7 @@ test.describe("RECAFCO MMS full workflow", () => {
       // Job Card Estimated Hours UX Simplification Unit 10G.22, Task 3/5:
       // total is auto-calculated from the one worker estimate entered in
       // Step 3 ("2") — never typed anywhere on this screen.
-      await expect(wizard.getByText("Estimated Worker Hours: 2 h")).toBeVisible();
+      await expect(wizard.getByText("Total Estimated Worker Hours: 2 h")).toBeVisible();
 
       const submitButton = wizard.getByRole("button", { name: "Create Job Card", exact: true });
       await expect(submitButton).toBeVisible();

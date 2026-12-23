@@ -19,6 +19,7 @@ import { MAX_ATTACHMENT_ROWS } from "@/lib/files/attachment-constants";
 import { createJobCardFromForm } from "@/lib/backend/work-orders/job-card-creation";
 import { lockJobCardActivity } from "@/lib/backend/work-orders/repository";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
+import { ON_TEAM_ASSIGNMENT_STATUSES } from "@/lib/backend/workers/constants";
 import { formatKuwaitDateTime, toKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import {
@@ -688,9 +689,24 @@ async function saveJobCardEdit(
       const totalLabor = keptLabor.reduce((sum, row) => sum + Number(row.hours) * Number(row.rate), 0);
       const totalMaterials = keptMaterials.reduce((sum, row) => sum + Number(row.quantity) * Number(row.unit_price), 0);
 
+      // Total Estimated Worker Hours is derived from the workers' own
+      // estimates whenever any on-team worker has one (deriveEstimatedTotalHours):
+      // then the form shows it read-only and a posted value is ignored. When
+      // the form did not post the field at all it is kept too — cleanPayload
+      // would otherwise turn the missing value into null and wipe it.
+      const derivedEstimate =
+        (await tx.workOrderWorkerAssignment.count({
+          where: { work_order_id: id, status: { in: [...ON_TEAM_ASSIGNMENT_STATUSES] }, estimated_hours: { not: null } },
+        })) > 0;
+      const { estimated_labor_hours: postedEstimate, ...payloadWithoutEstimate } = updatePayload;
+      const keepStoredEstimate = derivedEstimate || !formData.has("estimated_labor_hours");
       const wo = await tx.work_orders.update({
         where: { id },
-        data: { ...updatePayload, total_labor_cost: totalLabor, total_material_cost: totalMaterials },
+        data: {
+          ...(keepStoredEstimate ? payloadWithoutEstimate : { ...payloadWithoutEstimate, estimated_labor_hours: postedEstimate }),
+          total_labor_cost: totalLabor,
+          total_material_cost: totalMaterials,
+        },
         select: { id: true, work_order_number: true, ...JOB_CARD_EDIT_SNAPSHOT_SELECT }
       });
 

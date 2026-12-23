@@ -2,6 +2,7 @@ import { CostVisibilityGuard } from "@/components/ui/cost-visibility-guard";
 import { PageHeader } from "@/components/ui/page-header";
 import { requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
+import { getJobCardCostTotalsBulk } from "@/lib/work-orders/job-card-cost-summary";
 
 export default async function FinanceReportsPage() {
   const context = await requirePermission("finance.reports.view");
@@ -11,11 +12,14 @@ export default async function FinanceReportsPage() {
     }),
     prisma.work_orders.findMany({
       where: { deleted_at: null },
-      select: { total_work_order_cost: true, status: true }
+      select: { id: true, total_labor_cost: true, total_material_cost: true, status: true }
     })
   ]);
   const purchaseTotal = (purchases ?? []).reduce((sum, row) => sum + Number(row.estimated_total ?? 0), 0);
-  const maintenanceTotal = (workOrders ?? []).reduce((sum, row) => sum + Number(row.total_work_order_cost ?? 0), 0);
+  // Same Total Job Card Cost as Cost Reports and the Job Card print
+  // (getJobCardCostTotalsBulk): direct labor + material + indirect.
+  const costsById = await getJobCardCostTotalsBulk(workOrders);
+  const maintenanceTotal = Math.round(workOrders.reduce((sum, row) => sum + (costsById.get(row.id)?.totalCost ?? 0), 0) * 1000) / 1000;
   return (
     <>
       <PageHeader title="Finance Reports" description="Cost report foundation for maintenance and purchase workflows." />

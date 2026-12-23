@@ -69,10 +69,14 @@ import { formatJobCardDate } from "@/lib/work-orders/job-card-edit";
 import { formatKuwaitDate } from "@/lib/format/kuwait-time";
 import { ON_TEAM_ASSIGNMENT_STATUSES } from "@/lib/backend/workers/constants";
 import { getClosureReadinessForWorkOrders } from "@/lib/work-orders/closure-readiness-data";
+import { getJobCardCostTotalsBulk } from "@/lib/work-orders/job-card-cost-summary";
+import type { JobCardCostColumns } from "@/lib/reports/job-card-cost-columns";
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const PAGE_SIZE = 25;
+// High Cost tab: Total Job Card Cost (KWD) at or above this.
+const HIGH_COST_THRESHOLD_KWD = 500;
 
 // Maintenance Workflow Redesign Unit 9 — Job Cards are fully closed only from
 // "Closed"; legacy pre-Unit3 terminal strings are kept here defensively so any
@@ -573,9 +577,14 @@ export default async function WorkOrdersPage({ searchParams }: PageProps) {
       tabConditions.push({ status: { in: ["Waiting for Parts", "Waiting for Purchase"] } });
     } else if (ceoTab === "overdue") {
       tabConditions.push({ created_at: { lt: overdueThreshold }, status: { notIn: TERMINAL_STATUSES } });
-    } else if (ceoTab === "high_cost" && canSeeCosts) {
-      tabConditions.push({ total_work_order_cost: { gte: 500 } });
     }
+    // High Cost tab and Cost min filter on the Total Job Card Cost — the same
+    // number the Cost column shows and the Job Card print's Final Job Card
+    // Cost (getJobCardCostTotalsBulk), not the saved total_work_order_cost,
+    // which leaves out worker time, issued material and indirect cost. That
+    // total is not a database column, so these two filters are applied below.
+    const costFloors: number[] = [];
+    if (ceoTab === "high_cost" && canSeeCosts) costFloors.push(HIGH_COST_THRESHOLD_KWD);
     // User-applied filters
     if (search) tabConditions.push({ OR: [
       { work_order_number: { contains: search, mode: "insensitive" } },
@@ -592,38 +601,79 @@ export default async function WorkOrdersPage({ searchParams }: PageProps) {
     });
     if (canSeeCosts && costMin) {
       const costMinNum = parseFloat(costMin);
-      if (!Number.isNaN(costMinNum)) tabConditions.push({ total_work_order_cost: { gte: costMinNum } });
+      if (!Number.isNaN(costMinNum)) costFloors.push(costMinNum);
     }
+    const costFloor = costFloors.length ? Math.max(...costFloors) : null;
 
     const ceoWhere: Prisma.work_ordersWhereInput = { AND: tabConditions };
+    const ceoSelect = {
+      id: true,
+      work_order_number: true,
+      date_of_order: true,
+      created_at: true,
+      ordered_by: true,
+      maintenance_type: true,
+      priority: true,
+      status: true,
+      job_location: true,
+      total_labor_cost: true,
+      total_material_cost: true,
+      assets: { select: { asset_code: true, asset_name: true, plate_number: true } },
+      departments: { select: { name: true } },
+      purchase_requests: { select: { id: true, status: true, estimated_total: true } },
+    } satisfies Prisma.work_ordersSelect;
+
+    // One page of Job Cards plus its count. Without a cost floor: database
+    // paging, and cost totals for the 25 rows shown only. With one: every
+    // matching Job Card's total in one bulk pass (a fixed number of queries,
+    // never one per row), filtered on that total, then paged — so the count,
+    // the pages and the Cost column all use the same number.
+    const loadCeoPage = async () => {
+      if (costFloor === null) {
+        const [rows, total] = await Promise.all([
+          prisma.work_orders.findMany({ where: ceoWhere, orderBy: { created_at: "desc" }, skip: (page - 1) * PAGE_SIZE, take: PAGE_SIZE, select: ceoSelect }),
+          prisma.work_orders.count({ where: ceoWhere }),
+        ]);
+        const costs = canSeeCosts ? await getJobCardCostTotalsBulk(rows) : new Map<string, JobCardCostColumns>();
+        return { rows: rows.map((wo) => ({ ...wo, totalJobCardCost: costs.get(wo.id)?.totalCost ?? null })), total };
+      }
+      const candidates = await prisma.work_orders.findMany({
+        where: ceoWhere,
+        orderBy: { created_at: "desc" },
+        select: { id: true, total_labor_cost: true, total_material_cost: true },
+      });
+      const costs = await getJobCardCostTotalsBulk(candidates);
+      const matching = candidates.filter((c) => (costs.get(c.id)?.totalCost ?? 0) >= costFloor);
+      const pageIds = matching.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((c) => c.id);
+      const pageRows = pageIds.length ? await prisma.work_orders.findMany({ where: { id: { in: pageIds } }, select: ceoSelect }) : [];
+      const byId = new Map(pageRows.map((r) => [r.id, r]));
+      return {
+        rows: pageIds.map((id) => byId.get(id)).filter((r): r is NonNullable<typeof r> => Boolean(r)).map((wo) => ({ ...wo, totalJobCardCost: costs.get(wo.id)?.totalCost ?? null })),
+        total: matching.length,
+      };
+    };
+
+    // "Cost Exposure" card: active (non-terminal) Job Cards whose Total Job
+    // Card Cost is at or above the High Cost threshold — same total, one bulk
+    // pass, only for a viewer who may see costs. (It used to show a fixed 0.)
+    const countHighCostActive = async () => {
+      if (!canSeeCosts) return 0;
+      const active = await prisma.work_orders.findMany({
+        where: { AND: [...ceoBase, { status: { notIn: TERMINAL_STATUSES } }] },
+        select: { id: true, total_labor_cost: true, total_material_cost: true },
+      });
+      const costs = await getJobCardCostTotalsBulk(active);
+      return active.filter((c) => (costs.get(c.id)?.totalCost ?? 0) >= HIGH_COST_THRESHOLD_KWD).length;
+    };
 
     const [
-      ceoWorkOrders, ceoCount,
+      { rows: ceoWorkOrders, total: ceoCount },
+      highCostActiveCount,
       decisionsCount, highRiskCount, blockedCount, overdueCount, ceoFinanceCount,
       ceoDepts,
     ] = await Promise.all([
-      prisma.work_orders.findMany({
-        where: ceoWhere,
-        orderBy: { created_at: "desc" },
-        skip: (page - 1) * PAGE_SIZE,
-        take: PAGE_SIZE,
-        select: {
-          id: true,
-          work_order_number: true,
-          date_of_order: true,
-          created_at: true,
-          ordered_by: true,
-          maintenance_type: true,
-          priority: true,
-          status: true,
-          job_location: true,
-          total_work_order_cost: true,
-          assets: { select: { asset_code: true, asset_name: true, plate_number: true } },
-          departments: { select: { name: true } },
-          purchase_requests: { select: { id: true, status: true, estimated_total: true } },
-        },
-      }),
-      prisma.work_orders.count({ where: ceoWhere }),
+      loadCeoPage(),
+      countHighCostActive(),
       prisma.work_orders.count({ where: { AND: [...ceoBase, { purchase_requests: { some: { status: "Pending CEO Approval" } } }] } }),
       prisma.work_orders.count({ where: { AND: [...ceoBase, { priority: { in: ["High", "Urgent"] }, status: { notIn: TERMINAL_STATUSES } }] } }),
       prisma.work_orders.count({ where: { AND: [...ceoBase, { status: { in: ["Waiting for Parts", "Waiting for Purchase"] } }] } }),
@@ -650,7 +700,7 @@ export default async function WorkOrdersPage({ searchParams }: PageProps) {
             <KpiCard title="High Risk Work"            value={highRiskCount}   href="?ceo_tab=high_risk" tone={highRiskCount   > 0 ? "amber" : "gray"} icon={Zap}           detail="High/urgent open work orders"      urgent={highRiskCount > 0} />
             <KpiCard title="Blocked Operations"        value={blockedCount}    href="?ceo_tab=blocked"   tone={blockedCount    > 0 ? "amber" : "gray"} icon={Package}       detail="Waiting for materials or purchase" />
             <KpiCard title="Overdue Critical"          value={overdueCount}    href="?ceo_tab=overdue"   tone={overdueCount    > 0 ? "red"   : "gray"} icon={AlertTriangle} detail={`Open ${OVERDUE_DAYS}+ days`}      urgent={overdueCount > 0} />
-            <KpiCard title="Cost Exposure"             value={0}               href={canSeeCosts ? "?ceo_tab=high_cost" : "/reports/work-orders?report=cost-exposure"} tone="blue"  icon={canSeeCosts ? DollarSign : Eye} detail={canSeeCosts ? "High-cost active work orders" : "View cost report"} />
+            <KpiCard title="Cost Exposure"             value={highCostActiveCount}               href={canSeeCosts ? "?ceo_tab=high_cost" : "/reports/work-orders?report=cost-exposure"} tone="blue"  icon={canSeeCosts ? DollarSign : Eye} detail={canSeeCosts ? "High-cost active work orders" : "View cost report"} />
             <KpiCard title="Waiting Finance/Purchase"  value={ceoFinanceCount} href="?ceo_tab=decisions" tone={ceoFinanceCount > 0 ? "amber" : "gray"} icon={TrendingUp}    detail="Finance or CEO approval pending" />
           </section>
 
@@ -2024,7 +2074,8 @@ type CeoWO = {
   priority: string;
   status: string;
   job_location: string | null;
-  total_work_order_cost: Prisma.Decimal | null;
+  // Total Job Card Cost (print's Final Job Card Cost); null without cost permission.
+  totalJobCardCost: number | null;
   assets: { asset_code: string; asset_name: string; plate_number: string | null } | null;
   departments: { name: string } | null;
   purchase_requests: { id: string; status: string; estimated_total: Prisma.Decimal | null }[];
@@ -2185,7 +2236,7 @@ function CeoWorkOrderTable({
             const isOverdue    = !isTerminal && wo.created_at < overdueThreshold;
             const reason       = getCeoReason(wo, overdueThreshold);
             const hasCeoApproval = wo.purchase_requests.some((pr) => pr.status === "Pending CEO Approval");
-            const costNum      = canSeeCosts ? Number(wo.total_work_order_cost ?? 0) : 0;
+            const costNum      = canSeeCosts ? wo.totalJobCardCost ?? 0 : 0;
 
             return (
               <tr key={wo.id} className="transition hover:bg-gray-50">
@@ -2258,7 +2309,7 @@ function CeoWorkOrderTable({
                   <td className="px-4 py-3.5">
                     {costNum > 0 ? (
                       <span className="text-xs font-semibold text-[#111827]">
-                        {costNum.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })} KWD
+                        {costNum.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} KWD
                       </span>
                     ) : (
                       <span className="text-xs text-[#9CA3AF]">—</span>

@@ -72,7 +72,7 @@ import {
 } from "@/lib/work-orders/material-fulfillment";
 import { getWorkOrderLaborSummariesBulk, getLaborPeriodTotals, getPausedWorkSummary } from "@/lib/work-orders/work-session-totals";
 import { isCurrentlyPaused } from "@/lib/work-orders/paused-work";
-import { resolveEstimatedTotalHours } from "@/lib/work-orders/hours-variance";
+import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
 import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFacts } from "@/lib/work-orders/closure-requirements-data";
 import { getMaterialBalancesForItems } from "@/lib/store/offline-inventory-data";
@@ -1518,13 +1518,14 @@ export default async function DashboardPage({ searchParams }: PageProps) {
       totalAmount: mgCanViewCosts ? laborSummary.total_amount : null,
       // Unit 10G.21, Task 3 — hours-only, unconditional on canViewCosts
       // (same rule as every other Estimated/Actual surface in this app).
-      // Job Card Estimated Hours UX Simplification Unit 10G.22, Task 6:
-      // falls back to the sum of worker estimates only when the Job Card's
-      // own saved total is missing — see resolveEstimatedTotalHours.
-      estimatedHours: resolveEstimatedTotalHours(
-        r.estimated_labor_hours !== null ? Number(r.estimated_labor_hours) : null,
-        laborSummary.workers.map((w) => w.estimated_hours)
-      ),
+      // Total Estimated Worker Hours = sum of the on-team workers' own
+      // estimates; the saved figure only when none has one (Closed cards keep
+      // their saved figure) — see deriveEstimatedTotalHours.
+      estimatedHours: deriveEstimatedTotalHours({
+        savedHours: r.estimated_labor_hours !== null ? Number(r.estimated_labor_hours) : null,
+        workerEstimates: laborSummary.workers.map((w) => w.estimated_hours),
+        status: r.status,
+      }).hours,
       materialsLabel,
       attachmentsCount: r._count.work_order_attachments,
       detailHref: `/maintenance/work-orders/${r.id}`,

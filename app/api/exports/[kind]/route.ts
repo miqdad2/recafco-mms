@@ -16,6 +16,7 @@ import {
   getWorkOrderReport,
   parseReportFilters
 } from "@/lib/reports/data";
+import { LABOR_REVIEW_NOTE, MATERIAL_REVIEW_NOTE, UNPRICED_MATERIAL_NOTE } from "@/lib/reports/job-card-cost-columns";
 
 const exportKinds = new Set(["work-orders", "assets", "parts", "parts-requests", "purchase-requests", "inventory-movements", "costs", "preventive-maintenance"]);
 const sheetNames: Record<string, string> = {
@@ -94,9 +95,7 @@ async function rowsForKind(kind: string, filters: ReturnType<typeof parseReportF
         worker_type: row.worker_type,
         priority: row.priority,
         status: row.status,
-        total_labor_cost: row.total_labor_cost,
-        total_material_cost: row.total_material_cost,
-        total_work_order_cost: row.total_work_order_cost
+        ...costColumns(row)
       }, includeCosts);
     });
   }
@@ -131,9 +130,7 @@ async function rowsForKind(kind: string, filters: ReturnType<typeof parseReportF
       work_order_number: row.work_order_number,
       date_of_order: row.date_of_order,
       status: row.status,
-      labor_cost: row.total_labor_cost,
-      material_cost: row.total_material_cost,
-      total_cost: row.total_work_order_cost
+      ...costColumns(row)
     }));
   }
   const report = await getPreventiveReport(filters);
@@ -147,6 +144,45 @@ async function rowsForKind(kind: string, filters: ReturnType<typeof parseReportF
     next_service_running_hours: row.next_service_running_hours,
     next_service_date: row.next_service_date
   }));
+}
+
+// Same columns and figures as the Cost Reports screen (lib/reports/job-card-cost-columns.ts):
+// each total is the Job Card print's Final Job Card Cost. The old single
+// "labor" / "material" columns held only the lines typed on the former Job
+// Card form; they are now "old ... lines", next to worker time labor and
+// inventory-issued material. Every key holds "cost" or "total", so the
+// existing cleanCost() removes them all for a user without cost permission.
+function costColumns(row: {
+  worker_labor_hours: string;
+  worker_labor_cost: string;
+  legacy_labor_lines_cost: string;
+  labor_cost: string;
+  inventory_material_cost: string;
+  legacy_material_lines_cost: string;
+  material_cost: string;
+  indirect_cost: string;
+  total_cost: string;
+  labor_cost_review: boolean;
+  material_cost_review: boolean;
+  unpriced_material_lines: number;
+}) {
+  const checks = [
+    row.labor_cost_review ? LABOR_REVIEW_NOTE : null,
+    row.material_cost_review ? MATERIAL_REVIEW_NOTE : null,
+    row.unpriced_material_lines > 0 ? `${UNPRICED_MATERIAL_NOTE} (${row.unpriced_material_lines} line${row.unpriced_material_lines === 1 ? "" : "s"})` : null,
+  ].filter(Boolean);
+  return {
+    worker_hours: row.worker_labor_hours,
+    worker_time_labor_cost: row.worker_labor_cost,
+    old_labor_lines_cost: row.legacy_labor_lines_cost,
+    total_direct_labor_cost: row.labor_cost,
+    inventory_issued_materials_cost: row.inventory_material_cost,
+    old_material_lines_cost: row.legacy_material_lines_cost,
+    total_material_cost: row.material_cost,
+    indirect_cost: row.indirect_cost,
+    total_job_card_cost: row.total_cost,
+    cost_check: checks.join("; ")
+  };
 }
 
 function cleanCost(row: Record<string, unknown>, includeCosts: boolean) {
