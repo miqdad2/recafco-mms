@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useActionState, useState } from "react";
-import { AlertCircle, Loader2, X } from "lucide-react";
+import { AlertCircle, Check, Loader2, X } from "lucide-react";
 
 import { addManualTimeEntryAction, type WorkSessionState } from "@/app/actions/work-sessions";
 import { dispatchActionToast } from "@/lib/action-messages";
 import { LongPeriodConfirm } from "@/components/work-orders/long-period-confirm";
+import { timeDismissButton, timeIcon, timeSaveButton } from "@/components/work-orders/work-time-action-styles";
 import { parseKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { isUnusuallyLongPeriod, periodMinutes } from "@/lib/work-orders/work-time-correction-rules";
 
@@ -50,7 +51,7 @@ export function ManualTimeEntryModal({
         <div role="dialog" aria-modal="true" aria-labelledby="manual-entry-heading" className="relative w-full max-w-md rounded-xl bg-white p-6 shadow-2xl">
           <div className="mb-4 flex items-center justify-between">
             <h2 id="manual-entry-heading" className="text-lg font-bold text-[#111827]">
-              Add Manual Time Entry — {workerName}
+              Enter Time Manually — {workerName}
             </h2>
             <button type="button" onClick={onClose} className="rounded-md p-1.5 text-[#9CA3AF] hover:bg-gray-100 hover:text-[#4B5563]" aria-label="Close">
               <X className="h-5 w-5" />
@@ -86,11 +87,11 @@ export function ManualTimeEntryModal({
             </div>
 
             <div className="flex items-center gap-2 border-t border-[#F3F4F6] pt-4">
-              <button type="submit" disabled={isPending || (isLong && !confirmLong)} className="flex flex-1 items-center justify-center gap-2 rounded-md bg-[#ED1C24] py-2.5 text-sm font-bold text-white transition hover:bg-red-700 disabled:opacity-60">
-                {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-                {isPending ? "Saving…" : "Add Entry"}
+              <button type="submit" disabled={isPending || (isLong && !confirmLong)} className={`${timeSaveButton} flex-1`}>
+                {isPending ? <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden /> : <Check className={timeIcon} aria-hidden />}
+                {isPending ? "Saving…" : "Save Manual Time"}
               </button>
-              <button type="button" onClick={onClose} disabled={isPending} className="rounded-md border border-[#E5E7EB] bg-white px-4 py-2.5 text-sm font-bold text-[#4B5563] transition hover:bg-gray-50">
+              <button type="button" onClick={onClose} disabled={isPending} className={timeDismissButton}>
                 Cancel
               </button>
             </div>

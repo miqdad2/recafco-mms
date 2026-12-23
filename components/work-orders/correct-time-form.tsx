@@ -8,7 +8,7 @@ import { dispatchActionToast } from "@/lib/action-messages";
 import { formatDurationMinutes, formatKuwaitDateTime, parseKuwaitInputValue, toKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { LongPeriodConfirm } from "@/components/work-orders/long-period-confirm";
 import { timeDismissButton, timeIcon, timeSaveButton } from "@/components/work-orders/work-time-action-styles";
-import { checkTimeCorrection, CORRECTION_REASON_MAX_LENGTH, CORRECTION_REASON_MIN_LENGTH } from "@/lib/work-orders/work-time-correction-rules";
+import { checkTimeCorrection } from "@/lib/work-orders/work-time-correction-rules";
 import type { SessionRow } from "@/lib/work-orders/work-session-totals";
 
 // Worker Time Correction — Data Entry corrects the start/end times of one
@@ -152,22 +152,7 @@ export function CorrectTimeForm({
         <LongPeriodConfirm id={`confirm-long-${session.id}`} minutes={longMinutes} checked={confirmLong} onChange={setConfirmLong} disabled={isPending} />
       ) : null}
 
-      <div>
-        <label htmlFor={`correction-reason-${session.id}`} className="block text-sm font-bold text-[#374151]">
-          Reason for correction <span className="text-[#ED1C24]">*</span>
-        </label>
-        <textarea
-          id={`correction-reason-${session.id}`}
-          name="reason"
-          required
-          minLength={CORRECTION_REASON_MIN_LENGTH}
-          maxLength={CORRECTION_REASON_MAX_LENGTH}
-          rows={2}
-          disabled={isPending}
-          placeholder="Example: Worker forgot to press Pause at lunch"
-          className="focus-ring w-full rounded-md border border-[#D1D5DB] bg-white px-3 py-2 text-base"
-        />
-      </div>
+      <p className="text-sm text-[#4B5563]">Your name and the time are saved with this correction. The Maintenance Manager will review it.</p>
 
       {state?.ok === false ? (
         <p role="alert" className="flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 p-2.5 text-sm text-red-700">

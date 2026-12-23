@@ -31,9 +31,10 @@ import type { MaterialFulfillment } from "@/lib/work-orders/material-fulfillment
 // uses server-side, called here against the same laborSummary.workers data
 // already on the card — never a re-guess from rendered text.
 import { deriveSimpleWorkerState } from "@/lib/work-orders/hours-variance";
-import { countedWorkers, type RequirementConfirmation, type RequirementState } from "@/lib/work-orders/closure-readiness";
+import { countedWorkers, supervisorsFirst, type RequirementConfirmation, type RequirementState } from "@/lib/work-orders/closure-readiness";
 import { NotRequiredButton, NotRequiredNote } from "@/components/work-orders/requirement-not-required";
 import { formatKuwaitDateTime } from "@/lib/format/kuwait-time";
+import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
 
 // Daily Activity Compact Control Board Unit 9C, polished in Final UI Polish
 // Unit 9D.
@@ -137,6 +138,7 @@ export type DailyActivityCardData = {
     pendingCorrections: number;
     pendingByAssignment: Record<string, { start: string; end: string; minutes: number }[]>;
     manualMinutesByAssignment: Record<string, number>;
+    hoursReviewByAssignment?: Record<string, HoursReviewBadge>;
   } | null;
   dates: JobCardDates | null;
   timing: JobCardTiming | null;
@@ -604,8 +606,10 @@ export function DailyActivitySelectedPanel({
   onEditAssignment: () => void;
 }) {
   const detailHref = card.detailHref;
-  const teamWorkers = countedWorkers(card.laborSummary.workers);
-  const supervisorNames = card.laborSummary.workers.filter((w) => w.worker_role === "Supervisor").map((w) => w.worker_name);
+  // Every assigned worker gets a row with time controls — the Supervisor
+  // first (no separate read-only Supervisor line). Readiness elsewhere keeps
+  // countedWorkers (an overseeing Supervisor never holds up closure).
+  const teamWorkers = supervisorsFirst(card.laborSummary.workers);
   const hasTeam = card.laborSummary.workers.length > 0;
   // Task 6/12 — never repeat the same click as both the panel's one primary
   // Next Action button AND a mini-section/empty-state secondary button
@@ -886,11 +890,6 @@ export function DailyActivitySelectedPanel({
             </button>
           ) : null}
         </div>
-        {supervisorNames.length > 0 ? (
-          <p className="mb-1.5 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2 text-sm text-[#4B5563]">
-            Supervisor: <strong className="text-[#111827]">{supervisorNames.join(", ")}</strong>
-          </p>
-        ) : null}
         {teamWorkers.length === 0 ? (
           card.requirements.workersConfirmation ? (
             <NotRequiredNote label="No Workers Required" confirmation={card.requirements.workersConfirmation} />
@@ -918,6 +917,7 @@ export function DailyActivitySelectedPanel({
                 canRequestManualTime={card.canRequestManualTime && card.canManageSessions}
                 pendingManualEntries={card.timeSummary?.pendingByAssignment[w.worker_assignment_id] ?? []}
                 manualMinutes={card.timeSummary?.manualMinutesByAssignment[w.worker_assignment_id] ?? 0}
+                hoursReview={card.timeSummary?.hoursReviewByAssignment?.[w.worker_assignment_id]}
                 canRequestCorrection={card.canRequestManualTime && card.canManageSessions}
                 closureRequested={card.status === "Closure Requested"}
               />

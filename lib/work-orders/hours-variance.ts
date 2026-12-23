@@ -124,6 +124,15 @@ export function deriveSimpleWorkerState(assignmentStatus: string, sessionStatus:
   return "Not Started";
 }
 
+/**
+ * The label shown for a worker: a worker with manually entered time but no
+ * timer is "Not Finished" (not "Not Started") until the work is marked
+ * finished — one rule for the worker rows, Daily Activity and the print.
+ */
+export function workerLifecycleLabel(state: SimpleWorkerState, manualMinutes: number): SimpleWorkerState | "Not Finished" {
+  return state === "Not Started" && manualMinutes > 0 ? "Not Finished" : state;
+}
+
 // Same state -> tone mapping convention as hoursVarianceTone above.
 export function simpleWorkerStateTone(state: SimpleWorkerState): "green" | "amber" | "blue" | "gray" {
   if (state === "Working") return "blue";

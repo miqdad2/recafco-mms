@@ -83,6 +83,18 @@ export function parseKuwaitInputValue(value: string): Date | null {
 }
 
 /** "2 h 15 min", "45 min", "0 min". */
+/** A difference of minutes: "+30 min", "−1 h 15 min", "0 min" (formatDurationMinutes with a sign). */
+export function formatSignedDurationMinutes(minutes: number): string {
+  const rounded = Math.round(minutes);
+  if (rounded === 0) return "0 min";
+  return `${rounded > 0 ? "+" : "−"}${formatDurationMinutes(Math.abs(rounded))}`;
+}
+
+/** Hours entered as a decimal (an estimate such as 2.5) as "2 h 30 min". */
+export function formatDecimalHours(hours: number): string {
+  return formatDurationMinutes(Math.round(hours * 60));
+}
+
 export function formatDurationMinutes(minutes: number): string {
   const total = Math.max(0, Math.round(minutes));
   const h = Math.floor(total / 60);

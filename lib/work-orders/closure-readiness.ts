@@ -32,7 +32,32 @@ export function isOverseeingSupervisor(worker: { worker_role: string; assignment
   return worker.worker_role === "Supervisor" && worker.assignment_status !== "finished" && worker.status === "Not Started" && worker.total_minutes === 0;
 }
 
-/** The team members who count as workers for readiness and worker controls. */
+/**
+ * Every assigned worker, Supervisors first (then the original order), for
+ * DISPLAY: a Supervisor always gets a normal worker row with the same time
+ * controls (Start, Enter Time Manually, View Sessions, Manager Add / Edit
+ * Hours). Readiness still uses countedWorkers below — an overseeing
+ * Supervisor with no time never holds up closure.
+ */
+export function supervisorsFirst<T extends { worker_role: string }>(workers: T[]): T[] {
+  // Same team order as the Job Card print: Supervisor, Technician, Helper/Labor.
+  return byTeamRole(workers, (w) => w.worker_role);
+}
+
+const TEAM_ROLE_RANK: Record<string, number> = { Supervisor: 0, Technician: 1, "Helper/Labor": 2 };
+
+/**
+ * Team order for printed lists: Supervisor, Technician, Helper/Labor (any
+ * other role last); workers with the same role keep their original order.
+ */
+export function byTeamRole<T>(rows: T[], role: (row: T) => string): T[] {
+  return rows
+    .map((row, i) => ({ row, i, rank: TEAM_ROLE_RANK[role(row)] ?? 3 }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((x) => x.row);
+}
+
+/** The team members who count as workers for readiness (closure) checks. */
 export function countedWorkers<T extends { worker_role: string; assignment_status: string; status: string; total_minutes: number }>(workers: T[]): T[] {
   return workers.filter((w) => !isOverseeingSupervisor(w));
 }

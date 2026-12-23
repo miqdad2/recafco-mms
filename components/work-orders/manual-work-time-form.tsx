@@ -11,8 +11,6 @@ import { formatDurationMinutes, toKuwaitInputValue } from "@/lib/format/kuwait-t
 import { cn } from "@/lib/utils";
 import {
   checkManualHoursEntry,
-  CORRECTION_REASON_MAX_LENGTH,
-  CORRECTION_REASON_MIN_LENGTH,
   parseActualHours,
   suggestedManualMinutes,
 } from "@/lib/work-orders/work-time-correction-rules";
@@ -56,8 +54,9 @@ export function ManualWorkTimeForm({
   // The worker already has recorded periods: this adds another, separate one.
   hasRecordedTime: boolean;
   existing?: ManualTimeExisting;
-  // The Maintenance Manager is changing manual time: no Reason / Remarks
-  // (optional on the server for the Manager only; Data Entry still gives one).
+  // The Maintenance Manager is changing manual time (no review note shown).
+  // No one writes a Reason / Remarks here any more: the server records who
+  // saved what, and when; a Data Entry change goes to the Manager for review.
   managerChange?: boolean;
   onClose: () => void;
   onSaved?: () => void;
@@ -119,10 +118,8 @@ export function ManualWorkTimeForm({
   const enteredMinutes = parseActualHours(hours);
   const needsLongConfirm = preview !== null && ((preview.ok && preview.unusuallyLong) || (!preview.ok && preview.needsLongPeriodConfirmation === true));
   const multiDay = Boolean(startDate && endDate && startDate !== endDate);
-  // Change Manual Time is the compact form; the Manager gives no reason there
-  // (the server records who changed what, and when).
   const changing = Boolean(existing);
-  const askReason = !(changing && managerChange);
+  const showReviewNote = !managerChange;
 
   return (
     <>
@@ -145,7 +142,7 @@ export function ManualWorkTimeForm({
                 </p>
               ) : (
                 <p className="mt-0.5 text-sm text-[#4B5563]">
-                  For work done without the timer. It is saved at once; the Manager checks it when reviewing the Job Card closure.
+                  For work done without the timer. It is saved at once and counted in the worker&apos;s hours.
                 </p>
               )}
             </div>
@@ -270,23 +267,8 @@ export function ManualWorkTimeForm({
                 <LongPeriodConfirm id="mwt-confirm-long" minutes={enteredMinutes} checked={confirmLong} onChange={setConfirmLong} disabled={isPending} />
               ) : null}
 
-              {askReason ? (
-                <div>
-                  <label htmlFor="mwt-reason" className={labelClass}>
-                    Reason / Remarks <span className="text-[#ED1C24]">*</span>
-                  </label>
-                  <textarea
-                    id="mwt-reason"
-                    name="reason"
-                    required
-                    rows={2}
-                    minLength={CORRECTION_REASON_MIN_LENGTH}
-                    maxLength={CORRECTION_REASON_MAX_LENGTH}
-                    disabled={isPending}
-                    placeholder="Example: Timer was not used; supervisor confirmed 9 hours over 3 days"
-                    className="focus-ring w-full rounded-md border border-[#D1D5DB] bg-white px-3 py-2 text-base sm:text-sm"
-                  />
-                </div>
+              {showReviewNote ? (
+                <p className="text-sm text-[#4B5563]">Your name and the time are saved with these hours. The Maintenance Manager will review them.</p>
               ) : null}
 
               {state?.ok === false ? (

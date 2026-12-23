@@ -51,7 +51,7 @@ export async function requestWorkTimeCorrectionAction(
       ok: true,
       message: result.alreadySaved
         ? "This correction was already saved."
-        : `Time corrected for ${result.workerName}: now ${formatDurationMinutes(result.minutes)}. The Manager sees it when reviewing the closure.`,
+        : `Time corrected for ${result.workerName}: now ${formatDurationMinutes(result.minutes)}. The Maintenance Manager will review it.`,
     };
   } catch (error) {
     return { ok: false, error: safeErrorMessage(error) };
@@ -85,7 +85,9 @@ export async function saveManualWorkTimeAction(
       revalidateJobCard(result.workOrderId);
       return {
         ok: true,
-        message: result.alreadySaved ? "This change was already saved." : `Manual time changed for ${result.workerName}: now ${formatDurationMinutes(result.minutes)}.`,
+        message: result.alreadySaved
+          ? "This change was already saved."
+          : `Manual time changed for ${result.workerName}: now ${formatDurationMinutes(result.minutes)}.${result.reviewRequired ? " The Maintenance Manager will review it." : ""}`,
       };
     }
     const result = await recordManualWorkTime(context, { ...manualFields(formData), workerAssignmentId: uuid.parse(formData.get("worker_assignment_id")) });
@@ -94,7 +96,7 @@ export async function saveManualWorkTimeAction(
       ok: true,
       message: result.alreadySaved
         ? "This time was already saved."
-        : `${formatDurationMinutes(result.minutes)} saved for ${result.workerName}.${
+        : `${formatDurationMinutes(result.minutes)} saved for ${result.workerName}. The Maintenance Manager will review these hours.${
             result.possibleConflictCount
               ? " The dates overlap other work of this worker; the Manager will see this when reviewing the closure."
               : ""

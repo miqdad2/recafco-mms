@@ -10,6 +10,7 @@ import {
   type WorkTimeCorrectionActionState,
 } from "@/app/actions/work-time-corrections";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { enteredReasonText } from "@/lib/work-orders/hours-review";
 import { SessionHistoryModal } from "@/components/work-orders/session-history-modal";
 import { ManagerHoursDialog } from "@/components/work-orders/manager-hours-dialog";
 import {
@@ -300,12 +301,22 @@ export function TimeCorrectionsPanel({
                   </span>
                 ) : null}
               </p>
-              <p className="mt-1 text-sm text-[#374151]">
-                <span className="font-bold">Reason:</span> {c.reason}
-              </p>
+              {enteredReasonText(c.reason) ? (
+                <p className="mt-1 text-sm text-[#374151]">
+                  <span className="font-bold">Reason:</span> {enteredReasonText(c.reason)}
+                </p>
+              ) : null}
               <p className="mt-1 text-xs text-[#6B7280]">
                 {manual ? "Entered by" : c.directByManager ? "Corrected directly by the Manager" : "Corrected by"} {c.requestedByName} on {formatKuwaitDateTime(c.requestedAt)}
               </p>
+              {/* Worker Hours Manager Review — plain status here; the alert itself is on the worker row. */}
+              {c.managerReviewedAt ? (
+                <p className="mt-1 text-xs font-semibold text-[#15803D]">
+                  Reviewed by {c.managerReviewedByName ?? "the Manager"} on {formatKuwaitDateTime(c.managerReviewedAt)}
+                </p>
+              ) : c.needsReview ? (
+                <p className="mt-1 text-xs font-semibold text-[#92400E]">Waiting for the Manager&apos;s review</p>
+              ) : null}
               {(() => {
                 const label = editLabel(c);
                 return label ? (

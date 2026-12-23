@@ -11,6 +11,12 @@ import { AppError } from "@/lib/errors/app-error";
 import { formatDurationMinutes, parseKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { hasPermission } from "@/lib/security/permissions";
+import {
+  DATA_ENTRY_SYSTEM_REASONS,
+  enteredReasonText,
+  MANAGER_CHANGE_NO_REASON,
+  type HoursReviewBadge,
+} from "@/lib/work-orders/hours-review";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import {
   checkManualHoursEntry,
@@ -133,6 +139,25 @@ async function loadTimeEditableJobCard(tx: BackendTransaction, context: CurrentU
   return wo;
 }
 
+// Data Entry no longer writes a reason (Reason / Remarks removed from the
+// forms). The reason column is required, so an empty reason is stored as one
+// of these system texts — never presented as the user's own words. Who, when,
+// and the before/after values are kept in the row and the audit log.
+export { DATA_ENTRY_SYSTEM_REASONS, MANAGER_CHANGE_NO_REASON };
+
+// Optional reason: empty → the system text; anything typed is still checked.
+function optionalReason(raw: string | undefined, what: string, systemText: string): { reason: string; entered: boolean } {
+  const typed = (raw ?? "").trim();
+  if (typed === "") return { reason: systemText, entered: false };
+  return { reason: cleanReason(typed, what), entered: true };
+}
+
+// A Data Entry change is reviewed by the Manager; a Manager's / Super Admin's
+// own change is not (they are the reviewers).
+function needsManagerReview(context: CurrentUserContext): boolean {
+  return !canReviewTimeCorrection(context);
+}
+
 function cleanReason(raw: string, what: string): string {
   const reason = raw.trim();
   if (reason.length < CORRECTION_REASON_MIN_LENGTH) {
@@ -203,7 +228,8 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
   if (!canRequestTimeCorrection(context)) {
     throw new AppError("Only Maintenance Data Entry can correct worker time here. Managers use Edit / Correct.", { code: "FORBIDDEN" });
   }
-  const reason = cleanReason(input.reason, "the correction");
+  const { reason, entered: reasonEntered } = optionalReason(input.reason, "the correction", DATA_ENTRY_SYSTEM_REASONS.timerCorrection);
+  const reviewRequired = needsManagerReview(context);
   const correctedStart = parseKuwaitInputValue(input.correctedStart);
   const correctedEnd = parseKuwaitInputValue(input.correctedEnd);
 
@@ -218,7 +244,7 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
       if (!session) throw new AppError("Work period was not found.", { code: "NOT_FOUND" });
       await lockWorkerTime(tx, session.worker_id);
       const saved = await findSavedSubmission(tx, input.submissionId, context.userId);
-      if (saved) return { correction: saved, workerName: session.worker_profiles.name, workOrderNumber: null as string | null, alreadySaved: true };
+      if (saved) return { correction: saved, workerName: session.worker_profiles.name, workOrderNumber: null as string | null, workerAssignmentId: session.worker_assignment_id, alreadySaved: true };
 
       const wo = await loadTimeEditableJobCard(tx, context, session.work_order_id);
       if (session.status === "Active") {
@@ -261,6 +287,7 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
           status: "Recorded",
           requested_by: context.userId,
           client_submission_id: input.submissionId ?? null,
+          review_required: reviewRequired,
         },
       });
       // The first system-recorded values stay in original_* (only written while empty).
@@ -282,7 +309,7 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
           updated_at: now,
         },
       });
-      return { correction, workerName: session.worker_profiles.name, workOrderNumber: wo.work_order_number, alreadySaved: false };
+      return { correction, workerName: session.worker_profiles.name, workOrderNumber: wo.work_order_number, workerAssignmentId: session.worker_assignment_id, alreadySaved: false };
     });
 
   const result = await runOnce(run, input.submissionId, context.userId);
@@ -297,7 +324,6 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
         summary: `Worker time corrected for ${result.workerName} on ${result.workOrderNumber ?? "a Job Card"}`,
         metadata: {
           correction_id: c.id,
-          session_id: c.work_session_id,
           worker_name: result.workerName,
           original_started_at: c.original_started_at!.toISOString(),
           original_ended_at: c.original_ended_at!.toISOString(),
@@ -305,6 +331,18 @@ export async function correctRecordedWorkTime(context: CurrentUserContext, input
           corrected_started_at: c.corrected_started_at.toISOString(),
           corrected_ended_at: c.corrected_ended_at.toISOString(),
           corrected_duration_minutes: c.corrected_duration_minutes,
+          ...traceMetadata(context, {
+            action: "correct_timer_time",
+            source: "timer",
+            jobCardNumber: result.workOrderNumber,
+            workerId: c.worker_id,
+            workerAssignmentId: result.workerAssignmentId,
+            sessionId: c.work_session_id,
+            previousMinutes: c.original_duration_minutes,
+            newMinutes: c.corrected_duration_minutes,
+            reviewRequired: c.review_required,
+            reasonEntered,
+          }),
           reason,
         },
       }),
@@ -330,6 +368,43 @@ async function runOnce<T extends { correction: { requested_by: string }; already
     }
     throw error;
   }
+}
+
+// One shape for every worker-time audit row written here, so a Data Entry
+// change can always be traced: who (user and role), what (action, source),
+// where (Job Card, worker, period) and the hours before, after and the difference.
+function traceMetadata(
+  context: CurrentUserContext,
+  t: {
+    action: string;
+    source: "manual_entry" | "timer";
+    jobCardNumber: string | null;
+    workerId: string;
+    workerAssignmentId: string | null;
+    sessionId: string | null;
+    previousMinutes: number | null;
+    newMinutes: number;
+    reviewRequired: boolean;
+    reasonEntered: boolean;
+  }
+) {
+  const previous = t.previousMinutes ?? 0;
+  return {
+    time_action: t.action,
+    time_source: t.source,
+    job_card_number: t.jobCardNumber,
+    worker_id: t.workerId,
+    worker_assignment_id: t.workerAssignmentId,
+    session_id: t.sessionId,
+    actor_user_id: context.userId,
+    actor_role: context.role?.slug ?? null,
+    previous_minutes: previous,
+    new_minutes: t.newMinutes,
+    difference_minutes: t.newMinutes - previous,
+    review_required: t.reviewRequired,
+    reason_entered: t.reasonEntered,
+    recorded_at: new Date().toISOString(),
+  };
 }
 
 // ── Manual work time (saved at once) ─────────────────────────────────────────
@@ -364,7 +439,8 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
   if (!canRequestTimeCorrection(context)) {
     throw new AppError("Only Maintenance Data Entry can enter worker time manually here. Managers use Add Manual Entry.", { code: "FORBIDDEN" });
   }
-  const reason = cleanReason(input.reason, "entering the time manually");
+  const { reason, entered: reasonEntered } = optionalReason(input.reason, "entering the time manually", DATA_ENTRY_SYSTEM_REASONS.manualEntry);
+  const reviewRequired = needsManagerReview(context);
 
   const run = () =>
     withBackendTransaction(context.userId, async (tx) => {
@@ -418,7 +494,7 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
           calculated_amount: computeAmount(check.actualMinutes, rate),
           is_manual_entry: true,
           entered_by: context.userId,
-          notes: `Entered manually: ${reason}`,
+          notes: reasonEntered ? `Entered manually: ${reason}` : "Entered manually",
           start_time_known: check.startTimeKnown,
           end_time_known: check.endTimeKnown,
           period_is_span: check.isSpan,
@@ -439,6 +515,7 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
           status: "Recorded",
           requested_by: context.userId,
           client_submission_id: input.submissionId,
+          review_required: reviewRequired,
         },
       });
       return {
@@ -462,13 +539,23 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
         summary: `Manual work time saved for ${result.workerName} on ${result.workOrderNumber ?? "a Job Card"}: ${formatDurationMinutes(e.corrected_duration_minutes)}`,
         metadata: {
           entry_id: e.id,
-          session_id: e.work_session_id,
-          worker_assignment_id: e.worker_assignment_id,
           worker_name: result.workerName,
           started_at: e.corrected_started_at.toISOString(),
           ended_at: e.corrected_ended_at.toISOString(),
           actual_minutes: e.corrected_duration_minutes,
           possible_conflicts: result.conflicts.map((p) => p.jobCardNumber ?? "another Job Card").join(", ") || null,
+          ...traceMetadata(context, {
+            action: "enter_manual_time",
+            source: "manual_entry",
+            jobCardNumber: result.workOrderNumber,
+            workerId: e.worker_id,
+            workerAssignmentId: e.worker_assignment_id,
+            sessionId: e.work_session_id,
+            previousMinutes: 0,
+            newMinutes: e.corrected_duration_minutes,
+            reviewRequired: e.review_required,
+            reasonEntered,
+          }),
           reason,
         },
       }),
@@ -489,20 +576,24 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
 // Stored as the correction's reason (a required column) when the Manager
 // changes manual time without writing one. Who, when, and the previous and new
 // values are kept in the correction row and the audit log either way.
-export const MANAGER_CHANGE_NO_REASON = "Changed by the Maintenance Manager (no reason entered)";
 
 // Change a manual entry (Data Entry, or the Manager): the period row takes
 // the new dates and hours; its first values stay in original_*, and this
-// change is one audit row (entry_kind "correction"). Data Entry must give a
-// reason; for the Manager (canReviewTimeCorrection) it is optional.
+// change is one audit row (entry_kind "correction"). The reason is optional
+// for everyone (a system text is stored when empty); a Data Entry change is
+// flagged for the Manager's review (review_required).
 export async function changeManualWorkTime(context: CurrentUserContext, input: ManualWorkTimeFields & { sessionId: string }) {
   assertActiveUser(context);
   const managerChange = canReviewTimeCorrection(context);
   if (!canRequestTimeCorrection(context) && !managerChange) {
     throw new AppError("You do not have permission to change worker time.", { code: "FORBIDDEN" });
   }
-  const reasonEntered = input.reason.trim() !== "";
-  const reason = managerChange && !reasonEntered ? MANAGER_CHANGE_NO_REASON : cleanReason(input.reason, "the change");
+  const { reason, entered: reasonEntered } = optionalReason(
+    input.reason,
+    "the change",
+    managerChange ? MANAGER_CHANGE_NO_REASON : DATA_ENTRY_SYSTEM_REASONS.manualChange
+  );
+  const reviewRequired = needsManagerReview(context);
 
   const run = () =>
     withBackendTransaction(context.userId, async (tx) => {
@@ -559,6 +650,7 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
           status: "Recorded",
           requested_by: context.userId,
           client_submission_id: input.submissionId,
+          review_required: reviewRequired,
         },
       });
       await tx.workOrderWorkSession.update({
@@ -596,10 +688,6 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
         summary: `Manual work time changed for ${result.workerName} on ${result.workOrderNumber ?? "a Job Card"}: ${formatDurationMinutes(c.original_duration_minutes ?? 0)} → ${formatDurationMinutes(c.corrected_duration_minutes)}`,
         metadata: {
           correction_id: c.id,
-          session_id: c.work_session_id,
-          job_card_number: result.workOrderNumber,
-          worker_id: c.worker_id,
-          worker_assignment_id: result.workerAssignmentId,
           worker_name: result.workerName,
           original_started_at: c.original_started_at?.toISOString() ?? null,
           original_ended_at: c.original_ended_at?.toISOString() ?? null,
@@ -607,15 +695,33 @@ export async function changeManualWorkTime(context: CurrentUserContext, input: M
           corrected_started_at: c.corrected_started_at.toISOString(),
           corrected_ended_at: c.corrected_ended_at.toISOString(),
           corrected_minutes: c.corrected_duration_minutes,
+          ...traceMetadata(context, {
+            action: "change_manual_time",
+            source: "manual_entry",
+            jobCardNumber: result.workOrderNumber,
+            workerId: c.worker_id,
+            workerAssignmentId: result.workerAssignmentId,
+            sessionId: c.work_session_id,
+            previousMinutes: c.original_duration_minutes,
+            newMinutes: c.corrected_duration_minutes,
+            reviewRequired: c.review_required,
+            reasonEntered,
+          }),
           reason,
-          reason_entered: reasonEntered,
           changed_by_role: context.role?.slug ?? null,
         },
       }),
       emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_WORK_TIME_UPDATED, c.work_order_id, context.userId),
     ]);
   }
-  return { correctionId: c.id, workOrderId: c.work_order_id, alreadySaved: result.alreadySaved, workerName: result.workerName, minutes: c.corrected_duration_minutes };
+  return {
+    correctionId: c.id,
+    workOrderId: c.work_order_id,
+    alreadySaved: result.alreadySaved,
+    workerName: result.workerName,
+    minutes: c.corrected_duration_minutes,
+    reviewRequired: c.review_required,
+  };
 }
 
 // ── Review ───────────────────────────────────────────────────────────────────
@@ -929,6 +1035,13 @@ export type TimeCorrectionView = {
   requestedByMe: boolean;
   // A Manager's own Edit / Correct (recorded and decided by the same Manager).
   directByManager: boolean;
+  // Worker Hours Manager Review: a Data Entry change waiting for the Manager
+  // (needsReview), or reviewed (managerReviewed*). Both false/null for rows
+  // that were never tracked (older rows, Manager changes).
+  reviewRequired: boolean;
+  needsReview: boolean;
+  managerReviewedByName: string | null;
+  managerReviewedAt: string | null;
   // Cost viewers only (null otherwise — never computed for Data Entry).
   costImpact: { hourlyRate: number; originalAmount: number; correctedAmount: number; difference: number } | null;
 };
@@ -946,6 +1059,7 @@ export async function getTimeCorrectionsForWorkOrder(
       worker_profiles: { select: { name: true } },
       profiles_requested_by: { select: { full_name: true } },
       profiles_reviewed_by: { select: { full_name: true } },
+      profiles_manager_reviewed_by: { select: { full_name: true } },
       work_session: { select: { hourly_rate_snapshot: true, worker_assignment_id: true, start_time_known: true, end_time_known: true, is_manual_entry: true, status: true } },
       worker_assignment: { select: { hourly_rate_snapshot: true } },
     },
@@ -983,6 +1097,10 @@ export async function getTimeCorrectionsForWorkOrder(
       reviewRemarks: r.review_remarks,
       requestedByMe: r.requested_by === viewer.userId,
       directByManager: r.status === "Approved" && r.reviewed_by === r.requested_by,
+      reviewRequired: r.review_required,
+      needsReview: isAwaitingHoursReview(r),
+      managerReviewedByName: r.profiles_manager_reviewed_by?.full_name ?? null,
+      managerReviewedAt: r.manager_reviewed_at?.toISOString() ?? null,
       costImpact: viewer.canViewCosts
         ? { hourlyRate: rate, originalAmount, correctedAmount, difference: Math.round((correctedAmount - originalAmount) * 1000) / 1000 }
         : null,
@@ -1006,13 +1124,16 @@ export type WorkTimeSourceSummary = {
   pendingByAssignment: Record<string, { start: string; end: string; minutes: number }[]>;
   // Per worker assignment: approved/entered manual minutes (for the badge).
   manualMinutesByAssignment: Record<string, number>;
+  // Worker Hours Manager Review: Data Entry changes waiting for the Manager.
+  hoursReviewPending: number;
+  hoursReviewByAssignment: Record<string, HoursReviewBadge>;
 };
 
 /** Bulk, read-only. Caller has already scoped workOrderIds by visibility. Minutes only — no money. */
 export async function getWorkTimeSourceSummaries(db: DbClient, workOrderIds: string[]): Promise<Map<string, WorkTimeSourceSummary>> {
   const out = new Map<string, WorkTimeSourceSummary>();
   if (workOrderIds.length === 0) return out;
-  const [sessions, pending] = await Promise.all([
+  const [sessions, pending, awaitingReview] = await Promise.all([
     db.workOrderWorkSession.findMany({
       where: { work_order_id: { in: workOrderIds }, status: { not: "Cancelled" } },
       select: { work_order_id: true, worker_assignment_id: true, duration_minutes: true, is_manual_entry: true, original_started_at: true },
@@ -1022,11 +1143,35 @@ export async function getWorkTimeSourceSummaries(db: DbClient, workOrderIds: str
       select: { work_order_id: true, entry_kind: true, worker_assignment_id: true, corrected_started_at: true, corrected_ended_at: true, corrected_duration_minutes: true },
       orderBy: { corrected_started_at: "asc" },
     }),
+    db.workSessionTimeCorrection.findMany({
+      where: { work_order_id: { in: workOrderIds }, ...AWAITING_HOURS_REVIEW },
+      orderBy: { requested_at: "desc" },
+      select: {
+        work_order_id: true,
+        entry_kind: true,
+        worker_assignment_id: true,
+        corrected_duration_minutes: true,
+        original_duration_minutes: true,
+        requested_at: true,
+        profiles_requested_by: { select: { full_name: true } },
+        work_session: { select: { worker_assignment_id: true } },
+      },
+    }),
   ]);
   const get = (id: string) => {
     let s = out.get(id);
     if (!s) {
-      s = { automaticMinutes: 0, manualMinutes: 0, correctedPeriods: 0, pendingManualEntries: 0, pendingCorrections: 0, pendingByAssignment: {}, manualMinutesByAssignment: {} };
+      s = {
+        automaticMinutes: 0,
+        manualMinutes: 0,
+        correctedPeriods: 0,
+        pendingManualEntries: 0,
+        pendingCorrections: 0,
+        pendingByAssignment: {},
+        manualMinutesByAssignment: {},
+        hoursReviewPending: 0,
+        hoursReviewByAssignment: {},
+      };
       out.set(id, s);
     }
     return s;
@@ -1055,5 +1200,220 @@ export async function getWorkTimeSourceSummaries(db: DbClient, workOrderIds: str
       sum.pendingCorrections += 1;
     }
   }
+  // Newest first, so the first row seen per worker is the latest change.
+  for (const r of awaitingReview) {
+    const assignmentId = r.worker_assignment_id ?? r.work_session?.worker_assignment_id;
+    if (!assignmentId) continue;
+    const sum = get(r.work_order_id);
+    sum.hoursReviewPending += 1;
+    const badge = sum.hoursReviewByAssignment[assignmentId];
+    if (badge) badge.count += 1;
+    else {
+      sum.hoursReviewByAssignment[assignmentId] = {
+        count: 1,
+        latestMinutes: r.corrected_duration_minutes,
+        latestPreviousMinutes: r.entry_kind === "manual_entry" ? null : r.original_duration_minutes,
+        latestKind: r.entry_kind === "manual_entry" ? "manual_entry" : "correction",
+        latestByName: r.profiles_requested_by.full_name,
+        latestAt: r.requested_at.toISOString(),
+      };
+    }
+  }
   return out;
+}
+
+// ── Worker Hours Manager Review ──────────────────────────────────────────────
+//
+// Every Data Entry change of worker hours is one history row with
+// review_required = true (a version of the hours). It "Needs Review" until the
+// Manager marks THAT row reviewed (manager_reviewed_at / _by). A later change
+// is a new row, so it needs review again; marking reviewed names the exact
+// rows the Manager saw, so a stale review never acknowledges a newer change.
+// Reviewing changes no hours, no cost and no closure state.
+
+export const AWAITING_HOURS_REVIEW = { review_required: true, manager_reviewed_at: null, status: "Recorded" } as const;
+
+function isAwaitingHoursReview(r: { review_required: boolean; manager_reviewed_at: Date | null; status: string }) {
+  return r.review_required && r.manager_reviewed_at === null && r.status === "Recorded";
+}
+
+export type { HoursReviewBadge };
+
+export type HoursReviewEntry = {
+  id: string;
+  kind: "manual_entry" | "correction" | "manager_adjustment";
+  sessionId: string | null;
+  previousMinutes: number | null;
+  newMinutes: number;
+  differenceMinutes: number;
+  start: string;
+  end: string;
+  startTimeKnown: boolean;
+  endTimeKnown: boolean;
+  periodIsSpan: boolean;
+  enteredByName: string;
+  enteredAt: string;
+  // The user's own words only; a stored system text is not shown as a reason.
+  reasonEntered: string | null;
+  needsReview: boolean;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+};
+
+export type WorkerHoursReview = {
+  workOrderId: string;
+  jobCardNumber: string | null;
+  jobCardStatus: string;
+  workerAssignmentId: string;
+  workerName: string;
+  workerRole: string | null;
+  currentMinutes: number;
+  pending: HoursReviewEntry[];
+  // Earlier changes of this worker's hours on this Job Card (newest first).
+  history: HoursReviewEntry[];
+};
+
+
+export function assertCanReviewHours(context: CurrentUserContext) {
+  assertActiveUser(context);
+  if (!canReviewTimeCorrection(context)) {
+    throw new AppError("Only the Maintenance Manager can review worker hours.", { code: "FORBIDDEN" });
+  }
+}
+
+/** Manager only. One worker's hours changes on one Job Card, for the Review Hours dialog. */
+export async function getWorkerHoursReview(db: DbClient, context: CurrentUserContext, workerAssignmentId: string): Promise<WorkerHoursReview> {
+  assertCanReviewHours(context);
+  const assignment = await db.workOrderWorkerAssignment.findUnique({
+    where: { id: workerAssignmentId },
+    select: { id: true, work_order_id: true, worker_role: true, worker_profiles: { select: { name: true } } },
+  });
+  if (!assignment) throw new AppError("This worker is not assigned to the Job Card.", { code: "NOT_FOUND" });
+  const wo = await db.work_orders.findFirst({
+    where: { AND: [{ id: assignment.work_order_id }, { deleted_at: null }, getWorkOrderVisibilityFilter(context)] },
+    select: { id: true, work_order_number: true, status: true },
+  });
+  if (!wo) throw new AppError("Job Card was not found.", { code: "NOT_FOUND" });
+
+  const [rows, sessions] = await Promise.all([
+    db.workSessionTimeCorrection.findMany({
+      where: {
+        work_order_id: wo.id,
+        status: { in: ["Recorded", "Approved"] },
+        OR: [{ worker_assignment_id: assignment.id }, { work_session: { worker_assignment_id: assignment.id } }],
+      },
+      orderBy: { requested_at: "desc" },
+      take: 50,
+      include: {
+        profiles_requested_by: { select: { full_name: true } },
+        profiles_manager_reviewed_by: { select: { full_name: true } },
+        work_session: { select: { start_time_known: true, end_time_known: true, period_is_span: true } },
+      },
+    }),
+    db.workOrderWorkSession.aggregate({
+      where: { worker_assignment_id: assignment.id, status: { not: "Cancelled" } },
+      _sum: { duration_minutes: true },
+    }),
+  ]);
+  const entries: HoursReviewEntry[] = rows.map((r) => {
+    const kind: HoursReviewEntry["kind"] =
+      r.entry_kind === "manual_entry" ? "manual_entry" : r.entry_kind === "manager_adjustment" ? "manager_adjustment" : "correction";
+    const previous = kind === "manual_entry" ? null : r.original_duration_minutes;
+    return {
+      id: r.id,
+      kind,
+      sessionId: r.work_session_id,
+      previousMinutes: previous,
+      newMinutes: r.corrected_duration_minutes,
+      differenceMinutes: r.corrected_duration_minutes - (previous ?? 0),
+      start: r.corrected_started_at.toISOString(),
+      end: r.corrected_ended_at.toISOString(),
+      startTimeKnown: r.work_session?.start_time_known ?? true,
+      endTimeKnown: r.work_session?.end_time_known ?? true,
+      periodIsSpan: r.work_session?.period_is_span ?? false,
+      enteredByName: r.profiles_requested_by.full_name,
+      enteredAt: r.requested_at.toISOString(),
+      reasonEntered: enteredReasonText(r.reason),
+      needsReview: isAwaitingHoursReview(r),
+      reviewedByName: r.profiles_manager_reviewed_by?.full_name ?? null,
+      reviewedAt: r.manager_reviewed_at?.toISOString() ?? null,
+    };
+  });
+  return {
+    workOrderId: wo.id,
+    jobCardNumber: wo.work_order_number,
+    jobCardStatus: wo.status,
+    workerAssignmentId: assignment.id,
+    workerName: assignment.worker_profiles.name,
+    workerRole: assignment.worker_role,
+    currentMinutes: sessions._sum.duration_minutes ?? 0,
+    pending: entries.filter((e) => e.needsReview),
+    history: entries.filter((e) => !e.needsReview).slice(0, 20),
+  };
+}
+
+/**
+ * Manager only. Marks exactly the given Data Entry changes reviewed — the
+ * ones the Manager was shown. Rows already reviewed, not on this Job Card, or
+ * not awaiting review are left alone (idempotent); a change saved after the
+ * Manager opened the review is not in the list, so it stays Needs Review.
+ */
+export async function markWorkerHoursReviewed(context: CurrentUserContext, input: { workOrderId: string; correctionIds: string[] }) {
+  assertCanReviewHours(context);
+  const ids = [...new Set(input.correctionIds)];
+  if (ids.length === 0) throw new AppError("Nothing to mark reviewed.", { code: "VALIDATION_ERROR" });
+  if (ids.length > 100) throw new AppError("Too many entries at once.", { code: "VALIDATION_ERROR" });
+
+  const result = await withBackendTransaction(context.userId, async (tx) => {
+    const wo = await tx.work_orders.findFirst({
+      where: { AND: [{ id: input.workOrderId }, { deleted_at: null }, getWorkOrderVisibilityFilter(context)] },
+      select: { id: true, work_order_number: true },
+    });
+    if (!wo) throw new AppError("Job Card was not found.", { code: "NOT_FOUND" });
+    // Lock the rows being reviewed (same order as any other writer: none of
+    // them changes these columns), then update only those still awaiting.
+    const targets = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM work_session_time_corrections
+      WHERE id = ANY(${ids}::uuid[]) AND work_order_id = ${wo.id}::uuid
+        AND review_required AND manager_reviewed_at IS NULL AND status = 'Recorded'
+      ORDER BY id FOR UPDATE`;
+    const now = new Date();
+    const targetIds = targets.map((t) => t.id);
+    const updated = targetIds.length
+      ? await tx.workSessionTimeCorrection.updateMany({
+          where: { id: { in: targetIds }, ...AWAITING_HOURS_REVIEW },
+          data: { manager_reviewed_at: now, manager_reviewed_by: context.userId, updated_at: now },
+        })
+      : { count: 0 };
+    const reviewed = targetIds.length
+      ? await tx.workSessionTimeCorrection.findMany({
+          where: { id: { in: targetIds } },
+          select: { id: true, worker_id: true, corrected_duration_minutes: true, original_duration_minutes: true, worker_profiles: { select: { name: true } } },
+        })
+      : [];
+    const stillPending = await tx.workSessionTimeCorrection.count({ where: { work_order_id: wo.id, ...AWAITING_HOURS_REVIEW } });
+    return { wo, count: updated.count, reviewed, stillPending };
+  });
+
+  if (result.count > 0) {
+    await Promise.all([
+      writeAuditLog({
+        actorId: context.userId,
+        action: "work_order.worker_hours_reviewed",
+        entityType: "work_order",
+        entityId: result.wo.id,
+        summary: `Worker hours reviewed on ${result.wo.work_order_number ?? "a Job Card"}: ${result.count} ${result.count === 1 ? "change" : "changes"}`,
+        metadata: {
+          job_card_number: result.wo.work_order_number,
+          reviewed_ids: result.reviewed.map((r) => r.id),
+          workers: [...new Set(result.reviewed.map((r) => r.worker_profiles.name))].join(", "),
+          reviewer_role: context.role?.slug ?? null,
+          requested_ids: ids.length,
+          still_pending: result.stillPending,
+        },
+      }),
+      emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_WORK_TIME_UPDATED, result.wo.id, context.userId),
+    ]);
+  }
+  return { reviewedCount: result.count, alreadyReviewedCount: ids.length - result.count, stillPending: result.stillPending };
 }

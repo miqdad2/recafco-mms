@@ -155,7 +155,7 @@ describe("Manager Working Hours (disposable DB)", () => {
     assert.equal(view[0].correctedMinutes, 150);
   });
 
-  it("edits Data Entry's manual hours without a reason; a later Data Entry change still needs one and resets the source", async () => {
+  it("edits Data Entry's manual hours without a reason; a later Data Entry change (no reason either) resets the source", async () => {
     const wo = await jobCard();
     const a = await worker(wo.id);
     const entry = await corrections.recordManualWorkTime(dataEntry, {
@@ -166,11 +166,7 @@ describe("Manager Working Hours (disposable DB)", () => {
     let s = await prisma.workOrderWorkSession.findUniqueOrThrow({ where: { id: entry.sessionId } });
     assert.equal(s.duration_minutes, 480);
     assert.equal(s.original_duration_minutes, 540);
-    await assert.rejects(
-      corrections.changeManualWorkTime(dataEntry, { startDate: day(-4), startTime: "", endDate: day(-2), endTime: "", actualHours: "7", reason: "", submissionId: randomUUID(), sessionId: entry.sessionId }),
-      /reason/
-    );
-    await corrections.changeManualWorkTime(dataEntry, { startDate: day(-4), startTime: "", endDate: day(-2), endTime: "", actualHours: "7", reason: "Supervisor confirmed 7 h", submissionId: randomUUID(), sessionId: entry.sessionId });
+    await corrections.changeManualWorkTime(dataEntry, { startDate: day(-4), startTime: "", endDate: day(-2), endTime: "", actualHours: "7", reason: "", submissionId: randomUUID(), sessionId: entry.sessionId });
     s = await prisma.workOrderWorkSession.findUniqueOrThrow({ where: { id: entry.sessionId } });
     assert.equal(s.duration_minutes, 420);
     assert.equal(s.duration_source, "recorded");

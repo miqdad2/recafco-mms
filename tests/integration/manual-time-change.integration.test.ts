@@ -157,12 +157,16 @@ describe("Change Manual Time (disposable DB)", () => {
     assert.equal(s.duration_minutes, 540, "nothing saved");
   });
 
-  it("Data Entry still gives a reason when changing manual time", async () => {
+  it("Data Entry changes manual time without a reason (system text stored, flagged for review)", async () => {
     const t = await setup();
-    await assert.rejects(corrections.changeManualWorkTime(dataEntry, { ...fields({ actualHours: "8" }), sessionId: t.session.id }), /reason/);
-    const r = await corrections.changeManualWorkTime(dataEntry, { ...fields({ actualHours: "8", reason: "Supervisor corrected to 8 hours" }), sessionId: t.session.id });
+    const r = await corrections.changeManualWorkTime(dataEntry, { ...fields({ actualHours: "8" }), sessionId: t.session.id });
     const row = await prisma.workSessionTimeCorrection.findUniqueOrThrow({ where: { id: r.correctionId } });
-    assert.equal(row.reason, "Supervisor corrected to 8 hours");
+    assert.equal(row.reason, corrections.DATA_ENTRY_SYSTEM_REASONS.manualChange);
+    assert.equal(row.review_required, true);
+    // A typed reason (older open form / crafted request) is still kept and checked.
+    const r2 = await corrections.changeManualWorkTime(dataEntry, { ...fields({ actualHours: "7", reason: "Supervisor corrected to 7 hours" }), sessionId: t.session.id });
+    const row2 = await prisma.workSessionTimeCorrection.findUniqueOrThrow({ where: { id: r2.correctionId } });
+    assert.equal(row2.reason, "Supervisor corrected to 7 hours");
   });
 
   it("7. Roles without the right cannot change manual time", async () => {
