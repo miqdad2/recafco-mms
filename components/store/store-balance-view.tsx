@@ -1472,6 +1472,7 @@ export function StoreBalanceView({
             presetWorkOrderId={issueWorkOrderId}
             availableItems={balanceItems.filter((b) => b.balance > 0)}
             workOrders={workOrders}
+            canSetPrice={canViewCosts}
           />
         </LargeFormModal>
       )}

@@ -8,6 +8,16 @@ import { getJobCardMaterialsModalDataAction, processJobCardMaterialsAction, type
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { dispatchActionToast } from "@/lib/action-messages";
 import type { MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
+import { ISSUE_UNIT_PRICE_LABEL, parseIssueUnitPrice } from "@/lib/store/issue-price";
+
+// Optional issue price per line (lib/store/issue-price.ts) — only rendered
+// for a viewer with cost permission (data.canSetPrices).
+type PriceProps = {
+  canSetPrices: boolean;
+  suggested: number | null;
+  value: string;
+  onChange: (value: string) => void;
+};
 
 // Unified Material Processing Flow Unit 10G.23.
 //
@@ -64,7 +74,9 @@ function actionNeededLabel(status: MaterialFulfillment["status"]): string {
 // needed); Quantity to issue = its remaining_qty (0/omitted once fulfilled)
 // — both numbers already computed by getMaterialFulfillmentForWorkOrder, not
 // recalculated here.
-function MaterialRow({ row }: { row: MaterialFulfillment }) {
+function MaterialRow({ row, price }: { row: MaterialFulfillment; price?: PriceProps }) {
+  const showPrice = Boolean(price?.canSetPrices) && row.remaining_qty > 1e-9;
+  const priceProblem = showPrice && price ? (() => { const p = parseIssueUnitPrice(price.value); return p.ok ? null : p.error; })() : null;
   return (
     <div className="rounded-md border border-[#E5E7EB] p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -95,6 +107,27 @@ function MaterialRow({ row }: { row: MaterialFulfillment }) {
           </>
         ) : null}
       </p>
+      {showPrice && price ? (
+        <label className="mt-2 block max-w-xs">
+          <span className="text-xs font-semibold text-[#111827]">{ISSUE_UNIT_PRICE_LABEL}</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            value={price.value}
+            onChange={(e) => price.onChange(e.target.value)}
+            placeholder={price.suggested !== null ? price.suggested.toFixed(3) : "e.g. 2.500"}
+            aria-invalid={priceProblem ? true : undefined}
+            className="focus-ring mt-1 min-h-11 w-full rounded-md border border-[#D1D5DB] px-3 py-2 text-base text-[#111827] sm:text-sm"
+          />
+          <span className={`mt-1 block text-xs ${priceProblem ? "text-red-700" : "text-[#6B7280]"}`}>
+            {priceProblem ??
+              (price.suggested !== null
+                ? `Suggested: ${price.suggested.toFixed(3)} KWD (last known price). Leave empty to use it.`
+                : "No price known yet. Leave empty if you don't know it.")}
+          </span>
+        </label>
+      ) : null}
     </div>
   );
 }
@@ -104,11 +137,13 @@ function MaterialGroup({
   icon: Icon,
   tone,
   rows,
+  priceFor,
 }: {
   title: string;
   icon: typeof PackageSearch;
   tone: "blue" | "amber" | "green";
   rows: MaterialFulfillment[];
+  priceFor?: (row: MaterialFulfillment) => PriceProps | undefined;
 }) {
   if (rows.length === 0) return null;
   const toneClass = tone === "blue" ? "text-blue-700" : tone === "amber" ? "text-amber-700" : "text-green-700";
@@ -119,7 +154,7 @@ function MaterialGroup({
       </p>
       <div className="space-y-2">
         {rows.map((row) => (
-          <MaterialRow key={row.id} row={row} />
+          <MaterialRow key={row.id} row={row} price={priceFor?.(row)} />
         ))}
       </div>
     </div>
@@ -132,6 +167,7 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
   const [loadError, setLoadError] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [prices, setPrices] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -158,7 +194,9 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
     setIsProcessing(true);
     setError(null);
     try {
-      const state = await processJobCardMaterialsAction(workOrderId);
+      // Only typed prices are sent; an empty box means "use the automatic price".
+      const typed = Object.fromEntries(Object.entries(prices).filter(([, v]) => v.trim() !== ""));
+      const state = await processJobCardMaterialsAction(workOrderId, typed);
       if (!state) return;
       if (!state.ok) {
         setError(state.error);
@@ -190,6 +228,16 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
   const needReceiving = data.fulfillment.filter((f) => f.status === "needs_receiving" || f.status === "partial_available");
   const completed = data.fulfillment.filter((f) => f.status === "fulfilled");
   const hasWorkToDo = readyToIssue.length + needReceiving.length > 0;
+  const priceFor = (row: MaterialFulfillment): PriceProps | undefined =>
+    data.canSetPrices
+      ? {
+          canSetPrices: true,
+          suggested: data.suggestedUnitCostByLineId[row.id] ?? null,
+          value: prices[row.id] ?? "",
+          onChange: (value) => setPrices((current) => ({ ...current, [row.id]: value })),
+        }
+      : undefined;
+  const hasPriceProblem = Object.values(prices).some((v) => !parseIssueUnitPrice(v).ok);
 
   return (
     <LargeFormModal
@@ -202,8 +250,8 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
           <p className="text-sm text-[#6B7280]">No required materials on this Job Card.</p>
         ) : (
           <div className="space-y-4">
-            <MaterialGroup title="Ready to Issue" icon={PackageCheck} tone="blue" rows={readyToIssue} />
-            <MaterialGroup title="Need Receiving" icon={PackageSearch} tone="amber" rows={needReceiving} />
+            <MaterialGroup title="Ready to Issue" icon={PackageCheck} tone="blue" rows={readyToIssue} priceFor={priceFor} />
+            <MaterialGroup title="Need Receiving" icon={PackageSearch} tone="amber" rows={needReceiving} priceFor={priceFor} />
             <MaterialGroup title="Already Completed" icon={CheckCircle2} tone="green" rows={completed} />
           </div>
         )}
@@ -223,7 +271,7 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={isProcessing || !hasWorkToDo}
+            disabled={isProcessing || !hasWorkToDo || hasPriceProblem}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#ED1C24] px-3.5 py-1.5 text-sm font-bold text-white transition hover:bg-[#c8181e] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isProcessing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}

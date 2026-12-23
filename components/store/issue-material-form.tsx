@@ -14,6 +14,7 @@ import {
   type WorkOrderOption,
 } from "@/components/store/offline-inventory-types";
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
+import { ISSUE_UNIT_PRICE_LABEL } from "@/lib/store/issue-price";
 import { cn } from "@/lib/utils";
 
 export interface IssueMaterialFormProps {
@@ -29,6 +30,10 @@ export interface IssueMaterialFormProps {
   // is correctly attributed to the Job Card's fulfillment calculation
   // without the Store Keeper having to find it again in the list.
   presetWorkOrderId?: string | null;
+  // Optional issue price (lib/store/issue-price.ts): only for a viewer with
+  // cost permission. Its suggestion is the selected material's
+  // last_unit_cost, which the page already strips for everyone else.
+  canSetPrice?: boolean;
 }
 
 export function IssueMaterialForm({
@@ -37,6 +42,7 @@ export function IssueMaterialForm({
   modalMode = false,
   presetMaterialKey = null,
   presetWorkOrderId = null,
+  canSetPrice = false,
 }: IssueMaterialFormProps) {
   const router = useRouter();
   const modal = useLargeFormModal();
@@ -208,6 +214,29 @@ export function IssueMaterialForm({
             />
           </div>
         </div>
+
+        {/* Optional unit price — cost-permitted users only. Empty = the
+            last known price is used automatically (if there is one). */}
+        {canSetPrice && (
+          <div>
+            <label htmlFor="i-price" className={lbl}>{ISSUE_UNIT_PRICE_LABEL}</label>
+            <input
+              id="i-price"
+              type="text"
+              name="unit_price"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder={selectedItem?.last_unit_cost != null ? selectedItem.last_unit_cost.toFixed(3) : "e.g. 2.500"}
+              className={inp}
+              disabled={isPending || !selectedItem}
+            />
+            <p className="mt-1 text-xs text-[#6B7280]">
+              {selectedItem?.last_unit_cost != null
+                ? `Suggested: ${selectedItem.last_unit_cost.toFixed(3)} KWD (last known price). Leave empty to use it.`
+                : "No price known yet. Leave empty if you don't know it."}
+            </p>
+          </div>
+        )}
 
         {/* Issued to */}
         <div>

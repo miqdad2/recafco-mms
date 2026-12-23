@@ -11,6 +11,9 @@ import type { StoreSendMaterialsData } from "@/components/store/store-send-mater
 import { processJobCardMaterials, type ProcessJobCardMaterialsResult } from "@/lib/backend/work-orders/material-processing";
 import { AppError } from "@/lib/errors/app-error";
 import { emitJobCardRealtimeEvent, emitOfflineInventoryRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
+import { canViewCosts } from "@/lib/security/permissions";
+import { buildBalanceKey, getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
+import { parseIssueUnitPrice } from "@/lib/store/issue-price";
 
 // Daily Activity Inline Materials Receive/Issue Modal Unit 10D.
 //
@@ -40,6 +43,12 @@ export type JobCardMaterialsModalData = {
   // request" definition Daily Activity's own page.tsx already uses. null
   // means there is nothing open to receive against right now.
   activeRequest: StoreSendMaterialsData | null;
+  // Optional issue price (lib/store/issue-price.ts): only for a viewer with
+  // cost permission — everyone else gets false and an empty map, so no price
+  // ever reaches their browser.
+  canSetPrices: boolean;
+  /** Suggested price per Required Materials line id: the last known unit cost (null = none). */
+  suggestedUnitCostByLineId: Record<string, number | null>;
 };
 
 const ACTIVE_MATERIALS_REQUEST_STATUSES = ["Requested", "Approved", "Waiting Stock", "Partially Issued"];
@@ -76,6 +85,13 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
 
   const fulfillment = await getMaterialFulfillmentForWorkOrder(prisma, workOrderId);
   const activeRequestRow = wo.parts_requests[0] ?? null;
+  const canSetPrices = canViewCosts(context);
+  const suggestedUnitCostByLineId: Record<string, number | null> = {};
+  if (canSetPrices && fulfillment.length > 0) {
+    const keyOf = (f: MaterialFulfillment) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit });
+    const lastCost = await getLastUnitCostsForIdentities(fulfillment.map(keyOf));
+    for (const f of fulfillment) suggestedUnitCostByLineId[f.id] = lastCost.get(buildBalanceKey(keyOf(f))) ?? null;
+  }
 
   // Unit 10G.14, Task 6 (the confirmed root cause of "both materials need to
   // be received" when only one actually does): a Materials Request's own
@@ -109,6 +125,8 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
     canIssue: canManageOfflineInventory(context),
     canReceive: canReceiveIssueMaterials(context),
     fulfillment,
+    canSetPrices,
+    suggestedUnitCostByLineId,
     // null when there's an active request but every one of its lines is
     // already ready_to_issue/fulfilled — "nothing left that needs
     // receiving" reads the same as "no active request" to the Receive
@@ -152,10 +170,21 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
 // same split issueMaterials()/storeIssueModalAction already use.
 export type ProcessMaterialsActionState = { ok: true; result: ProcessJobCardMaterialsResult } | { ok: false; error: string } | null;
 
-export async function processJobCardMaterialsAction(workOrderId: string): Promise<ProcessMaterialsActionState> {
+export async function processJobCardMaterialsAction(
+  workOrderId: string,
+  // Optional typed unit price per Required Materials line id; blank / absent
+  // = automatic price. Checked again (cost permission) in the backend.
+  unitPriceTextByLineId: Record<string, string> = {}
+): Promise<ProcessMaterialsActionState> {
   const context = await requireUser();
+  const unitPriceByLineId: Record<string, number> = {};
+  for (const [lineId, text] of Object.entries(unitPriceTextByLineId ?? {})) {
+    const parsed = parseIssueUnitPrice(text);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    if (parsed.value !== null) unitPriceByLineId[lineId] = parsed.value;
+  }
   try {
-    const result = await processJobCardMaterials(context, workOrderId);
+    const result = await processJobCardMaterials(context, workOrderId, { unitPriceByLineId });
 
     await Promise.all([
       emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_UPDATED, workOrderId, context.userId),

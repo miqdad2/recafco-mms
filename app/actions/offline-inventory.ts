@@ -14,6 +14,8 @@ import { pickUploadedFile, validatePrivateFileWithOptions } from "@/lib/files/va
 import { getFileSecuritySettings } from "@/lib/files/settings";
 import { savePrivateFileThenRecord } from "@/lib/files/local-storage";
 import { writeAuditLog } from "@/lib/audit/log";
+import { resolveIssuePriceInTx } from "@/lib/backend/store/issue-pricing";
+import { parseIssueUnitPrice } from "@/lib/store/issue-price";
 import {
   requireOfflineInventoryManage,
   findExistingCategoryMatch,
@@ -699,6 +701,16 @@ export async function issueOfflineMaterialAction(
     const refNum        = toNullable(String(formData.get("reference_number") ?? ""));
     const woIdRaw       = toNullable(String(formData.get("related_work_order_id") ?? ""));
     const remarks       = toNullable(String(formData.get("remarks") ?? ""));
+    // Optional unit price (lib/store/issue-price.ts): only a user with cost
+    // permission may type one; the field is not shown to anyone else, so a
+    // posted value from them is refused rather than silently used.
+    const priceRaw      = String(formData.get("unit_price") ?? "").trim();
+    if (priceRaw !== "" && !canViewCosts(context)) {
+      return { ok: false, error: "You do not have permission to set a material price." };
+    }
+    const parsedPrice = parseIssueUnitPrice(priceRaw);
+    if (!parsedPrice.ok) return { ok: false, error: parsedPrice.error };
+    const manualUnitPrice = parsedPrice.value;
 
     if (!movementDate) {
       return { ok: false, error: "Movement date is required." };
@@ -756,6 +768,14 @@ export async function issueOfflineMaterialAction(
         throw new Error("Not enough stock available. Receive material first or adjust the requested quantity.");
       }
 
+      // The price this issue keeps: typed, else last known cost, else unknown.
+      const price = await resolveIssuePriceInTx(
+        tx,
+        { part_id: partId, manual_material_name: isManual ? manualName : null, unit },
+        qty,
+        manualUnitPrice
+      );
+
       const movement = await tx.offline_inventory_movements.create({
         data: {
           movement_type:         "ISSUED",
@@ -773,6 +793,9 @@ export async function issueOfflineMaterialAction(
           reference_number:      refNum,
           related_work_order_id: woIdRaw,
           remarks,
+          unit_cost:             price.unit_cost,
+          total_cost:            price.total_cost,
+          unit_cost_source:      price.unit_cost_source,
           created_by:            context.userId,
         },
       });
@@ -796,6 +819,18 @@ export async function issueOfflineMaterialAction(
     await Promise.all([
       emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_USED, created.id, context.userId),
       woIdRaw ? emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_UPDATED, woIdRaw, context.userId) : Promise.resolve(),
+      // Who typed an issue price, and when (the movement itself also keeps
+      // created_by / created_at and unit_cost_source = "manual").
+      manualUnitPrice !== null
+        ? writeAuditLog({
+            actorId: context.userId,
+            action: "offline_inventory.issue_price_entered",
+            entityType: "offline_inventory_movement",
+            entityId: created.id,
+            summary: `Unit price ${manualUnitPrice.toFixed(3)} KWD entered on a stock issue`,
+            metadata: { unit_cost: manualUnitPrice, quantity: qty, total_cost: created.total_cost !== null ? Number(created.total_cost) : null, related_work_order_id: woIdRaw },
+          })
+        : Promise.resolve(),
     ]);
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Failed to save." };

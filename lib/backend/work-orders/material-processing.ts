@@ -11,6 +11,9 @@ import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-f
 import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { normalizeCategory } from "@/components/store/offline-inventory-types";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
+import { canViewCosts } from "@/lib/security/permissions";
+import { writeAuditLog } from "@/lib/audit/log";
+import { resolveIssuePriceInTx } from "@/lib/backend/store/issue-pricing";
 
 // Unified Material Processing Flow Unit 10G.23.
 //
@@ -95,9 +98,19 @@ async function resolveCurrentBalanceAndIssuedInTx(
 
 export async function processJobCardMaterials(
   context: CurrentUserContext,
-  workOrderId: string
+  workOrderId: string,
+  // Optional typed unit price per Required Materials line id (KWD, already
+  // parsed by parseIssueUnitPrice). Only a user with cost permission may
+  // send one; a line without one takes the automatic price (see
+  // lib/store/issue-price.ts).
+  options: { unitPriceByLineId?: Record<string, number> } = {}
 ): Promise<ProcessJobCardMaterialsResult> {
   assertCanProcessMaterials(context);
+  const unitPriceByLineId = options.unitPriceByLineId ?? {};
+  if (Object.keys(unitPriceByLineId).length > 0 && !canViewCosts(context)) {
+    throw new AppError("You do not have permission to set a material price.", { code: "FORBIDDEN" });
+  }
+  const typedPrices: Array<{ lineId: string; movementId: string; unitCost: number; quantity: number }> = [];
   const visibilityFilter = getWorkOrderVisibilityFilter(context);
 
   const inner = await withBackendTransaction(context.userId, async (tx) => {
@@ -180,8 +193,20 @@ export async function processJobCardMaterials(
       // a defensive floor rather than trusting that invariant blindly.
       const issueQty = Math.min(remainingNow, availableNow);
       if (issueQty > 1e-9) {
-        await tx.offline_inventory_movements.create({
+        // The price this issue keeps: typed for this line, else the last
+        // known cost, else unknown.
+        const typed = Object.prototype.hasOwnProperty.call(unitPriceByLineId, line.id) ? unitPriceByLineId[line.id] : null;
+        const price = await resolveIssuePriceInTx(
+          tx,
+          { part_id: line.part_id, manual_material_name: line.part_id ? null : line.description, unit: line.unit },
+          issueQty,
+          typed
+        );
+        const issued = await tx.offline_inventory_movements.create({
           data: {
+            unit_cost: price.unit_cost,
+            total_cost: price.total_cost,
+            unit_cost_source: price.unit_cost_source,
             movement_type: "ISSUED",
             movement_date: new Date(),
             part_id: line.part_id,
@@ -196,6 +221,7 @@ export async function processJobCardMaterials(
             created_by: context.userId,
           },
         });
+        if (typed !== null) typedPrices.push({ lineId: line.id, movementId: issued.id, unitCost: typed, quantity: issueQty });
         issuedCount += 1;
       }
     }
@@ -216,6 +242,19 @@ export async function processJobCardMaterials(
       skippedCount: alreadyDone + raceSkipped,
     };
   });
+
+  // Who typed an issue price, and when (each movement also keeps created_by /
+  // created_at and unit_cost_source = "manual").
+  for (const p of typedPrices) {
+    await writeAuditLog({
+      actorId: context.userId,
+      action: "offline_inventory.issue_price_entered",
+      entityType: "offline_inventory_movement",
+      entityId: p.movementId,
+      summary: `Unit price ${p.unitCost.toFixed(3)} KWD entered on a stock issue for ${inner.workOrderNumber ?? "a Job Card"}`,
+      metadata: { unit_cost: p.unitCost, quantity: p.quantity, required_material_line_id: p.lineId, related_work_order_id: workOrderId },
+    });
+  }
 
   return {
     workOrderId,

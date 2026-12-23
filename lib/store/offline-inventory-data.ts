@@ -258,8 +258,11 @@ export async function getOfflineInventoryBalance(): Promise<OfflineInventoryBala
     // (any movement type — Received, Opening Stock, or a future priced
     // Adjustment). A material with no priced movement at all simply isn't
     // in this list, so last_unit_cost stays null for it below.
+    // Issues are excluded: since 20261223 an ISSUED movement stores the price
+    // it was issued at (possibly typed by hand), which must never become the
+    // material's stock cost.
     prisma.offline_inventory_movements.findMany({
-      where: { deleted_at: null, unit_cost: { not: null } },
+      where: { deleted_at: null, unit_cost: { not: null }, movement_type: { not: "ISSUED" } },
       distinct: ["part_id", "manual_material_name", "unit"],
       orderBy: distinctOrderBy,
       select: { part_id: true, manual_material_name: true, unit: true, unit_cost: true },
@@ -505,7 +508,8 @@ export async function getLastUnitCostsForIdentities(
   );
 
   const rows = await prisma.offline_inventory_movements.findMany({
-    where: { OR: identityOr, unit_cost: { not: null } },
+    // Not ISSUED: an issue's stored price is never the material's last cost.
+    where: { OR: identityOr, unit_cost: { not: null }, movement_type: { not: "ISSUED" } },
     distinct: ["part_id", "manual_material_name", "unit"],
     orderBy: [
       { part_id: "asc" as const },
