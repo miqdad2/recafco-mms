@@ -39,7 +39,7 @@ import {
 import { getWorkOrderLaborSummariesBulk, type DailyActivityLaborSummary } from "@/lib/work-orders/work-session-totals";
 import { canRequestTimeCorrection, getWorkTimeSourceSummaries } from "@/lib/backend/work-orders/work-time-corrections";
 import { getJobCardDatesBulk, jobCardTimingFrom } from "@/lib/work-orders/job-card-dates-data";
-import { resolveEstimatedTotalHours } from "@/lib/work-orders/hours-variance";
+import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
 import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFacts } from "@/lib/work-orders/closure-requirements-data";
 import { canConfirmClosureRequirements } from "@/lib/backend/work-orders/closure-requirements";
@@ -735,10 +735,11 @@ export default async function DailyActivityPage({
       // never passing a raw Decimal instance down into a rendering
       // component (see the edit page's own .toNumber() calls). Same fallback
       // as the detail page and Closure Review, so the totals agree.
-      estimatedHours: resolveEstimatedTotalHours(
-        wo.estimated_labor_hours !== null ? Number(wo.estimated_labor_hours) : null,
-        laborSummary.workers.map((w) => w.estimated_hours)
-      ),
+      estimatedHours: deriveEstimatedTotalHours({
+        savedHours: wo.estimated_labor_hours !== null ? Number(wo.estimated_labor_hours) : null,
+        workerEstimates: laborSummary.workers.map((w) => w.estimated_hours),
+        status: wo.status,
+      }).hours,
       materialsChip,
       workTimeChip,
       assignmentChip,
@@ -924,6 +925,7 @@ export default async function DailyActivityPage({
             pendingCorrections: c.timeSource.pendingCorrections,
             pendingByAssignment: c.timeSource.pendingByAssignment,
             manualMinutesByAssignment: c.timeSource.manualMinutesByAssignment,
+            hoursReviewByAssignment: c.timeSource.hoursReviewByAssignment,
           }
         : null,
       dates: c.dates,

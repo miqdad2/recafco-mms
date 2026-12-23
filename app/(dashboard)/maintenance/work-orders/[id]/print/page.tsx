@@ -6,15 +6,16 @@ import { writeAuditLog } from "@/lib/audit/log";
 import { requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { formatDate, formatDateTime } from "@/lib/utils";
-import { formatKuwaitDate } from "@/lib/format/kuwait-time";
+import { formatDurationMinutes, formatKuwaitDate } from "@/lib/format/kuwait-time";
+import { byTeamRole } from "@/lib/work-orders/closure-readiness";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { displaySimplifiedStatus } from "@/lib/work-orders/simplified-status-display";
-import { deriveSimpleWorkerState } from "@/lib/work-orders/hours-variance";
+import { deriveSimpleWorkerState, workerLifecycleLabel } from "@/lib/work-orders/hours-variance";
 import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete } from "@/lib/work-orders/material-fulfillment";
 import { MANUAL_ENTRY_TYPE } from "@/lib/work-orders/manual-requirements";
 import { getJobCardCostSummary } from "@/lib/work-orders/job-card-cost-summary";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
-import { resolveEstimatedTotalHours } from "@/lib/work-orders/hours-variance";
+import { deriveEstimatedTotalHours, historicalEstimateNote } from "@/lib/work-orders/estimated-hours";
 import { getWorkOrderLaborSummary } from "@/lib/work-orders/work-session-totals";
 import { formatJobCardDate } from "@/lib/work-orders/job-card-edit";
 import { jobCardDateText } from "@/components/work-orders/job-card-dates-section";
@@ -105,10 +106,17 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
     getJobCardTiming(prisma, rawWo),
     getWorkOrderLaborSummary(prisma, id),
   ]);
-  const estimatedWorkerHours = resolveEstimatedTotalHours(
-    rawWo.estimated_labor_hours !== null ? Number(rawWo.estimated_labor_hours) : null,
-    laborSummary.workers.map((w) => w.estimated_hours)
-  );
+  // Total Estimated Worker Hours — same rule as every screen
+  // (deriveEstimatedTotalHours): sum of the on-team workers' own estimates; a
+  // Closed card prints the figure it was closed with, plus a note when the
+  // worker estimates add up to something else.
+  const estimatedTotal = deriveEstimatedTotalHours({
+    savedHours: rawWo.estimated_labor_hours !== null ? Number(rawWo.estimated_labor_hours) : null,
+    workerEstimates: laborSummary.workers.map((w) => w.estimated_hours),
+    status: rawWo.status,
+  });
+  const estimatedWorkerHours = estimatedTotal.hours;
+  const estimatedNote = historicalEstimateNote(estimatedTotal);
 
   const decidedByIds = [...new Set(rawApprovals.map((a) => a.decided_by).filter((v): v is string => Boolean(v)))];
   const decidedByProfiles = decidedByIds.length
@@ -136,6 +144,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
   const workerRows: WorkerRow[] = [];
   const handledTechnicianIds = new Set<string>();
 
+  const laborMinutesByAssignment = new Map(laborSummary.workers.map((w) => [w.worker_assignment_id, w.total_minutes]));
+  const laborManualByAssignment = new Map(laborSummary.workers.map((w) => [w.worker_assignment_id, w.manual_minutes]));
   if (rawWorkerAssignments.length) {
     const sessionsByAssignment = new Map<string, typeof rawWorkSessions>();
     for (const s of rawWorkSessions) {
@@ -144,9 +154,12 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
       sessionsByAssignment.set(s.worker_assignment_id, list);
     }
 
-    for (const a of rawWorkerAssignments) {
+    // Supervisor, Technician, Helper/Labor (same order as the Labor Cost Summary).
+    for (const a of byTeamRole(rawWorkerAssignments, (x) => x.worker_role)) {
       const sessions = sessionsByAssignment.get(a.id) ?? [];
-      const totalMinutes = sessions.reduce((sum, s) => sum + s.duration_minutes, 0);
+      // Hours from the one shared labor summary (stored duration_minutes of
+      // non-cancelled periods) — never recalculated here.
+      const totalMinutes = laborMinutesByAssignment.get(a.id) ?? 0;
       const activeSession = sessions.find((s) => s.status === "Active") ?? null;
       const earliest = sessions[0] ?? null;
       const latest = sessions.reduce<(typeof sessions)[number] | null>((max, s) => {
@@ -174,7 +187,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
       // whether that review has happened (Closed) or is still to come.
       const manuallyEntered = sessions.some((s) => s.is_manual_entry);
       const reviewNote = rawWo.status === "Closed" ? " (approved at closure)" : " (reviewed at closure)";
-      const notes = `${simpleState === "Working" ? "In Progress" : simpleState}${manuallyEntered ? ` · Time manually entered${reviewNote}` : ""}${timeCorrected ? ` · Time manually corrected${reviewNote}` : ""}`;
+      const label = workerLifecycleLabel(simpleState, laborManualByAssignment.get(a.id) ?? 0);
+      const notes = `${label === "Working" ? "In Progress" : label}${manuallyEntered ? ` · Time manually entered${reviewNote}` : ""}${timeCorrected ? ` · Time manually corrected${reviewNote}` : ""}`;
 
       workerRows.push({
         name: a.worker_profiles.name,
@@ -189,7 +203,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
               ? formatDateTime(latestEnd.toISOString())
               : formatKuwaitDate(latestEnd)
             : "Not recorded",
-        hours: (totalMinutes / 60).toFixed(2),
+        // Stored minutes shown as "1 h 30 min" (the shared formatter; never recalculated).
+        hours: formatDurationMinutes(totalMinutes),
         notes
       });
     }
@@ -213,7 +228,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
         type: isInternal ? "Internal Technician" : isFreelancer ? "Freelancer" : "External Company",
         start: "Not recorded",
         end: "Not recorded",
-        hours: hours !== undefined ? hours.toFixed(2) : "Not recorded",
+        hours: hours !== undefined ? formatDurationMinutes(hours * 60) : "Not recorded",
         notes: a.notes || "Assigned"
       });
     }
@@ -237,7 +252,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
       type: "Technician",
       start: "Not recorded",
       end: "Not recorded",
-      hours: entry.hours.toFixed(2),
+      hours: formatDurationMinutes(entry.hours * 60),
       notes: "Logged hours"
     });
   }
@@ -309,8 +324,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
     ["Elapsed Time", jobCardTiming.durationText],
     ...(jobCardTiming.managerApprovedText ? ([["Manager Approved On", jobCardTiming.managerApprovedText]] as Array<[string, string]>) : []),
     // Combined time of all workers, not how long the Job Card was open.
-    ["Estimated Worker Hours", estimatedWorkerHours !== null ? `${estimatedWorkerHours} h` : "Not recorded"],
-    ["Actual Worker Hours", `${laborSummary.total_hours} h`]
+    ["Total Estimated Worker Hours", estimatedWorkerHours !== null ? `${estimatedWorkerHours} h${estimatedNote ? ` (${estimatedNote})` : ""}` : "Not recorded"],
+    ["Total Actual Worker Hours", formatDurationMinutes(laborSummary.total_minutes)]
   ];
 
   const nextServiceRows: Array<[string, string]> = [
@@ -491,8 +506,17 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
           exactly as before, with no overlap risk (still no absolute or
           fixed positioning anywhere). */}
       <style>{`
+        /* Table cells wrap between words only: the app-wide td/th
+           overflow-wrap: anywhere (globals.css) let narrow columns split
+           words ("Supervis-or", "HOU-RS"); break-word keeps whole words and
+           still breaks a single over-long value rather than overflowing. */
+        .print-table th, .print-table td { overflow-wrap: break-word; word-break: normal; }
         @media print {
           @page { size: A4 portrait; margin: 8mm; }
+          /* The dashboard layout wrappers (min-h-screen, grey, padded) must
+             not print a grey page-filling background, nor padding that can
+             push an empty last page after the sheet. */
+          html, body, .min-h-screen { background: #fff !important; min-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; }
           .screen-only, .no-print { display: none !important; }
           aside, header, nav { display: none !important; }
           main { margin: 0 !important; padding: 0 !important; }
@@ -555,7 +579,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
             <table className="print-table mt-1.5 w-full border-collapse text-left">
               <thead>
                 <tr>
-                  {["Worker Name", "Employee No.", "Type / Division", "Start Time", "End Time", "Hours", "Notes / Status"].map((h) => (
+                  {["Worker Name", "Employee No.", "Type / Division", "Start Time", "End Time", "Time Worked", "Notes / Status"].map((h) => (
                     <th key={h} className="border border-[#E5E7EB] bg-gray-50 p-1 text-[9px] font-bold uppercase text-[#4B5563]">
                       {h}
                     </th>
@@ -591,7 +615,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
               <table className="print-table mt-1.5 w-full border-collapse text-left">
                 <thead>
                   <tr>
-                    {["Worker", "Estimated Hours", "Actual Hours", "Hourly Rate", "Direct Labor Cost", "Status"].map((h) => (
+                    {["Worker", "Role", "Estimated Time", "Actual Time Worked", "Hourly Rate", "Direct Labor Cost", "Status"].map((h) => (
                       <th key={h} className="border border-[#E5E7EB] bg-gray-50 p-1 text-[9px] font-bold uppercase text-[#4B5563]">
                         {h}
                       </th>
@@ -599,13 +623,14 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
                   </tr>
                 </thead>
                 <tbody>
-                  {costSummary.workers.map((w) => {
-                    const state = deriveSimpleWorkerState(w.assignmentStatus, w.sessionStatus);
+                  {byTeamRole(costSummary.workers, (x) => x.role).map((w) => {
+                    const state = workerLifecycleLabel(deriveSimpleWorkerState(w.assignmentStatus, w.sessionStatus), laborManualByAssignment.get(w.workerAssignmentId) ?? 0);
                     return (
                       <tr key={w.workerAssignmentId}>
                         <td className="border border-[#E5E7EB] p-1 font-semibold">{w.name}</td>
-                        <td className="border border-[#E5E7EB] p-1">{w.estimatedHours !== null ? `${w.estimatedHours} h` : "-"}</td>
-                        <td className="border border-[#E5E7EB] p-1">{w.actualHours.toFixed(2)} h</td>
+                        <td className="border border-[#E5E7EB] p-1">{w.role}</td>
+                        <td className="border border-[#E5E7EB] p-1">{w.estimatedHours !== null ? formatDurationMinutes(w.estimatedHours * 60) : "-"}</td>
+                        <td className="border border-[#E5E7EB] p-1">{formatDurationMinutes(w.actualMinutes)}</td>
                         <td className="border border-[#E5E7EB] p-1">{formatKwd(w.hourlyRate)}</td>
                         <td className="border border-[#E5E7EB] p-1">{formatKwd(w.directLaborCost)}</td>
                         <td className="border border-[#E5E7EB] p-1">{state === "Working" ? "In Progress" : state}</td>
@@ -615,10 +640,10 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
                   {/* A plain last body row, not a tfoot: a tfoot would repeat
                       on every printed page of a long table. */}
                   <tr className="bg-gray-50 font-bold">
-                    <td className="border border-[#E5E7EB] p-1" colSpan={2}>
+                    <td className="border border-[#E5E7EB] p-1" colSpan={3}>
                       Total
                     </td>
-                    <td className="border border-[#E5E7EB] p-1">{costSummary.totalActualHours.toFixed(2)} h</td>
+                    <td className="border border-[#E5E7EB] p-1">{formatDurationMinutes(costSummary.totalActualMinutes)}</td>
                     <td className="border border-[#E5E7EB] p-1 text-right text-[9px] uppercase text-[#4B5563]">Total Direct Labor Cost</td>
                     <td className="border border-[#E5E7EB] p-1" colSpan={2}>
                       {formatKwd(costSummary.directLaborCostTotal)}

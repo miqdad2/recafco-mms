@@ -1,4 +1,5 @@
 import { AttachmentDecision } from "@/components/files/upload-recovery";
+import { JobCardTabs } from "@/components/work-orders/job-card-tabs";
 import { JOB_CARD_ATTACHMENT_CATEGORIES } from "@/lib/files/attachment-constants";
 import { RecordUpload } from "@/components/files/record-upload";
 import Link from "next/link";
@@ -44,7 +45,7 @@ import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete, summarizeMa
 import { isManualEntry } from "@/lib/work-orders/manual-requirements";
 import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { getWorkOrderLaborSummary } from "@/lib/work-orders/work-session-totals";
-import { resolveEstimatedTotalHours } from "@/lib/work-orders/hours-variance";
+import { deriveEstimatedTotalHours, historicalEstimateNote } from "@/lib/work-orders/estimated-hours";
 import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
 import { canConfirmClosureRequirements } from "@/lib/backend/work-orders/closure-requirements";
@@ -391,6 +392,12 @@ export default async function WorkOrderDetailPage({
     getClosureRequirementFactsFor(prisma, wo.id),
   ]);
   const pendingTimeCorrections = timeCorrections.filter((c) => c.status === "Pending").length;
+  // Total Estimated Worker Hours — one rule for every screen and the print.
+  const estimatedTotal = deriveEstimatedTotalHours({
+    savedHours: wo.estimated_labor_hours !== null ? Number(wo.estimated_labor_hours) : null,
+    workerEstimates: laborSummary.workers.map((w) => w.estimated_hours),
+    status: wo.status,
+  });
   const jobCardAssetLabel = wo.assets ? `${wo.assets.asset_code} — ${wo.assets.asset_name}` : null;
 
   const actorIds = [
@@ -916,28 +923,13 @@ export default async function WorkOrderDetailPage({
             <StatusBadge label={`Closure: ${closureChip.label}`} tone={closureChip.tone} />
           </div>
 
-          {/* ── Tab bar (Task 2) — same style/query-param pattern as the
-              Asset Details page's own tab bar. ─────────────────────────── */}
-          <div className="overflow-x-auto border-t border-[#EEF2F6]">
-            <div className="flex min-w-max px-2">
-              {TABS.map((tab) => {
-                const isActive = tab.id === activeTab;
-                return (
-                  <Link
-                    key={tab.id}
-                    href={`/maintenance/work-orders/${wo.id}?tab=${tab.id}`}
-                    className={`whitespace-nowrap px-4 py-3 text-xs font-bold transition ${
-                      isActive
-                        ? "border-b-2 border-[#ED1C24] text-[#ED1C24]"
-                        : "border-b-2 border-transparent text-[#4B5563] hover:text-[#111827]"
-                    }`}
-                  >
-                    {tab.label}
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
+          {/* ── Tab bar (Task 2) — same tabs and ?tab= links; larger,
+              48 px, scrolls inside itself on narrow screens. ─────────────── */}
+          <JobCardTabs
+            tabs={TABS}
+            activeTab={activeTab}
+            hrefFor={Object.fromEntries(TABS.map((t) => [t.id, `/maintenance/work-orders/${wo.id}?tab=${t.id}`]))}
+          />
         </section>
 
         {/* ── 3. Next Action panel (Task 3 — Overview tab only) ───────────
@@ -1525,14 +1517,11 @@ export default async function WorkOrderDetailPage({
               closureRequested={wo.status === "Closure Requested"}
               canViewCosts={canViewCosts}
               canAssign={hasPermission(context, "work_orders.assign") || context.role?.slug === "super_admin"}
-              // Job Card Estimated Hours UX Simplification Unit 10G.22, Task
-              // 6: falls back to the sum of worker estimates only when the
-              // Job Card's own saved total is missing — see
-              // resolveEstimatedTotalHours.
-              estimatedTotalHours={resolveEstimatedTotalHours(
-                wo.estimated_labor_hours !== null ? Number(wo.estimated_labor_hours) : null,
-                laborSummary.workers.map((w) => w.estimated_hours)
-              )}
+              // Total Estimated Worker Hours = sum of the on-team workers'
+              // own estimates (saved figure only as a fallback; a Closed card
+              // keeps its saved figure) — see deriveEstimatedTotalHours.
+              estimatedTotalHours={estimatedTotal.hours}
+              estimatedTotalNote={historicalEstimateNote(estimatedTotal)}
               jobCardNumber={wo.work_order_number}
               corrections={timeCorrections}
               canRequestCorrection={canRequestTimeCorrection(context)}

@@ -4,11 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, Check, CheckCircle2, FileText, Loader2, Pencil, Plus, RotateCcw, XCircle } from "lucide-react";
-import { timeDismissButton, timeEditButton, timeIcon, timeSaveButton } from "@/components/work-orders/work-time-action-styles";
+import { timeDismissButton, timeEditButton, timeIcon, timeReturnButton, timeSaveButton } from "@/components/work-orders/work-time-action-styles";
 
-// Return for Correction keeps its existing amber look, at the same 44 px size.
-const returnButton =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-amber-400 bg-amber-50 px-4 text-sm font-bold leading-tight text-amber-900 transition hover:bg-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-600 disabled:cursor-not-allowed disabled:opacity-50";
+// Return for Correction: amber outline (shared work-time colours).
+const returnButton = timeReturnButton;
 const returnConfirmButton =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-amber-700 px-4 text-sm font-bold leading-tight text-white transition hover:bg-amber-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700 disabled:cursor-not-allowed disabled:opacity-50";
 
@@ -27,6 +26,8 @@ import { checkWorkersReadyForClosure, isOverseeingSupervisor } from "@/lib/work-
 import { NotRequiredNote } from "@/components/work-orders/requirement-not-required";
 import { JobCardTimeDetails, WorkerHoursSummary } from "@/components/work-orders/job-card-time-details";
 import { formatDurationMinutes, formatKuwaitDateTime, formatKuwaitMoment } from "@/lib/format/kuwait-time";
+import { HoursReviewNotice, NeedsReviewBadge } from "@/components/work-orders/hours-review";
+import { enteredReasonText } from "@/lib/work-orders/hours-review";
 
 // Closure Requests Review Popup Unit 10G.2.
 //
@@ -93,8 +94,9 @@ function hoursBySource(sessions: SessionRow[]) {
 }
 
 function enteredReason(s: SessionRow): string | null {
-  if (s.correction_reason) return s.correction_reason;
-  return s.notes ? s.notes.replace(/^Entered manually(?: \(no timer( used)?\))?:\s*/, "") : null;
+  if (s.correction_reason) return enteredReasonText(s.correction_reason);
+  // "Entered manually" with nothing after it: no reason was written.
+  return s.notes ? enteredReasonText(s.notes.replace(/^Entered manually(?: \(no timer( used)?\))?:?\s*/, "")) : null;
 }
 function formatDuration(minutes: number): string {
   const h = Math.floor(minutes / 60);
@@ -199,6 +201,8 @@ function WorkerReviewCard({
   sessions,
   sessionsLoading,
   onEditHours,
+  jobCardNumber,
+  onReviewChanged,
 }: {
   worker: ClosureReviewWorker;
   canViewCosts: boolean;
@@ -206,6 +210,9 @@ function WorkerReviewCard({
   sessionsLoading: boolean;
   // Manager Working Hours: set this worker's hours here, without returning the closure.
   onEditHours: () => void;
+  jobCardNumber: string | null;
+  // After Mark Reviewed / Edit Hours inside Review Hours: reload the review.
+  onReviewChanged: () => void;
 }) {
   return (
     <div className="rounded-md border border-[#E5E7EB] bg-white p-3.5">
@@ -233,6 +240,15 @@ function WorkerReviewCard({
           </button>
         </div>
       </div>
+      <HoursReviewNotice
+        badge={worker.hoursReview ?? undefined}
+        canReview
+        canEditHours
+        workerAssignmentId={worker.workerAssignmentId}
+        workerName={worker.name}
+        jobCardNumber={jobCardNumber}
+        onChanged={onReviewChanged}
+      />
       {/* Unit 10G.21, Task 6 (data/logic unchanged this unit — Task 4 of
           10G.25 keeps this exact block): Estimated/Actual/Variance/Status —
           always shown (hours only, unconditional on canViewCosts). A worker
@@ -245,7 +261,7 @@ function WorkerReviewCard({
         const variance = computeHoursVariance(worker.estimatedHours, worker.hours);
         return (
           <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-[#4B5563] sm:text-base">
-            <span>Estimated: <strong className="text-[#111827]">{worker.estimatedHours !== null ? `${worker.estimatedHours} h` : "Not recorded"}</strong></span>
+            <span>Estimated Hours: <strong className="text-[#111827]">{worker.estimatedHours !== null ? `${worker.estimatedHours} h` : "Not recorded"}</strong></span>
             <span>Actual: <strong className="text-[#111827]">{worker.hours.toFixed(2)} h</strong></span>
             {variance.varianceHours !== null && (
               <span>Variance: <strong className="text-[#111827]">{variance.varianceHours >= 0 ? "+" : ""}{variance.varianceHours} h</strong></span>
@@ -579,6 +595,13 @@ export function ClosureReviewModal({
               </span>
             ) : null}
           </p>
+          {/* Worker Hours Manager Review: Data Entry changes not yet reviewed (information — closing is not blocked by it). */}
+          {detail.timeSources.hoursReviewPending ? (
+            <p className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-[#78350F]">
+              <NeedsReviewBadge count={detail.timeSources.hoursReviewPending} />
+              <span>Hours entered or changed by Maintenance Data Entry are not reviewed yet. Use Review Hours on the worker below.</span>
+            </p>
+          ) : null}
           {detail.workers.length === 0 ? (
             detail.requirements.workersConfirmation ? (
               <div className="mt-1.5">
@@ -597,6 +620,8 @@ export function ClosureReviewModal({
                   sessions={sessionsByWorker.get(w.workerAssignmentId) ?? null}
                   sessionsLoading={sessionsLoading}
                   onEditHours={() => setHoursFor({ workerAssignmentId: w.workerAssignmentId, workerName: w.name })}
+                  jobCardNumber={detail.workOrderNumber ?? null}
+                  onReviewChanged={refetch}
                 />
               ))}
             </div>

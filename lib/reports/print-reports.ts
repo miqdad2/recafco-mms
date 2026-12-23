@@ -2,6 +2,7 @@ import "server-only";
 
 import type { CurrentUserContext } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
+import { ON_TEAM_ASSIGNMENT_STATUSES } from "@/lib/backend/workers/constants";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
 import { getActiveMovementsByAsset } from "@/lib/assets/movements-data";
@@ -344,9 +345,17 @@ export type TechnicianWorkloadRow = {
   activeJobCards: number;
   totalHours: number;
   currentStatus: "Active" | "Paused" | "Not Working";
-  hourlyRate: number;
+  /**
+   * The rate applied to this worker's recorded work in the range (the rate
+   * frozen on each Job Card), not today's profile rate. When the periods used
+   * different rates this is null and hourlyRateLabel says so.
+   */
+  hourlyRate: number | null;
+  hourlyRateLabel: string | null;
   laborCost: number;
 };
+
+export const RATES_VARY_LABEL = "Rates vary by Job Card";
 
 const COMPLETED_JOB_CARD_STATUSES = ["Closed", "Completed by Technician", "Verified by Supervisor", "Confirmed by Requester"];
 const CANCELLED_ISH_JOB_CARD_STATUSES = ["Cancelled", "Rejected"];
@@ -374,11 +383,14 @@ export async function getTechnicianWorkloadPrintReport(filters: TechnicianWorklo
       skill_category: true,
       hourly_rate: true,
       assignments: {
-        where: { work_orders: { deleted_at: null, ...dateRangeWhere(filters.from, filters.to) } },
+        // On the team only (active / finished) — a "removed" assignment never
+        // holds recorded work (worker-roster.ts refuses it) and is not workload.
+        where: { status: { in: [...ON_TEAM_ASSIGNMENT_STATUSES] }, work_orders: { deleted_at: null, ...dateRangeWhere(filters.from, filters.to) } },
         select: {
           work_orders: { select: { status: true } },
           status: true,
-          work_sessions: { select: { duration_minutes: true, calculated_amount: true, status: true } },
+          hourly_rate_snapshot: true,
+          work_sessions: { select: { duration_minutes: true, calculated_amount: true, status: true, hourly_rate_snapshot: true } },
         },
       },
     },
@@ -393,8 +405,13 @@ export async function getTechnicianWorkloadPrintReport(filters: TechnicianWorklo
     let laborCost = 0;
     let hasActiveSession = false;
     let hasPausedSession = false;
+    // Rates actually applied: each counted period's frozen rate; with no
+    // counted period, the rate frozen on the assignment.
+    const periodRates = new Set<string>();
+    const assignmentRates = new Set<string>();
 
     for (const a of w.assignments) {
+      assignmentRates.add(Number(a.hourly_rate_snapshot).toFixed(3));
       const status = a.work_orders.status;
       if (COMPLETED_JOB_CARD_STATUSES.includes(status)) completed += 1;
       else if (!CANCELLED_ISH_JOB_CARD_STATUSES.includes(status)) active += 1;
@@ -402,8 +419,12 @@ export async function getTechnicianWorkloadPrintReport(filters: TechnicianWorklo
       for (const s of a.work_sessions) {
         // Same "Cancelled" exclusion lib/work-orders/work-session-totals.ts
         // already applies when summing logged time — reused, not reinvented.
-        if (s.status !== "Cancelled") totalMinutes += s.duration_minutes;
-        laborCost += Number(s.calculated_amount);
+        // Cost too: a cancelled period is neither time nor labor cost.
+        if (s.status !== "Cancelled") {
+          totalMinutes += s.duration_minutes;
+          laborCost += Number(s.calculated_amount);
+          periodRates.add(Number(s.hourly_rate_snapshot).toFixed(3));
+        }
         if (s.status === "Active") hasActiveSession = true;
         // Paused only while the worker is still on the job (Finish from a
         // paused state leaves that period "Paused").
@@ -422,7 +443,14 @@ export async function getTechnicianWorkloadPrintReport(filters: TechnicianWorklo
       activeJobCards: active,
       totalHours: Math.round((totalMinutes / 60) * 100) / 100,
       currentStatus: hasActiveSession ? "Active" : hasPausedSession ? "Paused" : "Not Working",
-      hourlyRate: canViewLaborCost ? Number(w.hourly_rate) : 0,
+      ...(() => {
+        if (!canViewLaborCost) return { hourlyRate: 0, hourlyRateLabel: null };
+        const applied = periodRates.size > 0 ? periodRates : assignmentRates;
+        if (applied.size > 1) return { hourlyRate: null, hourlyRateLabel: RATES_VARY_LABEL };
+        // No work on any Job Card in the range: today's profile rate.
+        const only = applied.size === 1 ? Number([...applied][0]) : Number(w.hourly_rate);
+        return { hourlyRate: only, hourlyRateLabel: null };
+      })(),
       laborCost: canViewLaborCost ? Math.round(laborCost * 1000) / 1000 : 0,
     };
   });

@@ -8,10 +8,12 @@ import { canViewEntityFile } from "@/lib/security/file-access";
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { getMaterialFulfillmentForWorkOrder, type MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
 import { getWorkOrderLaborSummariesBulk } from "@/lib/work-orders/work-session-totals";
-import { resolveEstimatedTotalHours } from "@/lib/work-orders/hours-variance";
-import { buildBalanceKey, getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
+import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
+import { getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
+import { getIssuedMovementsForWorkOrders, priceJobCardMaterials } from "@/lib/work-orders/job-card-cost-summary";
 import { getJobCardIndirectCostSetting } from "@/lib/work-orders/job-card-indirect-cost";
 import { getWorkTimeSourceSummaries } from "@/lib/backend/work-orders/work-time-corrections";
+import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import { checkClosureRequirements, countedWorkers, type ClosureRequirementsCheck } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
@@ -94,6 +96,8 @@ export type ClosureReviewWorker = {
   // set — visible regardless of canViewCosts (hours only, not gated like
   // hourlyRate/totalPay above).
   estimatedHours: number | null;
+  // Worker Hours Manager Review: Data Entry changes of this worker waiting for the Manager.
+  hoursReview: HoursReviewBadge | null;
 };
 
 export type ClosureReviewMaterial = {
@@ -139,7 +143,7 @@ export type ClosureReviewDetail = {
   // Job Card Opened / Work Completed / Duration, same as every other screen.
   timing: JobCardTiming;
   // Manual Worker Time Entry — where the hours came from (minutes, no money).
-  timeSources: { automaticMinutes: number; manualMinutes: number; correctedPeriods: number; pending: number };
+  timeSources: { automaticMinutes: number; manualMinutes: number; correctedPeriods: number; pending: number; hoursReviewPending: number };
   totalAmount: number | null;
   // Estimated Work Hours for Job Cards and Workers Unit 10G.13, Task 8:
   // work_orders.estimated_labor_hours — visible regardless of canViewCosts.
@@ -253,6 +257,12 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
           fulfillment.map((f) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit }))
         )
       : new Map<string, number | null>();
+  // Each issue's own stored price (typed or automatic at issue) — the same
+  // shared rule as the Job Card print and every report (priceJobCardMaterials).
+  const pricedMaterials =
+    canViewCosts && fulfillment.length > 0
+      ? priceJobCardMaterials(fulfillment, unitCostByKey, (await getIssuedMovementsForWorkOrders([workOrderId])).get(workOrderId) ?? [])
+      : null;
 
   const approval = wo.approvals[0] ?? null;
   const profileIds = [
@@ -276,12 +286,9 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
   );
 
   const materials: ClosureReviewMaterial[] = fulfillment.map((f) => {
-    const key = buildBalanceKey({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit });
-    const unitCost = canViewCosts ? unitCostByKey.get(key) ?? null : null;
-    // Task 5 — "Total Cost: Issued Qty × Unit Cost"; null (not 0) whenever
-    // unitCost itself is null, so an unpriced line is never silently
-    // treated as free.
-    const totalCost = canViewCosts && unitCost !== null ? Math.round(f.issued_qty * unitCost * 1000) / 1000 : null;
+    // Total Cost = Σ issued qty × the price each issue was made at; null (not
+    // 0) when no price is known, so an unpriced line is never treated as free.
+    const line = pricedMaterials?.materialLineById.get(f.id) ?? null;
     return {
       description: f.description,
       requiredQty: f.required_qty,
@@ -289,22 +296,19 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       remainingQty: f.remaining_qty,
       unit: f.unit,
       status: materialsStatusLabel(f),
-      unitCost,
-      totalCost,
-      isUnpriced: canViewCosts && unitCost === null,
+      unitCost: canViewCosts ? line?.unitCost ?? null : null,
+      totalCost: canViewCosts ? line?.totalCost ?? null : null,
+      isUnpriced: canViewCosts && (line?.isUnpriced ?? true),
     };
   });
 
-  // Task 6 — "Grand total excludes unpriced material lines": summed only
-  // over priced lines (totalCost !== null); never substitutes 0 for a
-  // missing cost.
-  const pricedMaterials = materials.filter((m) => m.totalCost !== null);
-  const materialCostTotal = canViewCosts
-    ? Math.round(pricedMaterials.reduce((sum, m) => sum + (m.totalCost ?? 0), 0) * 1000) / 1000
-    : null;
-  const hasUnpricedMaterial = canViewCosts && materials.some((m) => m.isUnpriced);
+  // "Grand total excludes unpriced material lines": summed only over priced
+  // quantities; never substitutes 0 for a missing cost.
+  const materialCostTotal = canViewCosts ? pricedMaterials?.materialCostTotal ?? 0 : null;
+  const hasUnpricedMaterial = canViewCosts && (pricedMaterials?.hasUnpricedMaterial ?? false);
 
   const directLaborCostTotal = canViewCosts ? laborSummary.total_amount : null;
+  const timeSource = (await getWorkTimeSourceSummaries(prisma, [workOrderId])).get(workOrderId);
   // Job Card Level Indirect Cost Correction Unit 10G.72B, Task 4 — "Grand
   // Total Job Cost = Direct Labor Cost + Material Cost + Job Card Indirect
   // Cost", a plain 3-way sum (the old "Total Labor Cost" = Direct + Indirect
@@ -349,27 +353,26 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       status: w.status,
       assignmentStatus: w.assignment_status,
       estimatedHours: w.estimated_hours,
+      hoursReview: timeSource?.hoursReviewByAssignment[w.worker_assignment_id] ?? null,
     })),
     workersCount: laborSummary.workers.length,
     totalHours: laborSummary.total_hours,
     timing,
-    timeSources: await getWorkTimeSourceSummaries(prisma, [workOrderId]).then((m) => {
-      const t = m.get(workOrderId);
-      return {
-        automaticMinutes: t?.automaticMinutes ?? 0,
-        manualMinutes: t?.manualMinutes ?? 0,
-        correctedPeriods: t?.correctedPeriods ?? 0,
-        pending: (t?.pendingManualEntries ?? 0) + (t?.pendingCorrections ?? 0),
-      };
-    }),
+    timeSources: {
+      automaticMinutes: timeSource?.automaticMinutes ?? 0,
+      manualMinutes: timeSource?.manualMinutes ?? 0,
+      correctedPeriods: timeSource?.correctedPeriods ?? 0,
+      pending: (timeSource?.pendingManualEntries ?? 0) + (timeSource?.pendingCorrections ?? 0),
+      hoursReviewPending: timeSource?.hoursReviewPending ?? 0,
+    },
     totalAmount: canViewCosts ? laborSummary.total_amount : null,
-    // Job Card Estimated Hours UX Simplification Unit 10G.22, Task 6: falls
-    // back to the sum of worker estimates only when the Job Card's own
-    // saved total is missing — see resolveEstimatedTotalHours.
-    estimatedHours: resolveEstimatedTotalHours(
-      wo.estimated_labor_hours !== null ? Number(wo.estimated_labor_hours) : null,
-      laborSummary.workers.map((w) => w.estimated_hours)
-    ),
+    // Total Estimated Worker Hours = sum of the on-team workers' own
+    // estimates (saved figure only as a fallback) — see deriveEstimatedTotalHours.
+    estimatedHours: deriveEstimatedTotalHours({
+      savedHours: wo.estimated_labor_hours !== null ? Number(wo.estimated_labor_hours) : null,
+      workerEstimates: laborSummary.workers.map((w) => w.estimated_hours),
+      status: wo.status,
+    }).hours,
     materials,
     materialsFullyIssued: materials.length > 0 && materials.every((m) => m.status === "Fully Issued"),
     requirements: {

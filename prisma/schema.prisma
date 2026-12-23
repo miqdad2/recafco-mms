@@ -211,6 +211,11 @@ model offline_inventory_movements {
   // unit_cost for a given material identity.
   unit_cost             Decimal?  @db.Decimal(14, 6)
   total_cost            Decimal?  @db.Decimal(14, 3)
+  // Where an ISSUED movement's unit_cost came from: "manual" (typed by a user
+  // with cost permission) or "automatic" (last known receipt / opening-stock
+  // cost at the moment of issue). NULL = unknown price, a movement from before
+  // 20261223000000_issue_unit_cost_source, or not an issue.
+  unit_cost_source      String?
   created_by            String    @db.Uuid
   created_at            DateTime  @default(now()) @db.Timestamptz(6)
   updated_at            DateTime  @default(now()) @db.Timestamptz(6)
@@ -703,6 +708,7 @@ model profiles {
   job_card_requirement_confirmations_superseded                      JobCardRequirementConfirmation[] @relation("jcrc_superseded_by")
   work_time_corrections_requested                                   WorkSessionTimeCorrection[]   @relation("wstc_requested_by")
   work_time_corrections_reviewed                                    WorkSessionTimeCorrection[]   @relation("wstc_reviewed_by")
+  work_time_hours_reviewed                                          WorkSessionTimeCorrection[]   @relation("wstc_manager_reviewed_by")
 
   @@index([department_id], map: "idx_profiles_department_id")
   @@index([is_active], map: "idx_profiles_is_active")
@@ -1609,6 +1615,11 @@ model WorkSessionTimeCorrection {
   review_remarks             String?
   // Repeated submission (double click / retry) returns the first save.
   client_submission_id       String?   @unique @db.Uuid
+  // Worker Hours Manager Review (migration 20261222010000): a Data Entry change
+  // needs the Manager to review THIS row; a later change is a new row.
+  review_required            Boolean   @default(false)
+  manager_reviewed_at        DateTime? @db.Timestamptz(6)
+  manager_reviewed_by        String?   @db.Uuid
   created_at                 DateTime  @default(now()) @db.Timestamptz(6)
   updated_at                 DateTime  @default(now()) @db.Timestamptz(6)
 
@@ -1618,6 +1629,7 @@ model WorkSessionTimeCorrection {
   worker_profiles       WorkerProfile              @relation(fields: [worker_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   profiles_requested_by profiles                   @relation("wstc_requested_by", fields: [requested_by], references: [id], onDelete: Restrict, onUpdate: NoAction)
   profiles_reviewed_by  profiles?                  @relation("wstc_reviewed_by", fields: [reviewed_by], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  profiles_manager_reviewed_by profiles?           @relation("wstc_manager_reviewed_by", fields: [manager_reviewed_by], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([work_order_id, requested_at(sort: Desc)], map: "idx_work_session_time_corrections_work_order")
   @@index([status], map: "idx_work_session_time_corrections_status")

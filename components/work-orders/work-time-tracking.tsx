@@ -1,13 +1,16 @@
 import Link from "next/link";
+import { supervisorsFirst } from "@/lib/work-orders/closure-readiness";
 import { Clock, PauseCircle, PlayCircle, Users } from "lucide-react";
 
 import { TimeCorrectionsPanel } from "@/components/work-orders/time-corrections-panel";
 import { WorkerSessionRow } from "@/components/work-orders/worker-session-row";
+import { hoursReviewBadges } from "@/lib/work-orders/hours-review";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { TimeCorrectionView } from "@/lib/backend/work-orders/work-time-corrections";
 import type { WorkOrderLaborSummary } from "@/lib/work-orders/work-session-totals";
 import { WORKER_HOURS_EXPLANATION } from "@/lib/work-orders/job-card-timing";
 import { computeHoursVariance, hoursVarianceTone } from "@/lib/work-orders/hours-variance";
+import { formatDecimalHours, formatDurationMinutes, formatSignedDurationMinutes } from "@/lib/format/kuwait-time";
 import { isCurrentlyPaused, isCurrentlyWorking } from "@/lib/work-orders/paused-work";
 
 // Work Session Time Tracking and Labor Cost Calculation Unit 8, Task 6/7/9.
@@ -39,6 +42,8 @@ export function WorkTimeTracking({
   // role that reaches this section (Data Entry included) — hours are not a
   // cost/pay field.
   estimatedTotalHours,
+  // Closed Job Card whose saved estimate differs from the worker sum (historicalEstimateNote).
+  estimatedTotalNote = null,
   // Worker Time Correction (optional): corrections on this Job Card, Data
   // Entry's Correct Time, and the Manager's review.
   jobCardNumber,
@@ -54,6 +59,7 @@ export function WorkTimeTracking({
   canViewCosts: boolean;
   canAssign: boolean;
   estimatedTotalHours: number | null;
+  estimatedTotalNote?: string | null;
   jobCardNumber?: string | null;
   corrections?: TimeCorrectionView[];
   canRequestCorrection?: boolean;
@@ -83,8 +89,8 @@ export function WorkTimeTracking({
         <div className="mt-3 rounded-md border border-[#E5E7EB] bg-white p-3">
           <p className="text-[10px] font-black uppercase tracking-wide text-[#9CA3AF]">Workers&apos; Working Hours</p>
           <p className="mt-1 text-sm text-[#4B5563]">
-            Estimated Worker Hours: <strong className="text-[#111827]">{estimatedTotalHours !== null ? `${estimatedTotalHours} h` : "Not recorded"}</strong>
-            {" · "}Actual Worker Hours: <strong className="text-[#111827]">0 h</strong>
+            Total Estimated Worker Hours: <strong className="text-[#111827]">{estimatedTotalHours !== null ? formatDecimalHours(estimatedTotalHours) : "Not recorded"}</strong>
+            {" · "}Actual Worker Hours: <strong className="text-[#111827]">{formatDurationMinutes(0)}</strong>
           </p>
           <p className="mt-1 text-xs text-[#6B7280]">{WORKER_HOURS_EXPLANATION}</p>
         </div>
@@ -108,6 +114,8 @@ export function WorkTimeTracking({
   // from a paused state is Finished, not paused.
   const workingNow = summary.workers.filter((w) => isCurrentlyWorking(w.assignment_status, w.status)).length;
   const pausedCount = summary.workers.filter((w) => isCurrentlyPaused(w.assignment_status, w.status)).length;
+  // Worker Hours Manager Review: one indicator per worker (latest change, count).
+  const reviewBadges = hoursReviewBadges(corrections);
 
   return (
     <section id="work-time-tracking" className="rounded-md border border-[#DDE2EA] bg-white p-5 shadow-sm">
@@ -124,7 +132,7 @@ export function WorkTimeTracking({
       <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3">
           <p className="text-[10px] font-black uppercase tracking-wide text-[#9CA3AF]">Total labor hours</p>
-          <p className="text-lg font-black text-[#111827]">{summary.total_hours}</p>
+          <p className="text-lg font-black text-[#111827]">{formatDurationMinutes(summary.total_minutes)}</p>
         </div>
         <div className="rounded-md border border-green-200 bg-green-50 p-3">
           <p className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wide text-green-700">
@@ -161,22 +169,25 @@ export function WorkTimeTracking({
           const variance = computeHoursVariance(estimatedTotalHours, summary.total_hours);
           return (
             <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="text-sm text-[#4B5563]">Estimated Worker Hours: <strong className="text-[#111827]">{estimatedTotalHours !== null ? `${estimatedTotalHours} h` : "Not recorded"}</strong></span>
-              <span className="text-sm text-[#4B5563]">Actual Worker Hours: <strong className="text-[#111827]">{summary.total_hours} h</strong></span>
+              <span className="text-sm text-[#4B5563]">Total Estimated Worker Hours: <strong className="text-[#111827]">{estimatedTotalHours !== null ? formatDecimalHours(estimatedTotalHours) : "Not recorded"}</strong></span>
+              <span className="text-sm text-[#4B5563]">Actual Worker Hours: <strong className="text-[#111827]">{formatDurationMinutes(summary.total_minutes)}</strong></span>
               {variance.varianceHours !== null && (
                 <span className="text-sm text-[#4B5563]">
-                  Variance: <strong className="text-[#111827]">{variance.varianceHours >= 0 ? "+" : ""}{variance.varianceHours} h</strong>
+                  Variance: <strong className="text-[#111827]">{formatSignedDurationMinutes(summary.total_minutes - Math.round((estimatedTotalHours ?? 0) * 60))}</strong>
                 </span>
               )}
               <StatusBadge label={variance.label} tone={hoursVarianceTone(variance.status)} />
             </div>
           );
         })()}
+        {estimatedTotalNote ? <p className="mt-1 text-xs text-[#6B7280]">{estimatedTotalNote}</p> : null}
         <p className="mt-1 text-xs text-[#6B7280]">{WORKER_HOURS_EXPLANATION}</p>
       </div>
 
       <div className="mt-4 space-y-3">
-        {summary.workers.map((w) => {
+        {/* Supervisors first, then everyone else — same row and controls for all. */}
+        {supervisorsFirst(summary.workers).map((w) => {
+          const review = reviewBadges[w.worker_assignment_id];
           const mine = corrections.filter((c) => c.workerAssignmentId === w.worker_assignment_id);
           // Manual Worker Time Entry: corrections and manual entries share
           // one list; each feeds its own row indicators.
@@ -202,6 +213,7 @@ export function WorkTimeTracking({
                 .filter((c) => c.status === "Pending")
                 .map((c) => ({ start: c.correctedStart, end: c.correctedEnd, minutes: c.correctedMinutes }))}
               manualMinutes={myManual.filter((c) => c.status === "Approved").reduce((n, c) => n + c.correctedMinutes, 0)}
+              hoursReview={review}
             />
           );
         })}

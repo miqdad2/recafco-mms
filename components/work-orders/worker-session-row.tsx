@@ -3,7 +3,16 @@
 import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, CheckCircle2, Clock, Loader2, Pause, Pencil, Play, Plus, PlusCircle, X } from "lucide-react";
-import { timeEditButton, timeIcon } from "@/components/work-orders/work-time-action-styles";
+import {
+  timeEditButton,
+  timeFinishButton,
+  timeIcon,
+  timeManualButton,
+  timeNeutralButton,
+  timePauseButton,
+  timeStartButton,
+  timeViewButton,
+} from "@/components/work-orders/work-time-action-styles";
 import { ManagerHoursDialog } from "@/components/work-orders/manager-hours-dialog";
 
 import {
@@ -16,8 +25,10 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { LiveTimer } from "@/components/work-orders/live-timer";
 import { ManualTimeEntryModal } from "@/components/work-orders/manual-time-entry-modal";
 import { ManualWorkTimeForm } from "@/components/work-orders/manual-work-time-form";
-import { formatDurationMinutes, formatKuwaitDateTime } from "@/lib/format/kuwait-time";
+import { formatDecimalHours, formatDurationMinutes, formatKuwaitDateTime, formatSignedDurationMinutes } from "@/lib/format/kuwait-time";
 import { SessionHistoryModal } from "@/components/work-orders/session-history-modal";
+import { HoursReviewNotice } from "@/components/work-orders/hours-review";
+import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
 import { dispatchActionToast } from "@/lib/action-messages";
 import type { WorkerLaborRow } from "@/lib/work-orders/work-session-totals";
 import {
@@ -25,6 +36,7 @@ import {
   hoursVarianceTone,
   deriveSimpleWorkerState,
   simpleWorkerStateTone,
+  workerLifecycleLabel,
   type SimpleWorkerState,
 } from "@/lib/work-orders/hours-variance";
 
@@ -74,11 +86,11 @@ function SessionActionForm({
   }, [state, toastTitle]);
 
   return (
-    <form action={formAction} className="inline">
+    <form action={formAction} className={`flex${cell}`}>
       <input type="hidden" name="work_order_id" value={workOrderId} />
       <input type="hidden" name="worker_assignment_id" value={workerAssignmentId} />
       <button type="submit" disabled={isPending} className={className}>
-        {isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Icon className="h-3.5 w-3.5" aria-hidden />}
+        {isPending ? <Loader2 className={`${timeIcon} animate-spin motion-reduce:animate-none`} aria-hidden /> : <Icon className={timeIcon} aria-hidden />}
         {label}
       </button>
       {state?.ok === false && <p className="mt-1 text-xs text-red-700">{state.error}</p>}
@@ -167,13 +179,13 @@ function AdditionalWorkDialog({
                   {state.error}
                 </p>
               ) : null}
-              <button type="submit" disabled={isPending || !confirmed} className={`${btnStart} min-h-11 w-full justify-center text-sm`}>
+              <button type="submit" disabled={isPending || !confirmed} className={`${timeStartButton} w-full`}>
                 {isPending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Play className="h-4 w-4" aria-hidden />}
                 Start Timer for New Work
               </button>
             </form>
             {canEnterManually ? (
-              <button type="button" onClick={onEnterManually} disabled={isPending} className={`${btnSecondary} min-h-11 w-full justify-center text-sm`}>
+              <button type="button" onClick={onEnterManually} disabled={isPending} className={`${timeManualButton} w-full`}>
                 <Clock className="h-4 w-4" aria-hidden /> Enter More Hours Manually
               </button>
             ) : null}
@@ -184,23 +196,20 @@ function AdditionalWorkDialog({
   );
 }
 
-// Daily Activity UI/UX Simplification Unit 9B, Task 7: Start/Resume green
-// (the "go" action), Stop is the one red button in this row (ending a
-// session is the deliberate, attention-worthy click), Pause is a distinct
-// amber outline (not full red, not plain neutral — "pay attention but not
-// urgent"), View/Manual stay neutral.
-const btnStart =
-  "inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#16A34A] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-green-700 disabled:opacity-60";
-// Worker Timer and Closure Logic Hardening Unit 10G.53, Task 3: "Finish
-// Work" replaces the old plain "Stop" button — same red "this is the
-// deliberate, attention-worthy click" treatment Stop had, since it's now the
-// only way to end a worker's involvement on this Job Card for good.
-const btnFinish =
-  "inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#ED1C24] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-red-700 disabled:opacity-60";
-const btnPause =
-  "inline-flex min-h-9 items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-60";
-const btnSecondary =
-  "inline-flex min-h-9 items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-1.5 text-xs font-bold text-[#4B5563] transition hover:bg-gray-50 disabled:opacity-60";
+// Work-time button colours (work-time-action-styles.ts), the same on every
+// page: Start / Resume green, Pause amber, Finish Work red, View Sessions
+// blue, Enter Time Manually purple, Manager Add / Edit Hours blue outline. On phones
+// the buttons flow two per line; one whose label is longer than half the row
+// takes the whole line (labels never wrap or overflow).
+const cell = " flex-1 basis-[calc(50%-0.25rem)] min-w-fit sm:flex-none sm:basis-auto";
+const fill = cell;
+const btnStart = timeStartButton + fill;
+const btnFinish = timeFinishButton + fill;
+const btnPause = timePauseButton + fill;
+const btnSecondary = timeManualButton + fill; // Enter Time Manually (purple)
+const btnNeutral = timeNeutralButton + fill;
+const btnView = timeViewButton + fill;
+const btnHours = timeEditButton + fill;
 
 export function WorkerSessionRow({
   workOrderId,
@@ -227,6 +236,8 @@ export function WorkerSessionRow({
   canRequestManualTime = false,
   pendingManualEntries = [],
   manualMinutes = 0,
+  // Worker Hours Manager Review: Data Entry changes waiting for the Manager.
+  hoursReview,
 }: {
   workOrderId: string;
   worker: WorkerLaborRow;
@@ -242,6 +253,7 @@ export function WorkerSessionRow({
   canRequestManualTime?: boolean;
   pendingManualEntries?: { start: string; end: string; minutes: number }[];
   manualMinutes?: number;
+  hoursReview?: HoursReviewBadge;
 }) {
   const [showManualTime, setShowManualTime] = useState(false);
   const [showManualEntry, setShowManualEntry] = useState(false);
@@ -268,19 +280,33 @@ export function WorkerSessionRow({
   // "Not Finished" until someone marks the work finished.
   const recordedManualMinutes = worker.manual_minutes ?? manualMinutes;
   const hasManualTime = recordedManualMinutes > 0;
-  const lifecycleLabel = simpleState === "Not Started" && hasManualTime ? "Not Finished" : simpleState;
+  const lifecycleLabel = workerLifecycleLabel(simpleState, recordedManualMinutes);
+  // The Manager's original manual time entry (start / stop — ManualTimeEntryModal,
+  // addManualTimeEntry, Manager-only on the server), shown as "Enter Time
+  // Manually" when the worker is Not Started or Paused (the server refuses it
+  // while a timer runs or once the worker is finished). Separate from Manager
+  // Add / Edit Hours. Super Admin already has Data Entry's Enter Time
+  // Manually (canRequestManualTime), so never both.
+  const managerManualEntry =
+    isManager && !canRequestManualTime ? (
+      <button type="button" onClick={() => setShowManualEntry(true)} className={btnSecondary}>
+        <Clock className={timeIcon} aria-hidden />
+        Enter Time Manually
+      </button>
+    ) : null;
 
   return (
     <div className={`rounded-md border border-[#E5E7EB] border-l-4 bg-white p-2.5 ${statusAccent(simpleState)}`}>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
         {/* Left — who, role, status (Task 7) */}
         <div className="min-w-0 sm:w-40 sm:shrink-0">
-          <p className="truncate text-sm font-bold text-[#111827]">{worker.worker_name}</p>
-          <p className="truncate text-xs text-[#6B7280]">
+          <p className="break-words text-sm font-bold text-[#111827]">{worker.worker_name}</p>
+          <p className="break-words text-xs text-[#6B7280]">
             {worker.worker_role}
             {canViewCosts ? ` — ${worker.hourly_rate_snapshot.toFixed(3)} KWD/hr` : ""}
           </p>
           <div className="mt-1 flex flex-wrap gap-1">
+            {worker.worker_role === "Supervisor" ? <StatusBadge label="Supervisor" tone="blue" /> : null}
             <StatusBadge label={lifecycleLabel} tone={lifecycleLabel === "Not Finished" ? "amber" : simpleWorkerStateTone(simpleState)} />
             {corrections?.approved ? <StatusBadge label="Time Manually Corrected" tone="blue" /> : null}
             {corrections?.pending ? <StatusBadge label="Correction waiting" tone="amber" /> : null}
@@ -313,12 +339,12 @@ export function WorkerSessionRow({
           {todayHours !== undefined && (
             <div>
               <p className="text-[9px] font-black uppercase tracking-wide text-[#9CA3AF]">Today</p>
-              <p className="text-sm font-bold text-[#111827]">{todayHours} h</p>
+              <p className="text-sm font-bold text-[#111827]">{formatDecimalHours(todayHours)}</p>
             </div>
           )}
           <div>
             <p className="text-[9px] font-black uppercase tracking-wide text-[#9CA3AF]">Total</p>
-            <p className="text-sm font-bold text-[#111827]">{worker.total_hours} h</p>
+            <p className="text-sm font-bold text-[#111827]">{formatDurationMinutes(worker.total_minutes)}</p>
           </div>
           {/* Estimated Work Hours for Job Cards and Workers Unit 10G.13,
               Task 6: per-worker Estimated/Variance/Status — hours only,
@@ -330,12 +356,12 @@ export function WorkerSessionRow({
             const variance = computeHoursVariance(worker.estimated_hours, worker.total_hours);
             return (
               <div>
-                <p className="text-[9px] font-black uppercase tracking-wide text-[#9CA3AF]">Estimated</p>
+                <p className="text-[9px] font-black uppercase tracking-wide text-[#9CA3AF]">Estimated Hours</p>
                 <p className="text-sm font-bold text-[#111827]">
-                  {worker.estimated_hours} h
+                  {formatDecimalHours(worker.estimated_hours)}
                   {variance.varianceHours !== null && (
                     <span className="ml-1 font-normal text-[#6B7280]">
-                      ({variance.varianceHours >= 0 ? "+" : ""}{variance.varianceHours} h)
+                      ({formatSignedDurationMinutes(worker.total_minutes - Math.round(worker.estimated_hours * 60))})
                     </span>
                   )}
                 </p>
@@ -358,7 +384,7 @@ export function WorkerSessionRow({
               Working     -> Pause, Finish Work
               Paused      -> Resume, Finish Work, View Sessions
               Finished    -> read-only, no Resume — just View Sessions */}
-        <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:justify-end">
+        <div className="flex flex-wrap gap-2 sm:max-w-[34rem] sm:items-center sm:justify-end">
           {canManageSessions && simpleState === "Not Started" ? (
             <>
               {hasManualTime ? (
@@ -370,14 +396,14 @@ export function WorkerSessionRow({
                     title="Manual time is recorded for this worker. Use Record Additional Work for new work."
                     className={`${btnStart} cursor-not-allowed`}
                   >
-                    <Play className="h-3.5 w-3.5" aria-hidden />
+                    <Play className={timeIcon} aria-hidden />
                     Start
                   </button>
                   <span id={`manual-recorded-${worker.worker_assignment_id}`} className="sr-only">
                     Start is turned off because manual time is recorded for this worker on this Job Card.
                   </span>
-                  <button type="button" onClick={() => setShowAdditionalWork(true)} className={btnSecondary}>
-                    <PlusCircle className="h-3.5 w-3.5" aria-hidden />
+                  <button type="button" onClick={() => setShowAdditionalWork(true)} className={btnNeutral}>
+                    <PlusCircle className={timeIcon} aria-hidden />
                     Record Additional Work
                   </button>
                 </>
@@ -392,14 +418,15 @@ export function WorkerSessionRow({
                     toastTitle="Work Session Started"
                     className={btnStart}
                   />
-                  {canRequestManualTime && (
+                  {canRequestManualTime && !closureRequested && (
                     <button type="button" onClick={() => setShowManualTime(true)} className={btnSecondary}>
-                      <Clock className="h-3.5 w-3.5" aria-hidden />
+                      <Clock className={timeIcon} aria-hidden />
                       Enter Time Manually
                     </button>
                   )}
                 </>
               )}
+              {managerManualEntry}
               {/* Manual Worker Time Entry: a worker whose time was recorded
                   without the timer stays "Not Started" until someone
                   explicitly marks the work finished — saving hours never
@@ -428,7 +455,7 @@ export function WorkerSessionRow({
                       maintenance_manager (see page.tsx). */}
                   {/* The Manager now adds or changes hours with Edit Hours /
                       Add Hours (below) — one action instead of Add Manual Entry. */}
-                  <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+                  <button type="button" onClick={() => setShowHistory(true)} className={btnView}>
                     <Eye className={timeIcon} aria-hidden />
                     View Sessions
                   </button>
@@ -480,23 +507,24 @@ export function WorkerSessionRow({
                 toastTitle="Worker Finished"
                 className={btnFinish}
               />
-              <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+              <button type="button" onClick={() => setShowHistory(true)} className={btnView}>
                 <Eye className={timeIcon} aria-hidden />
                 View Sessions
               </button>
-              {canRequestManualTime && (
+              {canRequestManualTime && !closureRequested && (
                 <button type="button" onClick={() => setShowManualTime(true)} className={btnSecondary}>
-                  <Clock className="h-3.5 w-3.5" aria-hidden />
+                  <Clock className={timeIcon} aria-hidden />
                   Enter Time Manually
                 </button>
               )}
+              {managerManualEntry}
             </>
           ) : null}
 
           {/* Finished — no Resume, read-only from here on (Task 3). Session
               history stays reachable so the recorded time is never hidden. */}
           {canManageSessions && simpleState === "Finished" ? (
-            <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+            <button type="button" onClick={() => setShowHistory(true)} className={btnView}>
               <Eye className={timeIcon} aria-hidden />
               View Sessions
             </button>
@@ -505,7 +533,7 @@ export function WorkerSessionRow({
           {/* Read-only viewer (no work_orders.assign permission) — history
               stays reachable regardless of state. */}
           {!canManageSessions && (
-            <button type="button" onClick={() => setShowHistory(true)} className={timeEditButton}>
+            <button type="button" onClick={() => setShowHistory(true)} className={btnView}>
               <Eye className={timeIcon} aria-hidden />
               View Sessions
             </button>
@@ -515,13 +543,22 @@ export function WorkerSessionRow({
               enforces it): set this worker's hours directly, in any state,
               also while closure is requested. Not on a closed Job Card. */}
           {isManager && canManageSessions ? (
-            <button type="button" onClick={() => setShowManagerHours(true)} className={timeEditButton}>
+            <button type="button" onClick={() => setShowManagerHours(true)} className={btnHours}>
               {hasPeriods ? <Pencil className={timeIcon} aria-hidden /> : <Plus className={timeIcon} aria-hidden />}
               {hasPeriods ? "Edit Hours" : "Add Hours"}
             </button>
           ) : null}
         </div>
       </div>
+
+      <HoursReviewNotice
+        badge={hoursReview}
+        canReview={isManager}
+        canEditHours={isManager && canManageSessions}
+        workerAssignmentId={worker.worker_assignment_id}
+        workerName={worker.worker_name}
+        jobCardNumber={jobCardNumber ?? null}
+      />
 
       {pendingManualEntries.length ? (
         // Only entries sent before single closure approval can still wait for
@@ -541,6 +578,7 @@ export function WorkerSessionRow({
           workerName={worker.worker_name}
           jobCardNumber={jobCardNumber ?? null}
           hasRecordedTime={hasHistory}
+          managerChange={isManager}
           onClose={() => setShowManualTime(false)}
         />
       )}

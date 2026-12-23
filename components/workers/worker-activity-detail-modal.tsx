@@ -6,7 +6,7 @@ import { Eye, Pencil } from "lucide-react";
 
 import { getWorkerActivityDetailAction } from "@/app/actions/worker-activity";
 import { SessionHistoryModal } from "@/components/work-orders/session-history-modal";
-import { timeEditButton, timeIcon } from "@/components/work-orders/work-time-action-styles";
+import { timeEditButton, timeIcon, timeViewButton } from "@/components/work-orders/work-time-action-styles";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatDateTime } from "@/lib/utils";
@@ -175,7 +175,7 @@ export function WorkerActivityDetailModal({
             </p>
             <p className="mt-0.5 text-[#4B5563]">{currentJobCard.issue}</p>
             {currentJobCard.estimated_hours !== null ? (
-              <p className="mt-0.5 text-[#6B7280]">Estimated for this worker: <strong className="text-[#111827]">{currentJobCard.estimated_hours} h</strong></p>
+              <p className="mt-0.5 text-[#6B7280]">Estimated Hours: <strong className="text-[#111827]">{currentJobCard.estimated_hours} h</strong></p>
             ) : null}
           </div>
         ) : (
@@ -251,7 +251,7 @@ export function WorkerActivityDetailModal({
                               assetLabel: jc.assetLabel,
                             })
                           }
-                          className={timeEditButton}
+                          className={timeViewButton}
                         >
                           {/* Opens this Job Card's sessions list (no single session). */}
                           <Eye className={timeIcon} aria-hidden />
