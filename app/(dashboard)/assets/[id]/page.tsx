@@ -14,8 +14,11 @@ import {
   Clock3,
 } from "lucide-react";
 
-import { PrivateFilePanel } from "@/components/files/private-file-panel";
-import { SignedFileList } from "@/components/files/signed-file-list";
+import { AssetDocumentsPanel, type AssetDocumentView } from "@/components/assets/asset-documents";
+import { JobCardTabs } from "@/components/work-orders/job-card-tabs";
+import { getAssetDocuments } from "@/lib/backend/assets/documents";
+import { isDocumentCategory, kuwaitDateKey } from "@/lib/assets/document-rules";
+import { getFileSecuritySettings } from "@/lib/files/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { SendToSiteForm, ReceiveBackForm } from "@/components/assets/asset-movement-forms";
@@ -26,6 +29,7 @@ import {
   canCreateJobCardFromAsset,
   canManageAssetLocations,
   canManageAssets,
+  canManageAssetDocuments,
   canManageServiceContracts,
   canMoveAssets,
   canPrintAssets,
@@ -149,10 +153,7 @@ export default async function AssetDetailPage({
       include: { departments: { select: { name: true } } },
     }),
     getAssetMaintenanceSummary(id),
-    prisma.asset_documents.findMany({
-      where: { asset_id: id },
-      orderBy: { created_at: "desc" },
-    }),
+    getAssetDocuments(prisma, id),
     prisma.service_contracts.findMany({
       where: { asset_id: id, deleted_at: null },
       include: { _count: { select: { attachments: true } } },
@@ -194,8 +195,6 @@ export default async function AssetDetailPage({
   // Service Contracts & Warranty has its own write permission (Data Entry may
   // keep these records without asset-register edit rights).
   const canEditContracts = canManageServiceContracts(context);
-  const canUploadFiles =
-    context.role?.slug === "super_admin" || (canEdit && context.permissions.includes("files.upload"));
   // "Create Job Card" / "New" buttons on this page.
   const canManage = canCreateJobCardFromAsset(context);
   const canManageMovements = canMoveAssets(context);
@@ -286,19 +285,20 @@ export default async function AssetDetailPage({
     })),
   ].sort((a, b) => b.date.getTime() - a.date.getTime());
 
-  // Documents with signed URLs
-  const signedDocuments = await Promise.all(
-    rawDocuments.map(async (doc) => ({
-      id: doc.id,
-      label: doc.document_type,
-      fileName: doc.file_name,
-      signedUrl:
-        (await canViewEntityFile(context, "asset-files", asset.id))
-          ? await createSignedFileUrl("asset-files", doc.file_path)
-          : null,
-      createdAt: doc.created_at.toISOString(),
-    }))
-  );
+  // Asset Document Renewal: current documents + every version (Renewal
+  // History), with protected file links for users allowed to view them.
+  const canViewDocumentFiles = await canViewEntityFile(context, "asset-files", asset.id);
+  const documentNames = await getUserNamesByIds(rawDocuments.history.flatMap(({ row }) => [row.uploadedById, row.supersededById]));
+  const toView = async ({ row, path }: (typeof rawDocuments.history)[number]): Promise<AssetDocumentView> => ({
+    ...row,
+    url: canViewDocumentFiles ? await createSignedFileUrl("asset-files", path) : null,
+    uploadedByName: row.uploadedById ? documentNames.get(row.uploadedById) ?? null : null,
+    supersededByName: row.supersededById ? documentNames.get(row.supersededById) ?? null : null,
+  });
+  const documentViews = await Promise.all(rawDocuments.current.map(toView));
+  const documentHistory = await Promise.all(rawDocuments.history.map(toView));
+  const canManageDocuments = canManageAssetDocuments(context);
+  const maxDocumentBytes = activeTab === "documents" && canManageDocuments ? (await getFileSecuritySettings()).maxUploadSizeBytes : 0;
 
   // Asset Detail Page Simplification Unit 10G.35, Task 7: one simple expiry
   // status ("Expires On" -> registration_expiry_date, the only expiry field
@@ -467,25 +467,13 @@ export default async function AssetDetailPage({
         </div>
 
         {/* Tab bar */}
-        <div className="mt-3 overflow-x-auto">
-          <div className="flex min-w-max">
-            {TABS.map((tab) => {
-              const isActive = tab.id === activeTab;
-              return (
-                <Link
-                  key={tab.id}
-                  href={`/assets/${id}?tab=${tab.id}`}
-                  className={`whitespace-nowrap px-4 py-3 text-xs font-bold transition ${
-                    isActive
-                      ? "border-b-2 border-[#ED1C24] text-[#ED1C24]"
-                      : "border-b-2 border-transparent text-[#4B5563] hover:text-[#111827]"
-                  }`}
-                >
-                  {tab.label}
-                </Link>
-              );
-            })}
-          </div>
+        <div className="mt-3">
+          <JobCardTabs
+            label="Asset sections"
+            tabs={TABS}
+            activeTab={activeTab}
+            hrefFor={Object.fromEntries(TABS.map((t) => [t.id, `/assets/${id}?tab=${t.id}`]))}
+          />
         </div>
       </div>
 
@@ -1148,26 +1136,16 @@ export default async function AssetDetailPage({
 
         {/* ── DOCUMENTS ─────────────────────────────────────────────────────── */}
         {activeTab === "documents" && (
-          <div className="grid gap-5 lg:grid-cols-[1fr_0.85fr]">
-            <SignedFileList title="Asset Documents &amp; Photos" files={signedDocuments} />
-            {canUploadFiles ? (
-              <PrivateFilePanel
-                kind="asset" parent={asset.id}
-                typeOptions={[
-                  "Registration",
-                  "Insurance",
-                  "Warranty",
-                  "Inspection",
-                  "Photo",
-                  "Other",
-                ]}
-              />
-            ) : (
-              <div className="rounded-md border border-[#E5E7EB] bg-white p-5 text-sm text-[#9CA3AF] shadow-sm">
-                You do not have permission to upload files.
-              </div>
-            )}
-          </div>
+          <AssetDocumentsPanel
+            assetId={asset.id}
+            assetLabel={`${asset.asset_name}${asset.plate_number ? ` (${asset.plate_number})` : ""} — ${asset.asset_code}`}
+            documents={documentViews}
+            history={documentHistory}
+            canManage={canManageDocuments}
+            todayKey={kuwaitDateKey(new Date())}
+            maxFileBytes={maxDocumentBytes}
+            autoOpen={{ upload: isDocumentCategory(sp.upload) ? sp.upload : undefined, renewId: sp.renew }}
+          />
         )}
 
         {/* ── SERVICE CONTRACTS ─────────────────────────────────────────────── */}

@@ -12,6 +12,14 @@ import { uploadDestination } from "./upload-access";
 import { UploadProblem, type AttachmentRequest } from "./upload-contract";
 import { ATTACHMENT_POLICY, formatMegabytes } from "./upload-policy";
 import { safeStorageName } from "./validation";
+import { assertValidDocumentDetails, saveAssetDocumentVersion, type AssetDocumentSaveResult } from "@/lib/backend/assets/documents";
+import type { AssetDocumentDetails } from "@/lib/assets/document-rules";
+
+function documentDetails(input: AttachmentRequest): AssetDocumentDetails | null {
+  const d = input.assetDocument;
+  if (!d) return null;
+  return { category: d.category, name: d.name, number: d.number, renewalDate: d.renewalDate, expiryDate: d.expiryDate, noExpiry: d.noExpiry, remindersEnabled: d.remindersEnabled, notes: d.notes };
+}
 
 type Destination = Awaited<ReturnType<typeof uploadDestination>>;
 
@@ -34,19 +42,29 @@ async function isLinked(tx: BackendTransaction, input: AttachmentRequest, path: 
   }
 }
 
-async function link(tx: BackendTransaction, actor: string, input: AttachmentRequest, dest: Destination, file: Pick<File, "name" | "type" | "size">, path: string) {
-  const data = { client_upload_id: input.id, file_name: file.name, file_size: file.size, file_path: path, content_type: file.type, uploaded_by: actor };
+async function link(tx: BackendTransaction, actor: CurrentUserContext, input: AttachmentRequest, dest: Destination, file: Pick<File, "name" | "type" | "size">, path: string): Promise<AssetDocumentSaveResult | void> {
+  const data = { client_upload_id: input.id, file_name: file.name, file_size: file.size, file_path: path, content_type: file.type, uploaded_by: actor.userId };
   const { category, parent } = input;
   switch (dest.entity) {
     case "purchase_request":
       await tx.purchase_requests.update({
         where: { id: parent },
-        data: { [purchaseSlot(category)]: path, [category + "_file_name"]: file.name, updated_by: actor },
+        data: { [purchaseSlot(category)]: path, [category + "_file_name"]: file.name, updated_by: actor.userId },
       });
       break;
-    case "asset":
+    case "asset": {
+      // Asset Document Renewal: document details, superseding and the asset
+      // expiry date in this same transaction (lib/backend/assets/documents.ts).
+      const details = documentDetails(input);
+      if (details) {
+        return saveAssetDocumentVersion(tx, actor, {
+          assetId: parent, details, renewsDocumentId: input.assetDocument?.renewsDocumentId ?? null,
+          file: { name: file.name, type: file.type, size: file.size }, path, clientUploadId: input.id,
+        });
+      }
       await tx.asset_documents.create({ data: { ...data, asset_id: parent, document_type: category } });
       break;
+    }
     case "service_contract":
       await tx.service_contract_attachments.create({
         data: { ...data, service_contract_id: parent, asset_id: dest.folder, document_type: category, remarks: input.remarks || null },
@@ -77,6 +95,11 @@ export async function independentUpload(request: Request, actor: CurrentUserCont
     }
     throw error;
   });
+  if (input.assetDocument) {
+    // Checked before any byte is transferred; checked again in the transaction.
+    if (input.kind !== "asset") throw new UploadProblem("Document details belong to asset files only.");
+    assertValidDocumentDetails(documentDetails(input)!);
+  }
   const staged = await stageUpload(request, input);
   const { file, fingerprint } = staged;
   const { id, batch, parent, kind } = input;
@@ -84,6 +107,7 @@ export async function independentUpload(request: Request, actor: CurrentUserCont
   const conflict = new UploadProblem("This upload belongs to a different file or record. Check the saved record.", 409);
   let written: string | undefined;
   let replay: boolean;
+  let savedDocument: AssetDocumentSaveResult | undefined;
   try {
     replay = await withBackendTransaction(owner, async tx => {
       // Same order across workers. Serialize retries before exclusive creation,
@@ -114,7 +138,7 @@ export async function independentUpload(request: Request, actor: CurrentUserCont
       if (request.signal.aborted) throw new UploadProblem("Transfer interrupted.", 408);
       written = await staged.publish(dest.bucket, dest.folder);
       if (request.signal.aborted) throw new UploadProblem("Transfer interrupted.", 408);
-      await link(tx, owner, input, dest, file, written);
+      savedDocument = (await link(tx, actor, input, dest, file, written)) ?? undefined;
       await tx.attachment_uploads.create({ data: {
         id, batch_id: batch, actor_id: owner, parent_id: parent, kind, fingerprint,
         file_size: file.size, file_path: written,
@@ -138,6 +162,31 @@ export async function independentUpload(request: Request, actor: CurrentUserCont
     await staged.discard();
   }
 
+  if (!replay && savedDocument) {
+    await writeAuditLog({
+      actorId: owner,
+      action: savedDocument.renewed ? "asset.document_renewed" : "asset.document_uploaded",
+      entityType: "asset",
+      entityId: parent,
+      summary: `${savedDocument.renewed ? "Renewed" : "Uploaded"} ${input.category}${savedDocument.assetField && savedDocument.assetField.before !== savedDocument.assetField.after ? ` — ${savedDocument.assetField.field === "registration_expiry_date" ? "registration" : "insurance"} expiry ${savedDocument.assetField.before ?? "not set"} → ${savedDocument.assetField.after ?? "not set"}` : ""}`,
+      metadata: {
+        document_id: savedDocument.documentId,
+        version_group_id: savedDocument.versionGroupId,
+        document_category: savedDocument.category,
+        renewed_document_id: savedDocument.renewed?.id ?? null,
+        previous_expiry_date: savedDocument.renewed?.expiryDate ?? null,
+        renewal_date: input.assetDocument?.renewalDate || null,
+        expiry_date: input.assetDocument?.expiryDate || null,
+        no_expiry: input.assetDocument?.noExpiry ?? false,
+        asset_field: savedDocument.assetField?.field ?? null,
+        asset_field_before: savedDocument.assetField?.before ?? null,
+        asset_field_after: savedDocument.assetField?.after ?? null,
+        actor_role: actor.role?.slug ?? null,
+        fileName: file.name,
+        uploadId: id,
+      },
+    }).catch(() => console.error("Asset document audit failed", id));
+  }
   if (!replay) {
     await writeAuditLog({
       actorId: owner, action: kind === "purchase" ? "file.uploaded" : "file.upload",

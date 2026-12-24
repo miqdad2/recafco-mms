@@ -202,6 +202,7 @@ export type PermissionKey =
   | "assets.view"
   | "assets.manage"
   | "service_contracts.manage"
+  | "asset_documents.manage"
   | "parts.view"
   | "parts.manage"
   | "work_orders.view"

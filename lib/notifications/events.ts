@@ -46,6 +46,10 @@ export const notificationEvents: NotificationEventDefinition[] = [
   { eventKey: "ceo.rejected", category: "CEO / Management", priority: "high", critical: true },
   { eventKey: "inventory.low_stock", category: "Store / Inventory", priority: "high", critical: true },
   { eventKey: "file.uploaded", category: "System", priority: "low", critical: false },
+  // Asset Document Renewal — expiry reminders (lib/backend/assets/expiry-reminders.ts).
+  { eventKey: "asset.registration_expiry", category: "Assets", priority: "high", critical: false },
+  { eventKey: "asset.insurance_expiry", category: "Assets", priority: "high", critical: false },
+  { eventKey: "asset.document_expiry", category: "Assets", priority: "high", critical: false },
   { eventKey: "report.exported", category: "Reports", priority: "low", critical: false },
   { eventKey: "settings.changed", category: "System", priority: "high", critical: true },
   { eventKey: "system_map.updated", category: "System", priority: "normal", critical: false },

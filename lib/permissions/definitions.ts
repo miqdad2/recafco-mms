@@ -16,6 +16,7 @@ export const permissions: Record<PermissionKey, string> = {
   "assets.view": "View asset master and maintenance history",
   "assets.manage": "Create and update asset master records",
   "service_contracts.manage": "Create and edit Service Contracts & Warranties and manage their files",
+  "asset_documents.manage": "Upload and renew asset documents (registration, insurance, certificates, photos)",
   "parts.view": "View spare parts inventory",
   "parts.manage": "Create and update spare parts inventory",
   "work_orders.view": "View maintenance work orders",

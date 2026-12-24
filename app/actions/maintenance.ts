@@ -44,6 +44,7 @@ import {
 } from "@/lib/work-orders/job-card-form";
 import { MANUAL_AVAILABILITY_STATUS, MANUAL_ENTRY_TYPE, planManualRequirementEdits } from "@/lib/work-orders/manual-requirements";
 import { extractBrand, resolveModelAndYear, CODE_TOKEN, NEEDS_REVIEW_LEAF } from "@/lib/assets/asset-excel-mapping";
+import { documentManagedExpiryProblem } from "@/lib/backend/assets/documents";
 
 const optionalString = z.preprocess((value) => {
   if (typeof value !== "string") return value;
@@ -188,6 +189,12 @@ export async function upsertAssetAction(formData: FormData) {
     const token = CODE_TOKEN[values.category] ?? CODE_TOKEN[NEEDS_REVIEW_LEAF];
     const existingCount = await prisma.assets.count({ where: { asset_code: { startsWith: `AST-${token}-` } } });
     assetCode = `AST-${token}-${String(existingCount + 1).padStart(4, "0")}`;
+  }
+
+  // Asset Document Renewal: a registration / insurance date kept by a current
+  // uploaded document changes only through Renew Document (one source of truth).
+  if (id && (await documentManagedExpiryProblem(prisma, id, values))) {
+    redirect(`/assets/${id}/edit?error=expiry-managed-by-document`);
   }
 
   let data: { id: string; asset_code: string } | undefined;

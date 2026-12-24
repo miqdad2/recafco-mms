@@ -72,7 +72,11 @@ export async function stageUpload(request: Request, input: AttachmentRequest) {
   if (disk.bavail * disk.bsize < (5120 + 400) * BYTES_PER_MB) {
     throw new UploadProblem("Low server storage. Contact IT before retrying.", 507);
   }
-  const hash = createHash("sha256").update(JSON.stringify([input.name, type, input.category, input.remarks]));
+  // Asset document details are part of the fingerprint: a retry of the same
+  // upload id with different dates is a conflict, not a replay.
+  const hash = createHash("sha256").update(JSON.stringify(input.assetDocument
+    ? [input.name, type, input.category, input.remarks, input.assetDocument]
+    : [input.name, type, input.category, input.remarks]));
   const temp = path.join(directory, randomUUID() + ".part");
   const handle = await open(temp, "wx+", 0o600);
   try {

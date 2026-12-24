@@ -3,7 +3,7 @@ import "server-only";
 import type { CurrentUserContext } from "@/lib/auth/context";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
-import { canManageAssets, canManageServiceContracts } from "@/lib/security/permissions";
+import { canManageAssetDocuments, canManageServiceContracts } from "@/lib/security/permissions";
 import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { isRecentCreation, UploadProblem, type AttachmentRequest } from "./upload-contract";
@@ -21,7 +21,9 @@ export async function uploadDestination(db: BackendTransaction, actor: CurrentUs
   const manager = can("work_orders.manage");
   const user = actor.userId;
   if (kind === "asset") {
-    if (!general || !canManageAssets(actor) || !await db.assets.findFirst({
+    // canManageAssetDocuments: asset_documents.manage (Maintenance Manager), or
+    // the earlier assets.manage + files.upload route.
+    if (!canManageAssetDocuments(actor) || !await db.assets.findFirst({
       where: { id: parent, deleted_at: null }, select: { id: true },
     })) deny();
     return { bucket: "asset-files", folder: parent, entity: "asset", url: `/assets/${parent}` } as const;

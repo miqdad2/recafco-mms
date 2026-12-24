@@ -17,10 +17,13 @@ export function JobCardTabs({
   tabs,
   activeTab,
   hrefFor,
+  label = "Job Card sections",
 }: {
   tabs: readonly { id: string; label: string }[];
   activeTab: string;
   hrefFor: Record<string, string>;
+  // Also used by Asset Detail ("Asset sections").
+  label?: string;
 }) {
   const activeRef = useRef<HTMLAnchorElement>(null);
 
@@ -29,7 +32,7 @@ export function JobCardTabs({
   }, [activeTab]);
 
   return (
-    <nav aria-label="Job Card sections" className="overflow-x-auto overscroll-x-contain border-t border-[#EEF2F6]">
+    <nav aria-label={label} className="overflow-x-auto overscroll-x-contain border-t border-[#EEF2F6]">
       <div className="flex min-w-max gap-1 px-2">
         {tabs.map((tab) => {
           const isActive = tab.id === activeTab;

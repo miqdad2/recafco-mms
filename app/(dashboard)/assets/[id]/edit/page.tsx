@@ -4,14 +4,19 @@ import { PageBreadcrumb } from "@/components/ui/page-breadcrumb";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireAssetManage } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
+import { DOCUMENT_MANAGED_EXPIRY_MESSAGE, documentManagedExpiryFields } from "@/lib/backend/assets/documents";
 
-export default async function EditAssetPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function EditAssetPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<Record<string, string | undefined>> }) {
   const context = await requireAssetManage();
   // New Asset Popup and Add Asset Type Unit 10G.38, Task 8: Super Admin and
   // Maintenance Manager may add new asset types; every other role keeps
   // dropdown-selection only.
   const canAddAssetType = context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager";
   const { id } = await params;
+  const sp = (await searchParams) ?? {};
+  // Asset Document Renewal: a date kept by a current uploaded document is
+  // changed through Renew Document, not here (server guard in upsertAssetAction).
+  const managed = await documentManagedExpiryFields(prisma, id);
   const [rawAsset, assetTypeRows] = await Promise.all([
     prisma.assets.findUnique({ where: { id } }),
     prisma.assets.findMany({
@@ -63,7 +68,10 @@ export default async function EditAssetPage({ params }: { params: Promise<{ id: 
         actions={<BackLink href={`/assets/${id}`} label="Back to Asset Details" />}
       />
       <div className="p-4 lg:p-6">
-        <SimpleAssetForm asset={asset} assetTypes={assetTypes} canAddAssetType={canAddAssetType} />
+        {sp.error === "expiry-managed-by-document" ? (
+          <p role="alert" className="mb-4 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700">{DOCUMENT_MANAGED_EXPIRY_MESSAGE}</p>
+        ) : null}
+        <SimpleAssetForm asset={asset} assetTypes={assetTypes} canAddAssetType={canAddAssetType} registrationManagedByDocument={managed.registration} />
       </div>
     </>
   );

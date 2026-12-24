@@ -14,7 +14,8 @@ export function getUploadRoot() {
   const testRoot = process.env.MMS_UPLOAD_TEST_DIR;
   if (testRoot) {
     const db = new URL(process.env.DATABASE_URL ?? "");
-    if (!["127.0.0.1", "localhost"].includes(db.hostname) || db.pathname !== "/recafco_upload_test" ||
+    // recafco_assetdocs_test: the disposable Asset Document Renewal test DB.
+    if (!["127.0.0.1", "localhost"].includes(db.hostname) || !["/recafco_upload_test", "/recafco_assetdocs_test"].includes(db.pathname) ||
         !/^unit4-[a-f0-9-]+$/.test(testRoot)) throw new Error("Invalid test storage configuration.");
     return path.join(/*turbopackIgnore: true*/ process.cwd(), "playwright", ".cache", testRoot);
   }

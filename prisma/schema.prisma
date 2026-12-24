@@ -77,6 +77,21 @@ model asset_documents {
   file_size     Int?
   uploaded_by   String?  @db.Uuid
   created_at    DateTime @default(now()) @db.Timestamptz(6)
+  // Asset Document Renewal (migration 20261225000000). NULL on rows uploaded
+  // before it (legacy: no expiry details, never superseded). Foreign keys of
+  // superseded_by_document_id / superseded_by exist in SQL only.
+  document_category         String?
+  document_name             String?
+  document_number           String?
+  renewal_date              DateTime? @db.Date
+  expiry_date               DateTime? @db.Date
+  no_expiry                 Boolean   @default(false)
+  reminders_enabled         Boolean   @default(true)
+  notes                     String?
+  version_group_id          String?   @db.Uuid
+  superseded_at             DateTime? @db.Timestamptz(6)
+  superseded_by_document_id String?   @db.Uuid
+  superseded_by             String?   @db.Uuid
   assets        assets   @relation(fields: [asset_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 }
 
@@ -1919,4 +1934,27 @@ model attachment_uploads {
   actor       profiles @relation(fields: [actor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([batch_id])
+}
+
+// Asset expiry reminders (migration 20261225000000): one row per subject,
+// expiry date and threshold — the unique key sends each reminder once.
+// asset_id foreign key exists in SQL only.
+model asset_expiry_reminders {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subject_type     String
+  subject_id       String    @db.Uuid
+  asset_id         String    @db.Uuid
+  expiry_date      DateTime  @db.Date
+  reminder_key     String
+  days_remaining   Int
+  kuwait_date      DateTime  @db.Date
+  status           String    @default("pending")
+  attempts         Int       @default(0)
+  recipients_count Int       @default(0)
+  resolved_at      DateTime? @db.Timestamptz(6)
+  created_at       DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([subject_type, subject_id, expiry_date, reminder_key], map: "asset_expiry_reminders_once")
+  @@index([asset_id, created_at(sort: Desc)], map: "idx_asset_expiry_reminders_asset")
 }

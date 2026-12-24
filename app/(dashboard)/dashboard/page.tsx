@@ -76,7 +76,9 @@ import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
 import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFacts } from "@/lib/work-orders/closure-requirements-data";
 import { getMaterialBalancesForItems } from "@/lib/store/offline-inventory-data";
-import { hasPermission, canViewCosts as canViewCostsForContext, canManageJobCardIndirectCostSetting } from "@/lib/security/permissions";
+import { hasPermission, canViewCosts as canViewCostsForContext, canManageJobCardIndirectCostSetting, canManageAssetDocuments } from "@/lib/security/permissions";
+import { getCurrentVehicleDocuments } from "@/lib/backend/assets/documents";
+import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { VEHICLE_CATEGORIES } from "@/lib/assets/categories";
 import { getExpiryStatus } from "@/lib/assets/vehicle-status";
 import { StoreSendMaterialsPopup } from "@/components/store/store-send-materials-popup";
@@ -1699,7 +1701,9 @@ export default async function DashboardPage({ searchParams }: PageProps) {
     }
   }
   mgVehicleAlerts.sort((a, b) => a.daysRemaining - b.daysRemaining);
-  const mgVehicleAlertCount = mgVehicleAlerts.length;
+  // Vehicles, not documents: a vehicle with both registration and insurance
+  // due counts once on the card (the pop-up still lists each document).
+  const mgVehicleAlertCount = new Set(mgVehicleAlerts.map((v) => v.assetId)).size;
   const mgTopVehicleAlerts = mgVehicleAlerts.slice(0, 3);
 
   // Task 4 — vehicle alerts feed the attention board at rank 1, using the
@@ -1891,16 +1895,31 @@ export default async function DashboardPage({ searchParams }: PageProps) {
   // for the client modal component. Gated to Manager since that's the only
   // role this data is ever computed for.
   const showVehicleExpiryModal = isManager && sp.vehicleExpiry === "1";
+  // Asset Document Renewal: each row links to the current uploaded document
+  // and (for users who may manage documents) straight to Renew / Upload.
+  const mgVehicleDocs = showVehicleExpiryModal ? await getCurrentVehicleDocuments(prisma, [...new Set(mgVehicleAlerts.map((v) => v.assetId))]) : new Map();
+  const canRenewVehicleDocs = canManageAssetDocuments(context);
+  const canViewVehicleDocFiles = showVehicleExpiryModal && hasPermission(context, "files.view") && hasPermission(context, "assets.view");
   const mgVehicleAlertsForModal: VehicleExpiryAlertRow[] = showVehicleExpiryModal
-    ? mgVehicleAlerts.map((v) => ({
-        assetId: v.assetId,
-        assetCode: v.assetCode,
-        assetName: v.assetName,
-        plateNumber: v.plateNumber,
-        document: v.document,
-        expiryDateLabel: v.expiryDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-        daysRemaining: v.daysRemaining,
-        expired: v.expired,
+    ? await Promise.all(mgVehicleAlerts.map(async (v) => {
+        const category = v.document === "Registration" ? "vehicle_registration" : "vehicle_insurance";
+        const doc = mgVehicleDocs.get(`${v.assetId}:${category}`);
+        return {
+          assetId: v.assetId,
+          assetCode: v.assetCode,
+          assetName: v.assetName,
+          plateNumber: v.plateNumber,
+          document: v.document,
+          expiryDateLabel: v.expiryDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }),
+          daysRemaining: v.daysRemaining,
+          expired: v.expired,
+          currentDocumentUrl: doc && canViewVehicleDocFiles ? await createSignedFileUrl("asset-files", doc.path) : null,
+          action: canRenewVehicleDocs
+            ? doc
+              ? { href: `/assets/${v.assetId}?tab=documents&renew=${doc.id}`, label: `Renew ${v.document}` }
+              : { href: `/assets/${v.assetId}?tab=documents&upload=${category}`, label: `Upload ${v.document}` }
+            : null,
+        };
       }))
     : [];
 

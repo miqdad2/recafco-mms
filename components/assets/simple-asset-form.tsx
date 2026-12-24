@@ -211,12 +211,16 @@ export function SimpleAssetForm({
   modalMode = false,
   redirectTo,
   canAddAssetType = false,
+  registrationManagedByDocument = false,
 }: {
   asset?: FormRecord | null;
   assetTypes: string[];
   modalMode?: boolean;
   redirectTo?: string;
   canAddAssetType?: boolean;
+  // A current Vehicle Registration (Daftar) document sets this date: shown
+  // read-only here, changed through Renew Document.
+  registrationManagedByDocument?: boolean;
 }) {
   const modal = useLargeFormModal();
 
@@ -297,7 +301,20 @@ export function SimpleAssetForm({
             </Field>
 
             <Field label="Expires On">
-              <input type="date" name="registration_expiry_date" defaultValue={dateVal("registration_expiry_date")} className={inp} />
+              {registrationManagedByDocument && asset?.id ? (
+                <>
+                  <input type="hidden" name="registration_expiry_date" value={dateVal("registration_expiry_date")} />
+                  <p className="flex min-h-11 items-center rounded-md border border-[#E5E7EB] bg-gray-50 px-3 text-sm font-semibold text-[#111827]">
+                    {dateVal("registration_expiry_date") || "Not set"}
+                  </p>
+                  <p className="mt-1 text-xs text-[#4B5563]">
+                    Set by the current registration (Daftar) document.{" "}
+                    <a href={`/assets/${String(asset.id)}?tab=documents`} className="font-semibold text-[#1D4ED8] underline">Renew it in Documents</a>
+                  </p>
+                </>
+              ) : (
+                <input type="date" name="registration_expiry_date" defaultValue={dateVal("registration_expiry_date")} className={inp} />
+              )}
             </Field>
 
             <Field label="Department / Location">

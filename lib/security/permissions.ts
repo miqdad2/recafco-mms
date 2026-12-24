@@ -100,6 +100,19 @@ export function canManageServiceContracts(context: CurrentUserContext): boolean 
   return canViewAssets(context) && context.permissions.includes("service_contracts.manage");
 }
 
+// Asset Document Renewal: upload, renew and see the renewal history of asset
+// documents (registration / Daftar, insurance, certificates, photos). A
+// dedicated permission (asset_documents.manage, seeded by migration
+// 20261225000000 to Maintenance Manager) — it grants no other upload and no
+// asset-register edit right. The older route (assets.manage + files.upload)
+// keeps working. Data Entry stays view-only in Assets & Equipment. Viewing and
+// downloading stay on files.view + assets.view (canViewEntityFile).
+export function canManageAssetDocuments(context: CurrentUserContext): boolean {
+  if (context.role?.slug === "super_admin") return true;
+  if (isAssetViewOnlyRole(context) || !canViewAssets(context)) return false;
+  return context.permissions.includes("asset_documents.manage") || (canManageAssets(context) && context.permissions.includes("files.upload"));
+}
+
 // Excel import ("Add these assets"). Replacing the whole register stays
 // Super Admin only, checked in replaceAssetRegisterAction itself.
 export function canImportAssets(context: CurrentUserContext): boolean {

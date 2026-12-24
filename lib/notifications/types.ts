@@ -84,6 +84,10 @@ export type NotificationEventKey =
   | "asset.warranty_expiring"
   | "asset.breakdown_reported"
   | "asset.status_changed"
+  // Asset Document Renewal — expiry reminders (migration 20261225000000).
+  | "asset.registration_expiry"
+  | "asset.insurance_expiry"
+  | "asset.document_expiry"
   | "report.exported"
   | "file.uploaded"
   | "system_map.viewed"

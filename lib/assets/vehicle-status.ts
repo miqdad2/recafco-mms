@@ -3,6 +3,8 @@
 // page's Vehicle Information section so the two never disagree on what
 // counts as "expiring soon" vs. "expired".
 
+import { daysBetweenKeys, kuwaitDateKey, storedDateKey } from "@/lib/assets/document-rules";
+
 export type ExpiryStatusLabel = "Valid" | "Expiring Soon" | "Expired" | "Missing";
 
 export type ExpiryStatus = {
@@ -19,11 +21,9 @@ export function getExpiryStatus(date: Date | string | null | undefined): ExpiryS
   const target = date instanceof Date ? new Date(date) : new Date(date);
   if (Number.isNaN(target.getTime())) return { status: "Missing", daysRemaining: null, tone: "gray" };
 
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  target.setHours(0, 0, 0, 0);
-
-  const daysRemaining = Math.round((target.getTime() - today.getTime()) / 86400000);
+  // Kuwait calendar days, whatever the server's own time zone: the stored
+  // expiry is a calendar date; "today" is today in Kuwait.
+  const daysRemaining = daysBetweenKeys(kuwaitDateKey(new Date()), storedDateKey(target));
 
   if (daysRemaining < 0) return { status: "Expired", daysRemaining, tone: "red" };
   if (daysRemaining <= EXPIRING_SOON_WINDOW_DAYS) return { status: "Expiring Soon", daysRemaining, tone: "amber" };
