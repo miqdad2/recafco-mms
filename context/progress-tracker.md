@@ -2,6 +2,10 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Closed Job Card historical material pricing (2026-12-24, no migration)
+- **Fix:** a closed Job Card prices an issue without a saved price at the stock price as of its closure approval (receipts recorded after closure, even backdated ones, are ignored; no price at closure = unknown). Open cards unchanged. Saved issue prices, Job Card prices and Manager-confirmed costs unchanged. One shared helper (`getStockPriceMapsForWorkOrders`) feeds reports / Finance / Excel / lists (bulk), Job Card page and A4 print, and Closure Review.
+- **Verified:** regression tests S3 (was 1.000 → 16.000) and S4 (no-cost closer, was 9.000 → 23.000) fail without the fix and pass with it; open-card behaviour kept; unit `closed-card-stock-price` 4/4.
+
 ## Supervisor's Involvement (2026-12-24, migration 20261226000000, released in the whole-folder commit)
 - **New Job Card Step 3:** after a Supervisor is picked, choose Supervision Only (name kept, no time, no estimate, no labour cost) or Worked on this Job Card with optional Actual Working Time (work date, hours, minutes; blank = record later). Saved through the existing manual-time paths (frozen rate, entered_by, Needs Review for Data Entry); a retried save never records twice.
 - **Later:** Edit Assignment (Job Card and Edit Job Card) changes the involvement; Supervision Only is refused once time is recorded (correct the time first). Work-time rows, Edit Job Card team table, Closure Review (Supervisor first) and the A4 print label Supervision Only / Worked — time not recorded yet. A working Supervisor without time blocks closure.

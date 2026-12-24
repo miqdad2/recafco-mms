@@ -14,10 +14,10 @@ import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { getMaterialFulfillmentForWorkOrder, type MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
 import { getWorkOrderLaborSummariesBulk } from "@/lib/work-orders/work-session-totals";
 import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
-import { getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
 import {
   getIssuedMovementsForWorkOrders,
   getManualRequirementCostsForWorkOrders,
+  getStockPriceMapsForWorkOrders,
   priceJobCardMaterials,
   type PricedIssue,
 } from "@/lib/work-orders/job-card-cost-summary";
@@ -298,9 +298,10 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
   // non-cost-permitted viewer, same reasoning as jobCardIndirectCost above.
   const unitCostByKey =
     canViewCosts && fulfillment.length > 0
-      ? await getLastUnitCostsForIdentities(
-          fulfillment.map((f) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit }))
-        )
+      ? // Open: current stock price; a closed Job Card: as of its closure approval.
+        ((await getStockPriceMapsForWorkOrders(
+          new Map([[workOrderId, fulfillment.map((f) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit }))]])
+        )).get(workOrderId) ?? new Map<string, number | null>())
       : new Map<string, number | null>();
   // Each issue's own stored price (typed or automatic at issue) — the same
   // shared rule as the Job Card print and every report (priceJobCardMaterials).

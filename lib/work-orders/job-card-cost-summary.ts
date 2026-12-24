@@ -3,7 +3,8 @@ import "server-only";
 import type { CurrentUserContext } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { canViewCosts } from "@/lib/security/permissions";
-import { buildBalanceKey, getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
+import { buildBalanceKey, getLastUnitCostsForIdentities, getPricedStockHistoryForIdentities } from "@/lib/store/offline-inventory-data";
+import { stockPricesAsOf } from "@/lib/work-orders/closed-card-stock-price";
 import { getJobCardIndirectCostSetting } from "@/lib/work-orders/job-card-indirect-cost";
 import { getMaterialFulfillmentForWorkOrders, type MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
 import { combineJobCardCostColumns, type JobCardCostColumns } from "@/lib/reports/job-card-cost-columns";
@@ -318,6 +319,57 @@ export function priceJobCardMaterials(
   };
 }
 
+type MaterialIdentity = { part_id: string | null; manual_material_name: string | null; unit: string };
+
+/**
+ * The stock price map each Job Card is priced with (the "latest stock price"
+ * step of resolveIssuePrice): an open Job Card uses the current stock price; a
+ * CLOSED one uses the stock price as of its closure approval (latest approvals
+ * row with status 'Closed'), so later receipts never change it
+ * (lib/work-orders/closed-card-stock-price.ts). A closed Job Card with no
+ * closure record has no reliable closure time: its stock fallback is unknown.
+ * Fixed number of queries whatever the number of Job Cards.
+ */
+export async function getStockPriceMapsForWorkOrders(identitiesByWorkOrder: Map<string, MaterialIdentity[]>): Promise<Map<string, Map<string, number | null>>> {
+  const result = new Map<string, Map<string, number | null>>();
+  const ids = [...identitiesByWorkOrder.keys()].filter((id) => (identitiesByWorkOrder.get(id) ?? []).length > 0);
+  if (ids.length === 0) return result;
+  const closed = await prisma.work_orders.findMany({
+    where: { id: { in: ids }, status: "Closed" },
+    select: { id: true, approvals: { where: { status: "Closed" }, orderBy: { decided_at: "desc" }, take: 1, select: { decided_at: true } } },
+  });
+  const closedAt = new Map(closed.map((w) => [w.id, w.approvals[0]?.decided_at ?? null]));
+  const all = new Map<string, MaterialIdentity>();
+  const closedIdentities = new Map<string, MaterialIdentity>();
+  for (const id of ids) {
+    for (const m of identitiesByWorkOrder.get(id)!) {
+      all.set(buildBalanceKey(m), m);
+      if (closedAt.has(id)) closedIdentities.set(buildBalanceKey(m), m);
+    }
+  }
+  const openIds = ids.filter((id) => !closedAt.has(id));
+  const latest = openIds.length > 0 ? await getLastUnitCostsForIdentities([...all.values()]) : new Map<string, number | null>();
+  const cutoffs = [...closedAt.values()].filter((d): d is Date => d !== null);
+  const history =
+    cutoffs.length > 0
+      ? await getPricedStockHistoryForIdentities(
+          [...closedIdentities.values()],
+          new Date(Math.min(...cutoffs.map((d) => d.getTime()))),
+          new Date(Math.max(...cutoffs.map((d) => d.getTime())))
+        )
+      : [];
+  for (const id of ids) {
+    const keys = identitiesByWorkOrder.get(id)!.map((m) => buildBalanceKey(m));
+    if (!closedAt.has(id)) {
+      result.set(id, new Map(keys.map((k) => [k, latest.get(k) ?? null])));
+      continue;
+    }
+    const cutoff = closedAt.get(id) ?? null;
+    result.set(id, cutoff ? stockPricesAsOf(history, keys, cutoff) : new Map(keys.map((k) => [k, null])));
+  }
+  return result;
+}
+
 // Report / list cost totals for many Job Cards at once — the same sources and
 // arithmetic as getJobCardCostSummary (print) and Closure Review, in a fixed
 // number of queries whatever the number of Job Cards (no per-row queries):
@@ -340,15 +392,16 @@ export async function getJobCardCostTotalsBulk(
     getManualRequirementCostsForWorkOrders(ids),
     getJobCardPricesForWorkOrders(ids),
   ]);
-  const identities = new Map<string, { part_id: string | null; manual_material_name: string | null; unit: string }>();
-  for (const lines of fulfillmentMap.values()) for (const f of lines) identities.set(buildBalanceKey(materialKeyOf(f)), materialKeyOf(f));
-  const unitCostByKey = identities.size > 0 ? await getLastUnitCostsForIdentities([...identities.values()]) : new Map<string, number | null>();
+  // Open Job Cards: current stock price; closed ones: as of closure approval.
+  const unitCostByWorkOrder = await getStockPriceMapsForWorkOrders(
+    new Map(ids.map((id) => [id, (fulfillmentMap.get(id) ?? []).map((f) => materialKeyOf(f))]))
+  );
 
   for (const r of rows) {
     const labor = laborMap.get(r.id);
     const priced = priceJobCardMaterials(
       fulfillmentMap.get(r.id) ?? [],
-      unitCostByKey,
+      unitCostByWorkOrder.get(r.id) ?? new Map<string, number | null>(),
       issuedByWorkOrder.get(r.id) ?? [],
       manualByWorkOrder.get(r.id) ?? [],
       jobCardPrices
@@ -380,11 +433,9 @@ export async function getJobCardCostSummary(
   const [laborMap, indirectCostSetting, unitCostByKey, issuedByWorkOrder, manualByWorkOrder, jobCardPrices] = await Promise.all([
     getWorkOrderLaborSummariesBulk(prisma, [workOrderId]),
     getJobCardIndirectCostSetting(),
-    fulfillment.length > 0
-      ? getLastUnitCostsForIdentities(
-          fulfillment.map((f) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit }))
-        )
-      : Promise.resolve(new Map<string, number | null>()),
+    getStockPriceMapsForWorkOrders(
+      new Map([[workOrderId, fulfillment.map((f) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit }))]])
+    ).then((m) => m.get(workOrderId) ?? new Map<string, number | null>()),
     fulfillment.length > 0 ? getIssuedMovementsForWorkOrders([workOrderId]) : Promise.resolve(new Map<string, IssuedMovementPrice[]>()),
     getManualRequirementCostsForWorkOrders([workOrderId]),
     getJobCardPricesForWorkOrders([workOrderId]),

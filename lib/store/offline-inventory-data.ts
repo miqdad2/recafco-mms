@@ -525,6 +525,47 @@ export async function getLastUnitCostsForIdentities(
   return result;
 }
 
+// Closed Job Cards (lib/work-orders/closed-card-stock-price.ts): every priced
+// non-ISSUED movement of these materials that could have been the stock price
+// at some closure between `oldestCutoff` and `newestCutoff` — recorded by the
+// newest cutoff, and not deleted before the oldest one. The caller picks the
+// price per Job Card in memory (stockPricesAsOf). Read-only.
+export async function getPricedStockHistoryForIdentities(
+  identities: { part_id: string | null; manual_material_name: string | null; unit: string }[],
+  oldestCutoff: Date,
+  newestCutoff: Date
+) {
+  if (identities.length === 0) return [];
+  const identityOr: Prisma.offline_inventory_movementsWhereInput[] = identities.map((id) =>
+    id.part_id
+      ? { part_id: id.part_id }
+      : {
+          part_id: null,
+          manual_material_name: { equals: id.manual_material_name ?? "", mode: "insensitive" as const },
+          unit: { equals: id.unit, mode: "insensitive" as const },
+        }
+  );
+  const rows = await prisma.offline_inventory_movements.findMany({
+    where: {
+      AND: [
+        { OR: identityOr },
+        { OR: [{ deleted_at: null }, { deleted_at: { gt: oldestCutoff } }] },
+      ],
+      unit_cost: { not: null },
+      movement_type: { not: "ISSUED" },
+      created_at: { lte: newestCutoff },
+    },
+    select: { part_id: true, manual_material_name: true, unit: true, unit_cost: true, movement_date: true, created_at: true, deleted_at: true },
+  });
+  return rows.map((r) => ({
+    key: buildBalanceKey(r),
+    unitCost: Number(r.unit_cost),
+    movementDate: r.movement_date,
+    createdAt: r.created_at,
+    deletedAt: r.deleted_at,
+  }));
+}
+
 // Inventory Clarity, Low Stock, and Bulk Unit Balance Unit 10G.62, Task 2/3
 // — called only from addNewMaterialAction, and only when the user actually
 // entered a minimum stock and/or reorder quantity (never creates an empty

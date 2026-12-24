@@ -34,6 +34,7 @@ const hours = await import("@/lib/backend/work-orders/manager-work-hours");
 const service = await import("@/lib/backend/work-orders/service");
 const maintenance = await import("@/app/actions/maintenance");
 const rules = await import("@/lib/work-orders/material-cost-rules");
+const { getCostReport, parseReportFilters } = await import("@/lib/reports/data");
 
 type Ctx = Awaited<ReturnType<typeof requireUser>>;
 const g = globalThis as { __TEST_SESSION_TOKEN?: string };
@@ -598,4 +599,82 @@ describe("Job Card material pricing (disposable DB)", () => {
     await assert.rejects(approve(dataEntry, id, await fp(id)));
     assert.deepEqual([await statusOf(id), num((await issuesOf(id))[0].unit_cost)], ["Closure Requested", null], "nothing saved");
   });
+
+  // ── Closed Job Card historical prices (closure-time stock price) ──────────
+  // Every surface: shared bulk totals (Cost / Finance Reports, Excel exports,
+  // Job Cards list, asset history), the Job Card page / A4 print summary,
+  // Closure Review and the Cost Report row.
+  async function surfaces(id: string) {
+    const bulk = (await getJobCardCostTotalsBulk([{ id, total_labor_cost: 0, total_material_cost: 0 }])).get(id)!;
+    const summary = (await getJobCardCostSummary(manager, id, await getMaterialFulfillmentForWorkOrder(prisma, id)))!;
+    await signInAs("maintenance_manager");
+    const review = (await getClosureReviewDetailAction(id))!;
+    const report = (await getCostReport(parseReportFilters({}))).rows.find((r) => r.id === id);
+    return {
+      totals: [bulk.totalCost, summary.grandTotalJobCost, review.grandTotalJobCost, Number(report?.total_cost)],
+      material: [bulk.inventoryMaterialCost, summary.materialCostTotal, review.materialCostTotal],
+      unpricedLines: bulk.unpricedMaterialLines,
+    };
+  }
+  const stock = async (n: string) => {
+    const b = (await getOfflineInventoryBalance()).balanceItems.find((x) => x.key === keyOf(n));
+    return [b?.balance ?? null, b?.last_unit_cost ?? null];
+  };
+
+  it("18. S3: closed with a material that had no price at closure stays 1.000 (unknown price) after a later priced receipt", async () => {
+    await receive(name("Bushing S3"), 10, null);
+    const id = await createOk(dataEntry, "S3", [{ kind: "inventory", name: name("Bushing S3"), qty: "2" }]);
+    await processJobCardMaterials(dataEntry, id); // issue saved with no price
+    await readyForClosure(id, 1);
+    await signInAs("maintenance_manager");
+    await approve(manager, id, await fp(id));
+    assert.equal(await statusOf(id), "Closed");
+    const before = await surfaces(id);
+    assert.deepEqual(before.totals, [1, 1, 1, 1], "1.000 on every surface");
+    assert.equal(before.unpricedLines, 1, "the missing price stays unknown");
+    await receive(name("Bushing S3"), 5, 7.5); // recorded AFTER closure (dated yesterday — before it)
+    const after = await surfaces(id);
+    assert.deepEqual(after, before, "was 1.000 → 16.000 before the fix");
+    assert.equal(num((await issuesOf(id))[0].unit_cost), null, "no price invented on the issue");
+    assert.deepEqual(await stock(name("Bushing S3")), [13, 7.5], "stock and the inventory price are untouched");
+  });
+
+  it("19. S4: closed by a Manager WITHOUT cost permission stays 9.000 after a later receipt at another price", async () => {
+    await receive(name("Filter S4"), 10, null);
+    const id = await createOk(dataEntry, "S4", [
+      { kind: "inventory", name: name("Filter S4"), qty: "2" },
+      { kind: "manual", description: name("Hose crimping S4"), qty: "1", unit: "JOB", cost: "4.000" },
+    ]);
+    await processJobCardMaterials(dataEntry, id); // issue saved with no price (no stock price yet)
+    await receive(name("Filter S4"), 10, 2); // stock price 2.000 known BEFORE closure
+    await readyForClosure(id, 1);
+    await signInAs("maintenance_manager");
+    const noCost = { ...manager, permissions: manager.permissions.filter((x) => x !== "costs.view"), profile: { ...manager.profile, can_view_costs: false } } as Ctx;
+    await approve(noCost, id, await fp(id)); // closure allowed; it confirms no prices (decision 4)
+    assert.equal(await statusOf(id), "Closed");
+    assert.equal(num((await issuesOf(id))[0].unit_cost), null, "the no-cost closer saved no issue price");
+    const before = await surfaces(id);
+    assert.deepEqual(before.totals, [9, 9, 9, 9], "1 + 2 × 2.000 + 4.000 on every surface");
+    await receive(name("Filter S4"), 5, 9);
+    const after = await surfaces(id);
+    assert.deepEqual(after, before, "was 9.000 → 23.000 before the fix");
+    assert.deepEqual(await stock(name("Filter S4")), [23, 9], "stock and the inventory price are untouched");
+  });
+
+  it("20. an OPEN Job Card still follows the latest stock price; a closed one with no closure record keeps its stock fallback unknown", async () => {
+    await receive(name("Pad open"), 10, null);
+    const id = await createOk(dataEntry, "open", [{ kind: "inventory", name: name("Pad open"), qty: "1" }]);
+    await processJobCardMaterials(dataEntry, id); // issue saved with no price
+    assert.equal(num((await issuesOf(id))[0].unit_cost), null);
+    const bulk = async () => (await getJobCardCostTotalsBulk([{ id, total_labor_cost: 0, total_material_cost: 0 }])).get(id)!;
+    await receive(name("Pad open"), 5, 2);
+    assert.equal((await bulk()).inventoryMaterialCost, 2);
+    await receive(name("Pad open"), 5, 3);
+    assert.equal((await bulk()).inventoryMaterialCost, 3, "open card: latest stock price, as before");
+    // Closed without any closure approval record: no reliable closure time.
+    await prisma.work_orders.update({ where: { id }, data: { status: "Closed" } });
+    const closed = await bulk();
+    assert.deepEqual([closed.inventoryMaterialCost, closed.unpricedMaterialLines], [0, 1], "unknown, never the current price");
+  });
+
 });
