@@ -28,10 +28,13 @@ import { parseKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { getJobCardDates } from "@/lib/work-orders/job-card-dates-data";
 import { toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
 import { checkWorkCompletedEntry, workEndProvenByWorkerTime } from "@/lib/work-orders/job-card-timing";
-import { checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
+import { checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from "@/lib/work-orders/closure-readiness";
 import { assertClosureRequirementsMet } from "@/lib/backend/work-orders/closure-requirements";
 import { assertNoPendingTimeCorrections } from "@/lib/backend/work-orders/work-time-corrections";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
+import { applyMaterialPricesInTx, assertValidPriceEdits, writeMaterialPriceAudit, type MaterialPriceChange } from "@/lib/backend/work-orders/material-cost-review";
+import { canEditJobCardMaterialCosts } from "@/lib/security/permissions";
+import type { MaterialPriceEdit } from "@/lib/work-orders/material-cost-rules";
 
 type WorkflowResult = {
   workOrderId: string;
@@ -1015,13 +1018,7 @@ async function assertRequiredMaterialsFulfilled(tx: BackendTransaction, workOrde
 async function assertWorkersReadyForClosure(tx: BackendTransaction, workOrderId: string) {
   const summary = await getWorkOrderLaborSummary(tx, workOrderId);
   const check = checkWorkersReadyForClosure(
-    countedWorkers(summary.workers).map((w) => ({
-      workerAssignmentId: w.worker_assignment_id,
-      workerName: w.worker_name,
-      assignmentStatus: w.assignment_status,
-      sessionStatus: w.status,
-      manualMinutes: w.manual_minutes,
-    }))
+    countedWorkers(summary.workers).map(workerClosureInput)
   );
   if (!check.ready) {
     throw new AppError(`This Job Card is not ready for closure. ${check.reasons.join(" ")}`, { code: "WORKFLOW_ERROR" });
@@ -1166,7 +1163,7 @@ export async function requestJobCardClosure(context: CurrentUserContext, workOrd
 // fingerprint (hours changed after the screen loaded) refuses the closure,
 // so outdated totals can never be approved.
 export const HOURS_CHANGED_MESSAGE =
-  "The working hours have changed since you opened this page. Please reload to see the latest hours, then approve again.";
+  "The working hours or material costs have changed since you opened this page. Please reload to see the latest figures, then approve again.";
 
 async function assertHoursUnchanged(tx: BackendTransaction, workOrderId: string, expectedTimeFingerprint: string | null | undefined) {
   if (!expectedTimeFingerprint || expectedTimeFingerprint !== (await getWorkTimeFingerprint(tx, workOrderId))) {
@@ -1174,7 +1171,31 @@ async function assertHoursUnchanged(tx: BackendTransaction, workOrderId: string,
   }
 }
 
-export type ClosureTimeCheck = { expectedTimeFingerprint: string | null };
+export type ClosureTimeCheck = {
+  expectedTimeFingerprint: string | null;
+  // Closure Review: the Manager's price changes, applied in the closing
+  // transaction (after the fingerprint check). Optional everywhere else.
+  materialPrices?: { edits: MaterialPriceEdit[]; reason: string | null };
+};
+
+// Closing a Job Card confirms its material prices (2026-12-24): the Manager's
+// price edits, then the price shown on every issue / manual line that has
+// none saved — in the closing transaction, so the closed Job Card keeps them.
+// A closer without cost permission sends no prices and confirms none.
+async function confirmClosureMaterialPrices(
+  tx: BackendTransaction,
+  context: CurrentUserContext,
+  workOrderId: string,
+  prices: ClosureTimeCheck["materialPrices"]
+): Promise<MaterialPriceChange[]> {
+  const edits = prices?.edits ?? [];
+  if (!canEditJobCardMaterialCosts(context)) {
+    if (edits.length > 0) throw new AppError("Only the Maintenance Manager can change material costs.", { code: "FORBIDDEN" });
+    return [];
+  }
+  assertValidPriceEdits(edits, true);
+  return applyMaterialPricesInTx(tx, context, workOrderId, { edits, reason: prices?.reason ?? null, confirmShown: true });
+}
 
 export async function approveJobCardClosure(
   context: CurrentUserContext,
@@ -1207,6 +1228,7 @@ export async function approveJobCardClosure(
     // still waiting for review must be decided first.
     await assertNoPendingTimeCorrections(tx, workOrderId);
     await assertHoursUnchanged(tx, workOrderId, options.expectedTimeFingerprint);
+    const priceChanges = await confirmClosureMaterialPrices(tx, context, workOrderId, options.materialPrices);
 
     const row = await updateWorkOrderStatus(tx, workOrderId, "Closed", context.userId);
     await tx.approvals.create({
@@ -1217,9 +1239,11 @@ export async function approveJobCardClosure(
       workOrderId: row.id,
       workOrderNumber: row.work_order_number,
       status: row.status,
-      createdBy: existing.created_by
+      createdBy: existing.created_by,
+      priceChanges
     };
   });
+  await writeMaterialPriceAudit(context, result.workOrderId, result.workOrderNumber, options.materialPrices?.reason ?? null, result.priceChanges);
 
   const recipients = await resolveRecipientsSafely("workOrder.notify.recipients", () =>
     withBackendTransaction(context.userId, (tx) =>
@@ -1334,6 +1358,7 @@ export async function returnJobCardClosure(context: CurrentUserContext, workOrde
 // requestJobCardClosure (Task 6/12).
 export async function closeWorkOrder(context: CurrentUserContext, workOrderId: string, comments: string | undefined, options: ClosureTimeCheck) {
   assertIsManager(context);
+  let closePriceChanges: MaterialPriceChange[] = [];
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
     // Same per-Job-Card lock as Approve / Return and every timer write, so a
@@ -1360,9 +1385,11 @@ export async function closeWorkOrder(context: CurrentUserContext, workOrderId: s
     await assertWorkersReadyForClosure(tx, workOrderId);
     await assertNoPendingTimeCorrections(tx, workOrderId);
     await assertHoursUnchanged(tx, workOrderId, options.expectedTimeFingerprint);
+    closePriceChanges = await confirmClosureMaterialPrices(tx, context, workOrderId, options.materialPrices);
 
     return transitionWorkOrderInTransaction(tx, context, workOrderId, "Closed");
   });
+  await writeMaterialPriceAudit(context, result.workOrderId, result.workOrderNumber, options.materialPrices?.reason ?? null, closePriceChanges);
 
   if (!result.wasAlreadyInStatus) {
     await withBackendTransaction(context.userId, async (tx) => {

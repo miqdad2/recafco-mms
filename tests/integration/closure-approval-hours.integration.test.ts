@@ -144,7 +144,7 @@ describe("Job Card closing routes and stale hours (disposable DB)", () => {
     let target = await redirectTarget(async () => workflow.approveJobCardClosureAction(form({ work_order_id: t.wo.id, time_fingerprint: opened })));
     assert.ok(target.includes(`error=${service.HOURS_CHANGED_MESSAGE}`), target);
     target = await redirectTarget(async () => workflow.approveJobCardClosureAction(form({ work_order_id: t.wo.id })));
-    assert.ok(target.includes("error=The working hours have changed"), target);
+    assert.ok(target.includes("error=The working hours or material costs have changed"), target);
     assert.equal(await statusOf(t.wo.id), "Closure Requested");
     target = await redirectTarget(async () => workflow.approveJobCardClosureAction(form({ work_order_id: t.wo.id, time_fingerprint: await fingerprint(t.wo.id) })));
     assert.ok(target.includes("success=job-card-closed"), target);
@@ -160,7 +160,7 @@ describe("Job Card closing routes and stale hours (disposable DB)", () => {
     let target = await redirectTarget(async () => workflow.closeWorkOrderAction(form({ work_order_id: t.wo.id, comments: note, time_fingerprint: opened })));
     assert.ok(target.includes(`error=${service.HOURS_CHANGED_MESSAGE}`), target);
     target = await redirectTarget(async () => workflow.closeWorkOrderAction(form({ work_order_id: t.wo.id, comments: note })));
-    assert.ok(target.includes("error=The working hours have changed"), target);
+    assert.ok(target.includes("error=The working hours or material costs have changed"), target);
     assert.equal(await statusOf(t.wo.id), "In Progress");
     target = await redirectTarget(async () => workflow.closeWorkOrderAction(form({ work_order_id: t.wo.id, comments: note, time_fingerprint: await fingerprint(t.wo.id) })));
     assert.ok(target.includes("success=job-card-closed"), target);
@@ -187,7 +187,7 @@ describe("Job Card closing routes and stale hours (disposable DB)", () => {
         assert.equal(adjust.status, "fulfilled");
         assert.equal(minutes, 120);
         assert.equal(status, "Closure Requested");
-        assert.match(String(approve.reason?.message), /working hours have changed/);
+        assert.match(String(approve.reason?.message), /working hours or material costs have changed/);
       }
     }
   });

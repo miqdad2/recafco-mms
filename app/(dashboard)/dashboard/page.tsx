@@ -73,7 +73,7 @@ import {
 import { getWorkOrderLaborSummariesBulk, getLaborPeriodTotals, getPausedWorkSummary } from "@/lib/work-orders/work-session-totals";
 import { isCurrentlyPaused } from "@/lib/work-orders/paused-work";
 import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
-import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
+import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFacts } from "@/lib/work-orders/closure-requirements-data";
 import { getMaterialBalancesForItems } from "@/lib/store/offline-inventory-data";
 import { hasPermission, canViewCosts as canViewCostsForContext, canManageJobCardIndirectCostSetting, canManageAssetDocuments } from "@/lib/security/permissions";
@@ -1106,13 +1106,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         !materialsIncomplete &&
         requirements.ready &&
         checkWorkersReadyForClosure(
-          countedWorkers(laborSummary?.workers ?? []).map((w) => ({
-            workerAssignmentId: w.worker_assignment_id,
-            workerName: w.worker_name,
-            assignmentStatus: w.assignment_status,
-            sessionStatus: w.status,
-            manualMinutes: w.manual_minutes,
-          }))
+          countedWorkers(laborSummary?.workers ?? []).map(workerClosureInput)
         ).ready;
 
       if (materialsBlocking) nuMaterialsPendingCount += 1;

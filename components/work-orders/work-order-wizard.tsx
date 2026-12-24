@@ -2,11 +2,12 @@
 
 import { UploadOwner, UploadQueue, rememberBatch } from "@/components/files/upload-queue";
 import { detachFiles, type UploadBatch } from "@/lib/files/upload-client";
-import { Fragment, useContext, useEffect, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Plus, Search, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 
-import { browseInventoryForJobCardAction, searchOfflineInventoryMaterialsAction, getCostViewPermissionAction } from "@/app/actions/offline-inventory";
+import { browseInventoryForJobCardAction, searchOfflineInventoryMaterialsAction, getCostViewPermissionAction, getMaterialPriceEntryPermissionAction } from "@/app/actions/offline-inventory";
+import { ESTIMATED_UNIT_COST_LABEL, materialLineTotal, parseMaterialUnitCost, PRICE_NOT_ENTERED, TOTAL_AMOUNT_LABEL } from "@/lib/work-orders/material-cost-rules";
 import {
   newSubmissionId,
   type JobCardCreatedSummary,
@@ -22,12 +23,14 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { JobCardCreatedSuccessDialog } from "@/components/work-orders/job-card-created-success-dialog";
 import { MAINTENANCE_TYPES, DEFAULT_MAINTENANCE_TYPE } from "@/lib/work-orders/maintenance-types";
 import { currentKuwaitInputValue, formatClockTime } from "@/lib/format/kuwait-time";
-import { checkJobCardDateRange, formatJobCardDate, JOB_CARD_DATE_MESSAGES, NOT_ENTERED, openTimeAfterDateChange } from "@/lib/work-orders/job-card-edit";
+import { checkJobCardDateRange, formatJobCardDate, JOB_CARD_DATE_MESSAGES, NOT_ENTERED } from "@/lib/work-orders/job-card-edit";
 import type { WorkerProfileRow } from "@/lib/backend/workers/service";
 import { stockStatusLabel, stockStatusTone } from "@/components/store/offline-inventory-types";
 import { InventoryPickerModal } from "@/components/store/inventory-picker-modal";
 import { isInventoryPickerShortcut } from "@/lib/store/inventory-picker";
 import { MANUAL_DESCRIPTION_MAX, MANUAL_REQUIREMENT_UNITS, manualRequirementProblem } from "@/lib/work-orders/manual-requirements";
+import { SupervisorInvolvementChoice } from "@/components/work-orders/supervisor-involvement-choice";
+import { checkSupervisorTime, SUPERVISION_ONLY_LABEL, WORKED_LABEL, type SupervisorInvolvement } from "@/lib/work-orders/supervisor-involvement";
 
 // Required Materials Inventory Matching Unit 5 — Required Materials row
 // state. New Job Card Required Materials Inventory Selection and Smart Unit
@@ -67,6 +70,10 @@ type RequiredMaterialRowState = {
   conversion: number | null;
   stockStatus: OfflineInventorySearchMatch["stock_status"] | null;
   lastUnitCost: number | null;
+  // Estimated Unit Cost (KWD per Stock Unit, or per the manual line's unit)
+  // exactly as typed; "" = not entered. Planning only — saved with the Job
+  // Card as estimated_unit_cost, never as an actual cost.
+  unitCost: string;
 };
 
 function emptyMaterialRow(): RequiredMaterialRowState {
@@ -92,6 +99,7 @@ function emptyMaterialRow(): RequiredMaterialRowState {
     conversion: null,
     stockStatus: null,
     lastUnitCost: null,
+    unitCost: "",
   };
 }
 
@@ -143,13 +151,46 @@ function computeRowAvailability(row: RequiredMaterialRowState): RowAvailability 
   return { kind: "partial", shortage: required - row.balance };
 }
 
-// Estimated Total = required stock quantity × the material's last known
-// cost per stock unit; null (never 0) when unpriced. Planning only — the
-// final cost comes from the real received/issued movements.
+// Estimated Total = quantity (in the stock unit for an Inventory material,
+// as typed for a manual line) × the typed Estimated Unit Cost; null (never
+// 0) when no cost is entered. Planning only — the actual cost comes from the
+// issued stock / the Manager's Closure Review.
+function rowQuantityForCost(row: RequiredMaterialRowState): number | null {
+  if (row.entryType === "manual") {
+    const q = row.qty.trim();
+    return isPlainNumber(q) && Number(q) > 0 ? Number(q) : null;
+  }
+  return rowStockQty(row);
+}
+function rowUnitCost(row: RequiredMaterialRowState): number | null {
+  const parsed = parseMaterialUnitCost(row.unitCost);
+  return parsed.ok ? parsed.value : null;
+}
 function rowEstimatedTotal(row: RequiredMaterialRowState): number | null {
-  const required = rowStockQty(row);
-  if (required === null || row.lastUnitCost === null) return null;
-  return Math.round(required * row.lastUnitCost * 1000) / 1000;
+  const qty = rowQuantityForCost(row);
+  return qty === null ? null : materialLineTotal(qty, rowUnitCost(row));
+}
+// The unit the estimated cost is per: the Stock Unit for an Inventory material.
+function costUnitOf(row: RequiredMaterialRowState): string {
+  return (row.entryType === "manual" ? row.unit : row.inventoryUnit ?? row.unit) || "unit";
+}
+
+function ReviewUnitCost({ row }: { row: RequiredMaterialRowState }) {
+  const unitCost = rowUnitCost(row);
+  const total = rowEstimatedTotal(row);
+  return (
+    <p className="text-[#4B5563]">
+      Unit Price:{" "}
+      {unitCost !== null ? (
+        <>
+          {unitCost.toFixed(3)} KWD for 1 {costUnitOf(row)}
+          {total !== null ? <> · Total Amount: <strong className="text-[#111827]">{total.toFixed(3)} KWD</strong></> : null}
+        </>
+      ) : (
+        <span className="text-amber-700">{PRICE_NOT_ENTERED}</span>
+      )}
+    </p>
+  );
 }
 
 // Worker Team / Division Option Cleanup: narrowed to the 4 options
@@ -165,6 +206,76 @@ const WORKER_TYPE_HINTS: Record<string, string> = {
   Electrical: "Wiring, motors, panels, lights and other electrical faults.",
   Other: "Anything that does not fit the teams above.",
 };
+// Required Materials table: header cell, text boxes that grow with what is
+// typed (long names wrap instead of being cut off; rows is the fallback for
+// browsers without field-sizing), and disabled inputs on an empty line.
+const MATERIAL_TH = "border-b border-r border-t border-[#D1D5DB] bg-[#F3F4F6] px-2 py-3 align-bottom";
+const GROWING_TEXT = "block min-h-11 resize-none py-2.5 leading-snug [field-sizing:content] [overflow-wrap:anywhere]";
+const DISABLED_INPUT = "disabled:border-[#E5E7EB] disabled:bg-[#F9FAFB] disabled:text-[#6B7280]";
+// Inventory search results for one material line. Drawn in a fixed layer
+// lined up with the name box, so neither the table, the scrolling wizard body
+// nor the button bar can cut it off. It opens below the box, or above it when
+// there is more room there; its height is limited to the space available and
+// a long list scrolls on its own. It follows the box when the page scrolls or
+// is resized, and keeps the highlighted result in view for arrow keys.
+const SUGGESTION_MAX_HEIGHT = 340;
+const SUGGESTION_MIN_BELOW = 220;
+function SuggestionPopover({ anchorId, activeOptionId, children }: { anchorId: string; activeOptionId: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<React.CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    function place() {
+      const anchor = document.getElementById(anchorId);
+      if (!anchor) return;
+      const r = anchor.getBoundingClientRect();
+      const margin = 8;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const below = vh - r.bottom - margin;
+      const above = r.top - margin;
+      const openUp = below < Math.min(SUGGESTION_MIN_BELOW, SUGGESTION_MAX_HEIGHT) && above > below;
+      const width = Math.min(Math.max(r.width, 576), vw - margin * 2);
+      const left = Math.max(margin, Math.min(r.left, vw - margin - width));
+      setPos({
+        position: "fixed",
+        left,
+        width,
+        maxHeight: Math.max(120, Math.min(SUGGESTION_MAX_HEIGHT, (openUp ? above : below) - 4)),
+        ...(openUp ? { bottom: vh - r.top + 4 } : { top: r.bottom + 4 }),
+      });
+    }
+    place();
+    window.addEventListener("resize", place);
+    // Capture: any scrolling container (the wizard body included) moves the box.
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchorId]);
+  useEffect(() => {
+    const option = ref.current?.querySelector<HTMLElement>(`[id="${activeOptionId}"]`);
+    option?.scrollIntoView({ block: "nearest" });
+  }, [activeOptionId]);
+  return (
+    <div
+      ref={ref}
+      data-suggestions
+      style={pos ?? { position: "fixed", visibility: "hidden" }}
+      // Clicking the list's scrollbar or padding must not take focus from the
+      // search box (that would close the list).
+      onMouseDown={(e) => e.preventDefault()}
+      className="z-[60] flex flex-col overflow-hidden rounded-md border border-[#D1D5DB] bg-white shadow-xl"
+    >
+      {children}
+    </div>
+  );
+}
+
+function textRows(text: string, charsPerLine: number): number {
+  return Math.min(5, Math.max(1, Math.ceil(text.length / charsPerLine)));
+}
+
 const STEP_LABELS = ["Select Asset", "Request Details", "Work Team & Assignment", "Required Materials", "Attachments", "Review & Save"];
 const MAX_PART_ROWS = 8;
 
@@ -207,6 +318,13 @@ type WizardAssignmentState = {
   // number only at submit time (parseWorkerEstimates in app/actions/
   // maintenance.ts) and for the live sum/warning below.
   workerEstimates: Record<string, string>;
+  // Supervisor's Involvement (Step 3). "" = not chosen yet. The optional
+  // Actual Working Time (hours / minutes / Kuwait work date) is only sent for
+  // "worked"; blank = recorded later from the Job Card.
+  supervisorInvolvement: SupervisorInvolvement | "";
+  supervisorHours: string;
+  supervisorMinutes: string;
+  supervisorWorkDate: string;
 };
 
 const EMPTY_ASSIGNMENT: WizardAssignmentState = {
@@ -226,6 +344,10 @@ const EMPTY_ASSIGNMENT: WizardAssignmentState = {
   companyTrade: "",
   companyAmount: "",
   workerEstimates: {},
+  supervisorInvolvement: "",
+  supervisorHours: "",
+  supervisorMinutes: "",
+  supervisorWorkDate: "",
 };
 
 type AssetOption = AssetPickerOption;
@@ -436,6 +558,7 @@ type StoredMaterialRow = Pick<
   | "conversion"
   | "stockStatus"
   | "lastUnitCost"
+  | "unitCost"
 >;
 
 type StoredDraft = {
@@ -642,7 +765,8 @@ function WizardBody({
   // the local draft all read one source.
   const [fields, setFields] = useState<RequestFields>(() => ({
     ordered_by: "",
-    date_of_order: new Date().toISOString().slice(0, 10),
+    // Today in Kuwait (the UTC date is still yesterday until 03:00 Kuwait time).
+    date_of_order: currentKuwaitInputValue().slice(0, 10),
     job_card_start_date: "",
     job_card_open_time: "",
     job_card_end_date: "",
@@ -652,34 +776,14 @@ function WizardBody({
     kilometers: "",
     running_hours: "",
   }));
-  // A new Job Card opens now, in Kuwait time. Set after mount, once per wizard,
-  // so the server render cannot disagree with the browser; "Create Another" is
-  // a new wizard. A restored draft replaces these with what it saved, and this
-  // does not mark the form as changed.
-  // True while Open Time still holds that automatic value, untouched by the
-  // user: it then follows the Open Date (openTimeAfterDateChange), so a
-  // backdated Job Card never keeps today's time as its opening time.
-  const [openTimeIsAutomatic, setOpenTimeIsAutomatic] = useState(false);
-  useEffect(() => {
-    const [date, time] = currentKuwaitInputValue().split("T");
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- the current time is only known after mount
-    setFields((prev) => (prev.job_card_start_date || prev.job_card_open_time ? prev : { ...prev, job_card_start_date: date, job_card_open_time: time }));
-    // The fields are always blank at mount (a draft is restored only later,
-    // by the user, and that resets this flag).
-    setOpenTimeIsAutomatic(true);
-  }, []);
+  // Job Card Open Date, Open Time and Closed Date start EMPTY (2026-12-24):
+  // they record the real dates written on the Job Card, so nothing is filled
+  // in for the user and an empty field is saved as unknown (NULL). Choosing a
+  // date never fills in a time.
   // The two Job Card dates are checked together, so changing either one
   // clears a range message shown on the other.
   function updateJobCardDate(name: "job_card_start_date" | "job_card_end_date", value: string) {
-    if (name === "job_card_start_date") {
-      setFields((prev) => ({
-        ...prev,
-        job_card_start_date: value,
-        job_card_open_time: openTimeAfterDateChange({ date: value, time: prev.job_card_open_time, timeIsAutomatic: openTimeIsAutomatic }),
-      }));
-    } else {
-      setFields((prev) => ({ ...prev, [name]: value }));
-    }
+    setFields((prev) => ({ ...prev, [name]: value }));
     setErrors((prev) => {
       if (!prev.job_card_start_date && !prev.job_card_end_date) return prev;
       const next = { ...prev };
@@ -748,11 +852,22 @@ function WizardBody({
   // false (no cost UI) until resolved, so a non-cost-permitted viewer never
   // sees so much as a flash of cost fields.
   const [canViewCosts, setCanViewCosts] = useState(false);
+  // Estimated Unit Cost entry (canEnterMaterialRequestPrice: Data Entry,
+  // Maintenance Manager, Super Admin, cost viewers). Separate from
+  // canViewCosts: Data Entry types an estimate but never sees stock prices.
+  const [canEnterPrices, setCanEnterPrices] = useState(false);
+  // No., Name, Part, Quantity, Unit, Stock, [Unit Price, Total Amount], Notes, Remove.
+  const materialColumns = canEnterPrices ? 10 : 8;
   useEffect(() => {
     let cancelled = false;
     getCostViewPermissionAction()
       .then((v) => {
         if (!cancelled) setCanViewCosts(v);
+      })
+      .catch(() => {});
+    getMaterialPriceEntryPermissionAction()
+      .then((v) => {
+        if (!cancelled) setCanEnterPrices(v);
       })
       .catch(() => {});
     return () => {
@@ -960,6 +1075,11 @@ function WizardBody({
       conversion: match.conversion_quantity,
       stockStatus: match.stock_status,
       lastUnitCost: match.last_unit_cost,
+      // A cost viewer starts from the material's latest stock price; anyone
+      // else (no stock price reaches them) types their own estimate.
+      ...(canViewCosts && match.last_unit_cost !== null && !(partRows[index]?.unitCost ?? "").trim()
+        ? { unitCost: match.last_unit_cost.toFixed(3) }
+        : {}),
       suggestions: [],
       showSuggestions: false,
       searched: false,
@@ -1082,6 +1202,7 @@ function WizardBody({
           conversion: r.conversion,
           stockStatus: r.stockStatus,
           lastUnitCost: r.lastUnitCost,
+          unitCost: r.unitCost,
         })),
       });
     }, 500);
@@ -1100,9 +1221,8 @@ function WizardBody({
     // A draft saved before the Job Card Start / End Date fields existed has
     // no such keys — default them to "not entered".
     const notEnteredDates = { job_card_start_date: "", job_card_open_time: "", job_card_end_date: "" };
+    // A restored draft keeps every date and time exactly as saved.
     setFields({ ...notEnteredDates, ...d.fields });
-    // A restored draft's time is kept as saved, never replaced.
-    setOpenTimeIsAutomatic(false);
     setJobLocation(d.jobLocation);
     setJobLocationTouched(d.jobLocationTouched);
     setMeterReadingType(d.meterReadingType);
@@ -1174,6 +1294,15 @@ function WizardBody({
           if (ids.length === 0) errs.assignment = "Select at least one worker or turn off Assign work now.";
           else if (missing) errs.assignment = "One selected worker is no longer available. Please review Work Team & Assignment.";
           else if (badEstimate) errs.assignment = `Please check the expected hours for ${badEstimate.name}. Use numbers only — for example 2 or 1.5.`;
+          else if (assignment.supervisorId && !assignment.supervisorInvolvement) {
+            errs.assignment = "Choose the Supervisor's involvement: Supervision Only or Worked on this Job Card.";
+          } else if (assignment.supervisorId && assignment.supervisorInvolvement === "worked") {
+            const time = checkSupervisorTime(assignment.supervisorHours, assignment.supervisorMinutes);
+            const workDate = supervisorWorkDateOf(assignment, fields.job_card_start_date);
+            if (!time.ok) errs.assignment = `Supervisor's working time: ${time.message}`;
+            else if (time.minutes !== null && !/^\d{4}-\d{2}-\d{2}$/.test(workDate)) errs.assignment = "Supervisor's working time: enter the work date.";
+            else if (time.minutes !== null && workDate > currentKuwaitInputValue().slice(0, 10)) errs.assignment = "Supervisor's working time: the work date cannot be in the future.";
+          }
         }
         if (assignment.type === "FREELANCER") {
           if (!assignment.freelancerName.trim()) errs.assignment = "Freelancer name is required.";
@@ -1201,9 +1330,11 @@ function WizardBody({
         const row = partRows[i];
         if (!row || !row.description.trim()) continue;
         const name = row.description.trim();
+        const costCheck = canEnterPrices ? parseMaterialUnitCost(row.unitCost) : null;
         if (row.entryType === "manual") {
           const problem = manualRequirementProblem({ description: row.description, quantity: row.qty, unit: row.unit, notes: row.notes });
           if (problem) errs[`req_row_${i}`] = problem;
+          else if (costCheck && !costCheck.ok) errs[`req_row_${i}`] = `"${name}": ${costCheck.error.replace(/^Unit cost/, "Unit price")}`;
           continue;
         }
         if (row.materialKey === null) {
@@ -1224,6 +1355,8 @@ function WizardBody({
         const required = rowStockQty(row);
         if (required !== null && !Number.isInteger(required)) {
           errs[`req_row_${i}`] = `Please check the quantity for "${name}": it must come to a whole number of ${row.inventoryUnit} (now ${fmtQty(required)} ${row.inventoryUnit}).`;
+        } else if (costCheck && !costCheck.ok) {
+          errs[`req_row_${i}`] = `"${name}": ${costCheck.error.replace(/^Unit cost/, "Unit price")}`;
         }
       }
     }
@@ -1585,6 +1718,7 @@ function WizardBody({
     ...assignment.helperIds,
   ];
   const enteredWorkerEstimates = estimateSelectedIds
+    .filter((id) => !(id === assignment.supervisorId && assignment.supervisorInvolvement === "supervision_only"))
     .map((id) => activeWorkers.find((w) => w.id === id))
     .filter((w): w is WorkerProfileRow => Boolean(w))
     .map((w) => {
@@ -1626,16 +1760,18 @@ function WizardBody({
   return (
     <>
       <div className="fixed inset-0 z-40 bg-black/50" aria-hidden="true" onClick={requestClose} />
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="presentation">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4" role="presentation">
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="new-job-card-heading"
           aria-busy={busy}
-          className="flex max-h-[90vh] w-[min(92vw,1280px)] flex-col rounded-xl bg-white shadow-2xl"
+          className={`flex max-h-[calc(100dvh-1rem)] w-full flex-col rounded-xl bg-white shadow-2xl transition-[width,max-width,max-height] duration-200 ease-out motion-reduce:transition-none ${
+            step === 4 && !saved ? "sm:max-h-[92dvh] sm:w-[96vw] sm:max-w-[1680px]" : "sm:max-h-[88dvh] sm:w-[94vw] sm:max-w-[1480px]"
+          }`}
         >
           {/* Header — non-scrolling, stepper stays visible above the body's own scroll area */}
-          <div className="shrink-0 border-b border-[#E5E7EB] px-6 py-5 sm:px-8">
+          <div className="shrink-0 border-b border-[#E5E7EB] px-4 py-3 sm:px-6 sm:py-4">
             <div className="flex items-start justify-between gap-4">
               <div className="min-w-0">
                 <h2 id="new-job-card-heading" className="text-xl font-black text-[#111827] sm:text-2xl">
@@ -1656,7 +1792,7 @@ function WizardBody({
               </button>
             </div>
             {!saved && (
-              <div className="mt-6">
+              <div className="mt-4">
                 <StepIndicator current={step} errorStep={errorStep} />
                 {/* The step names above are hidden on phones; this line is
                     always shown so everyone knows where they are. */}
@@ -1690,7 +1826,7 @@ function WizardBody({
         <input type="hidden" name="operator_requester_confirmation" value="" />
 
         {/* Body — the only scrolling region */}
-        <div className="flex-1 overflow-y-auto px-6 py-6 sm:px-8">
+        <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-6 sm:py-5">
 
         {storedDraft && !dirty && (
           <div role="status" className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -1787,7 +1923,7 @@ function WizardBody({
                     className={`${inp}${fieldCls("date_of_order")}`}
                   />
                 </label>
-                <p className={helpCls}>Today&apos;s date is filled in. Change it only if the order was given on another day.</p>
+                <p className={helpCls}>Today&apos;s date is filled automatically. Change it if needed.</p>
                 <FieldError message={errors.date_of_order} />
               </div>
 
@@ -1807,7 +1943,7 @@ function WizardBody({
                     className={`${inp}${fieldCls("job_card_start_date")}`}
                   />
                 </label>
-                <p className={helpCls}>Today in Kuwait is filled automatically. For earlier work, change it; the Open Time is then cleared unless you enter it.</p>
+                <p className={helpCls}>Enter the actual opening date, if available.</p>
                 <FieldError message={errors.job_card_start_date} />
               </div>
 
@@ -1819,20 +1955,12 @@ function WizardBody({
                     data-field="job_card_open_time"
                     type="time"
                     value={fields.job_card_open_time}
-                    onChange={(e) => {
-                      setOpenTimeIsAutomatic(false);
-                      updateField("job_card_open_time", e.target.value);
-                    }}
+                    onChange={(e) => updateField("job_card_open_time", e.target.value)}
                     aria-invalid={Boolean(errors.job_card_open_time)}
                     className={`${inp}${fieldCls("job_card_open_time")}`}
                   />
                 </label>
-                <p className={helpCls}>
-                  {fields.job_card_open_time ? `${formatClockTime(fields.job_card_open_time)} Kuwait time. ` : "Kuwait time. "}
-                  {openTimeIsAutomatic && fields.job_card_open_time
-                    ? "Filled automatically for today. Change it if needed."
-                    : "For an earlier date, enter the time only if it is known. Leave it blank if not."}
-                </p>
+                <p className={helpCls}>Enter the actual opening time, if available.</p>
                 <FieldError message={errors.job_card_open_time} />
               </div>
 
@@ -1850,7 +1978,7 @@ function WizardBody({
                     className={`${inp}${fieldCls("job_card_end_date")}`}
                   />
                 </label>
-                <p className={helpCls}>The closing date written on the Job Card. It cannot be before the Open Date. It is not the Manager&apos;s closure approval.</p>
+                <p className={helpCls}>Enter the actual closing date, if available.</p>
                 <FieldError message={errors.job_card_end_date} />
               </div>
 
@@ -2065,6 +2193,7 @@ function WizardBody({
                         updateAssignment={updateAssignment}
                         activeWorkers={activeWorkers}
                         workerTeam={workerTeam}
+                        defaultWorkDate={supervisorWorkDateOf({ ...assignment, supervisorWorkDate: "" }, fields.job_card_start_date)}
                       />
                     )}
 
@@ -2105,48 +2234,72 @@ function WizardBody({
 
         {/* ── Step 4: Required Materials ─────────────────────────────────── */}
         <div className={step !== 4 ? "hidden" : ""}>
-          <WizardCard
-            title="Required Materials"
-            description="List materials required for this Job Card. This is not a purchase order."
-          >
+          <WizardCard title="Required Materials" description="List the materials needed for this job. No materials needed? Leave this empty and press Next.">
             {/* New Job Card Required Materials Inventory Selection: the
                 server only accepts Inventory-selected rows when this marker
                 is posted (see parseRequiredPartRows). */}
             <input type="hidden" name="req_parts_inventory_first" value="1" />
-            <div className="mb-4 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-4 py-2.5 text-sm text-[#4B5563]">
-              <p className="font-bold text-[#111827]">No materials needed? Leave this empty and click Next.</p>
-              <p className="mt-0.5">
-                Search for a material from Inventory, then enter the quantity needed. The unit and stock details come from
-                Inventory.
-              </p>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[15px] text-[#4B5563]">Search Inventory for each material, or enter it manually.</p>
+              {numPartRows < MAX_PART_ROWS ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNumPartRows((n) => n + 1);
+                    setDirty(true);
+                  }}
+                  className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md bg-[#ED1C24] px-4 text-[15px] font-bold text-white shadow-sm hover:bg-[#C8161D]"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Add Material
+                </button>
+              ) : (
+                <p className="text-sm font-semibold text-[#6B7280]">Up to {MAX_PART_ROWS} materials per Job Card.</p>
+              )}
             </div>
 
-            {/* One set of inputs for every screen size: a table from 768px
-                up, the same rows stacked as compact blocks on phones (so the
+            {/* One set of inputs for every screen size: a bordered table from
+                1280px up, the same rows as labelled blocks below that (so the
                 posted req_part_*_<n> fields are never duplicated). */}
-            <table className="w-full border-separate border-spacing-0 text-sm max-lg:block lg:table-fixed">
-              <colgroup className="max-lg:hidden">
-                {/* #, Material (widest), Part No., Qty (compact), Unit, Stock, Notes (rest, incl. remove). */}
-                <col className="w-10" />
-                <col className="w-[30%]" />
-                <col className="w-[12%]" />
-                <col className="w-[8%]" />
-                <col className="w-[12%]" />
-                <col className="w-[15%]" />
+            <table data-materials-table className="w-full border-separate border-spacing-0 text-[15px] max-xl:block xl:table-fixed">
+              <colgroup className="max-xl:hidden">
+                {/* No. and Remove: fixed; the rest share the width, Material Name the most. */}
+                <col className="w-12" />
+                <col className={canEnterPrices ? "w-[24%]" : "w-[31%]"} />
+                <col className={canEnterPrices ? "w-[9.5%]" : "w-[13%]"} />
+                <col className={canEnterPrices ? "w-[7%]" : "w-[9%]"} />
+                <col className={canEnterPrices ? "w-[8.5%]" : "w-[10%]"} />
+                <col className={canEnterPrices ? "w-[11%]" : "w-[13%]"} />
+                {canEnterPrices && <col className="w-[10.5%]" />}
+                {canEnterPrices && <col className="w-[9.5%]" />}
                 <col />
+                <col className="w-14" />
               </colgroup>
-              <thead className="max-lg:hidden">
-                <tr className="bg-[#F3F4F6] text-left text-xs font-bold uppercase tracking-wide text-[#4B5563]">
-                  <th scope="col" className="rounded-tl-md border-y border-l border-[#E5E7EB] px-2 py-2.5 text-center">#</th>
-                  <th scope="col" className="border-y border-l border-[#E5E7EB] px-3 py-2.5">Material Name / Description</th>
-                  <th scope="col" className="border-y border-l border-[#E5E7EB] px-3 py-2.5">Part No. / Code</th>
-                  <th scope="col" className="border-y border-l border-[#E5E7EB] px-3 py-2.5">Qty</th>
-                  <th scope="col" className="border-y border-l border-[#E5E7EB] px-3 py-2.5">Unit</th>
-                  <th scope="col" className="border-y border-l border-[#E5E7EB] px-3 py-2.5">Available Stock</th>
-                  <th scope="col" className="rounded-tr-md border border-[#E5E7EB] px-3 py-2.5">Notes</th>
+              <thead className="max-xl:hidden">
+                <tr className="text-left text-sm font-bold text-[#374151]">
+                  <th scope="col" className={`${MATERIAL_TH} rounded-tl-md border-l text-center`}>No.</th>
+                  <th scope="col" className={MATERIAL_TH}>Material Name</th>
+                  <th scope="col" className={MATERIAL_TH}>Part Number / Code</th>
+                  <th scope="col" className={`${MATERIAL_TH} text-right`}>Quantity</th>
+                  <th scope="col" className={MATERIAL_TH}>Unit</th>
+                  <th scope="col" className={MATERIAL_TH}>Available Stock</th>
+                  {canEnterPrices && (
+                    <th scope="col" className={`${MATERIAL_TH} text-right`}>
+                      {ESTIMATED_UNIT_COST_LABEL}
+                    </th>
+                  )}
+                  {canEnterPrices && (
+                    <th scope="col" className={`${MATERIAL_TH} text-right`}>
+                      {TOTAL_AMOUNT_LABEL}
+                    </th>
+                  )}
+                  <th scope="col" className={MATERIAL_TH}>Notes</th>
+                  <th scope="col" className={`${MATERIAL_TH} rounded-tr-md text-center`}>
+                    <span className="sr-only">Remove</span>
+                  </th>
                 </tr>
               </thead>
-              <tbody className="max-lg:block max-lg:space-y-3">
+              <tbody className="max-xl:block max-xl:space-y-3">
                 {partRows.map((row, i) => {
                   if (i >= numPartRows) {
                     // Hidden spare rows keep their (empty) fields out of the
@@ -2157,6 +2310,7 @@ function WizardBody({
                   // Manual material / outside service: typed description,
                   // own quantity and unit; never linked to Inventory.
                   const manual = row.entryType === "manual";
+                  const active = linked || manual;
                   const hasName = row.description.trim().length > 0;
                   const required = rowStockQty(row);
                   const availability = computeRowAvailability(row);
@@ -2165,53 +2319,57 @@ function WizardBody({
                   const open = !manual && row.showSuggestions && (row.loading || row.suggestions.length > 0 || row.searched);
                   const activeIdx = activeSuggestion.row === i ? Math.min(activeSuggestion.index, row.suggestions.length - 1) : 0;
                   const rowError = errors[`req_row_${i}`];
-                  const qtyProblem = Boolean(rowError) && (linked || manual);
-                  const nameProblem = Boolean(rowError) && !linked && !manual;
-                  // Small text button in the hint line under the name field.
-                  // Inline on desktop so the hint stays one line (row height
-                  // unchanged); a full 44px touch target on phones / tablets.
-                  const modeLink = "focus-ring ml-1 inline rounded font-semibold text-[#ED1C24] underline-offset-2 hover:underline max-lg:inline-flex max-lg:min-h-11 max-lg:items-center";
-                  const last = i === numPartRows - 1;
+                  const qtyProblem = Boolean(rowError) && active;
+                  const nameProblem = Boolean(rowError) && !active;
+                  const priceCheck = parseMaterialUnitCost(row.unitCost);
+                  const priceMissing = active && row.unitCost.trim() === "";
+                  const total = rowEstimatedTotal(row);
+                  // Small text button under the name field: a full 44px touch
+                  // target on phones / tablets, inline on desktop.
+                  const modeLink =
+                    "focus-ring ml-2 inline rounded font-semibold text-[#ED1C24] underline-offset-2 hover:underline max-xl:inline-flex max-xl:min-h-11 max-xl:items-center";
                   const canRemove = numPartRows > 1 || hasName;
                   const removeButton = (
                     <button
                       type="button"
                       onClick={() => requestRemoveMaterialRow(i)}
-                      className="focus-ring inline-flex h-11 w-11 items-center justify-center rounded-md text-[#6B7280] hover:bg-red-50 hover:text-[#DC2626] lg:w-9"
+                      className="focus-ring inline-flex h-11 w-11 items-center justify-center rounded-md border border-transparent text-[#6B7280] hover:border-red-200 hover:bg-red-50 hover:text-[#DC2626]"
                       aria-label={`Remove material ${i + 1}`}
                       title="Remove this material"
                     >
-                      <X className="h-4 w-4" aria-hidden="true" />
+                      <Trash2 className="h-5 w-5" aria-hidden="true" />
                     </button>
                   );
-                  const cell = `border-l border-b border-[#E5E7EB] px-2 py-2 align-top max-lg:border-0 max-lg:p-0 max-lg:block ${rowError ? "bg-[#FEF2F2]" : "bg-white"}`;
-                  const mobileLabel = "mb-1 block text-xs font-semibold text-[#4B5563] lg:sr-only";
-                  const ctrl = "focus-ring h-11 w-full rounded-md border bg-white px-2.5 text-base sm:text-sm";
+                  const cell = "align-top xl:border-b xl:border-r xl:border-[#D1D5DB] xl:px-2 xl:py-2.5 max-xl:block";
+                  const mobileLabel = "mb-1 block text-sm font-semibold text-[#374151] xl:sr-only";
+                  const ctrl = "focus-ring w-full rounded-md border bg-white px-3 text-base text-[#111827]";
+                  const rowBg = rowError ? "bg-[#FEF2F2]" : i % 2 === 1 ? "bg-white xl:bg-[#F5F6F8]" : "bg-white";
                   return (
                     <Fragment key={i}>
                       <tr
-                        className={`max-lg:grid max-lg:grid-cols-2 sm:max-lg:grid-cols-6 max-lg:gap-x-3 max-lg:gap-y-2 max-lg:rounded-lg max-lg:border max-lg:p-3 ${
-                          rowError ? "max-lg:border-[#FCA5A5] max-lg:bg-[#FEF2F2]" : "max-lg:border-[#E5E7EB]"
+                        className={`${rowBg} max-xl:grid max-xl:grid-cols-2 sm:max-xl:grid-cols-6 max-xl:gap-x-3 max-xl:gap-y-3 max-xl:rounded-lg max-xl:border max-xl:p-3 ${
+                          rowError ? "max-xl:border-[#FCA5A5]" : "max-xl:border-[#D1D5DB]"
                         }`}
                       >
-                        <td className={`${cell} text-center font-semibold text-[#6B7280] max-lg:col-span-2 sm:max-lg:col-span-6 max-lg:flex max-lg:items-center max-lg:justify-between max-lg:text-left`}>
-                          <span className="lg:block lg:pt-2.5">
-                            <span className="lg:hidden">Material </span>
+                        <td className={`${cell} text-center font-semibold text-[#4B5563] xl:border-l max-xl:col-span-2 sm:max-xl:col-span-6 max-xl:flex max-xl:items-center max-xl:justify-between max-xl:border-b max-xl:border-[#E5E7EB] max-xl:pb-2 max-xl:text-left`}>
+                          <span className="xl:block xl:pt-2.5">
+                            <span className="xl:hidden">Material </span>
                             {i + 1}
                           </span>
-                          {/* Phones / tablets: remove button in the line header (desktop: next to Notes). */}
-                          {canRemove && confirmRemoveRow !== i && (
-                            <span className="lg:hidden">{removeButton}</span>
-                          )}
+                          {/* Phones / tablets: remove button in the line header (desktop: last column). */}
+                          {canRemove && confirmRemoveRow !== i && <span className="xl:hidden">{removeButton}</span>}
                         </td>
 
-                        <td className={`${cell} relative max-lg:col-span-2 sm:max-lg:col-span-3`}>
+                        <td className={`${cell} relative max-xl:col-span-2 sm:max-xl:col-span-4`}>
                           <label className="block">
-                            <span className={mobileLabel}>Material Name / Description</span>
-                            <input
+                            <span className={mobileLabel}>Material Name</span>
+                            {/* A text box that grows with the name, so long
+                                names wrap instead of being cut off. */}
+                            <textarea
                               name={`req_part_description_${i}`}
-                              data-field={!linked && !manual ? `req_row_${i}` : undefined}
+                              data-field={!active ? `req_row_${i}` : undefined}
                               role={manual ? undefined : "combobox"}
+                              id={`req-part-${i}-name`}
                               aria-label={manual ? `Material or service ${i + 1} (manual entry)` : `Material ${i + 1}`}
                               aria-expanded={manual ? undefined : Boolean(open)}
                               aria-controls={manual ? undefined : listId}
@@ -2219,10 +2377,11 @@ function WizardBody({
                               aria-invalid={nameProblem}
                               aria-activedescendant={open && row.suggestions[activeIdx] ? `${listId}-${activeIdx}` : undefined}
                               maxLength={manual ? MANUAL_DESCRIPTION_MAX : undefined}
+                              rows={textRows(row.description, 30)}
                               value={row.description}
                               onChange={(e) => {
                                 setActiveSuggestion({ row: i, index: 0 });
-                                handleMaterialNameChange(i, e.target.value);
+                                handleMaterialNameChange(i, e.target.value.replace(/\r?\n/g, " "));
                               }}
                               onFocus={() => {
                                 if (!manual) updateRow(i, { showSuggestions: true });
@@ -2231,7 +2390,11 @@ function WizardBody({
                                 if (!manual) updateRow(i, { showSuggestions: false });
                               }}
                               onKeyDown={(e) => {
-                                if (manual) return;
+                                // A material name is one line: Enter never adds a line break.
+                                if (manual) {
+                                  if (e.key === "Enter") e.preventDefault();
+                                  return;
+                                }
                                 if (e.key === "ArrowDown") {
                                   e.preventDefault();
                                   setActiveSuggestion({ row: i, index: Math.min(activeIdx + 1, row.suggestions.length - 1) });
@@ -2249,31 +2412,33 @@ function WizardBody({
                                 }
                               }}
                               autoComplete="off"
-                              className={`${ctrl} ${nameProblem ? invalidCls : "border-[#D1D5DB]"} ${linked ? "font-semibold text-[#111827]" : ""}`}
-                              placeholder={manual ? "Type the material, repair or service" : "Search Inventory... e.g. oil filter"}
+                              className={`${ctrl} ${GROWING_TEXT} ${nameProblem ? invalidCls : "border-[#D1D5DB]"} ${linked ? "font-semibold" : ""}`}
+                              placeholder={manual ? "Type the material or service" : "Search Inventory, e.g. oil filter"}
                             />
                           </label>
                           <input type="hidden" name={`req_part_entry_type_${i}`} value={row.entryType} />
                           {/* Never posted for a manual line: it has no Inventory identity. */}
                           <input type="hidden" name={`req_part_material_key_${i}`} value={manual ? "" : row.materialKey ?? ""} />
-                          {manual ? (
-                            <p className="mt-1 text-xs text-[#6B7280]">
-                              Not from Inventory.
-                              <button type="button" onClick={() => switchToInventoryEntry(i)} className={modeLink}>
-                                Search Inventory instead
-                              </button>
-                            </p>
-                          ) : (
-                            <p className="mt-1 text-xs text-[#6B7280]">
-                              Search, or type */ to view all items.
-                              <button type="button" onClick={() => switchToManualEntry(i)} className={modeLink}>
-                                Use manual entry
-                              </button>
-                            </p>
-                          )}
+                          <p className="mt-1 text-sm text-[#6B7280]">
+                            {manual ? (
+                              <>
+                                Manual Entry
+                                <button type="button" onClick={() => switchToInventoryEntry(i)} className={modeLink}>
+                                  Search Inventory
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                {linked ? "From Inventory" : "Type */ to see all items"}
+                                <button type="button" onClick={() => switchToManualEntry(i)} className={modeLink}>
+                                  Enter manually
+                                </button>
+                              </>
+                            )}
+                          </p>
 
                           {open && (
-                            <div className="absolute left-0 top-full z-30 mt-1 w-[min(32rem,calc(100vw-3rem))] rounded-md border border-[#E5E7EB] bg-white shadow-lg max-lg:right-0 max-lg:w-auto">
+                            <SuggestionPopover anchorId={`req-part-${i}-name`} activeOptionId={`${listId}-${activeIdx}`}>
                               {row.loading ? (
                                 <div className="flex items-center gap-2 px-3 py-3 text-sm text-[#6B7280]">
                                   <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
@@ -2284,7 +2449,7 @@ function WizardBody({
                                   Nothing in Inventory matches &quot;{row.description.trim()}&quot;. Check the spelling or try the part number.
                                 </p>
                               ) : (
-                                <ul id={listId} role="listbox" aria-label="Inventory materials" className="max-h-64 divide-y divide-[#F3F4F6] overflow-y-auto">
+                                <ul id={listId} role="listbox" aria-label="Inventory materials" className="min-h-0 flex-1 divide-y divide-[#F3F4F6] overflow-y-auto overscroll-contain">
                                   {row.suggestions.map((s, si) => (
                                     <li
                                       key={s.key}
@@ -2322,47 +2487,47 @@ function WizardBody({
                                   ))}
                                 </ul>
                               )}
-                            </div>
+                            </SuggestionPopover>
                           )}
                         </td>
 
-                        <td className={`${cell} max-lg:col-span-2 sm:max-lg:col-span-1`}>
-                          <span className={mobileLabel}>Part No. / Code</span>
+                        <td className={`${cell} max-xl:col-span-2 sm:max-xl:col-span-2`}>
+                          <span className={mobileLabel}>Part Number / Code</span>
                           {/* From Inventory for a selected material; posted read-only. */}
                           <input type="hidden" name={`req_part_part_number_${i}`} value={row.partNumber} />
-                          <div className="flex min-h-11 flex-col justify-center text-sm text-[#111827] max-lg:min-h-0">
+                          <div className="flex min-h-11 flex-col justify-center text-[#111827] max-xl:min-h-0 [overflow-wrap:anywhere]">
                             {row.partNumber || row.ssRecCode ? (
                               <>
-                                {row.partNumber && <span className="[overflow-wrap:anywhere]">{row.partNumber}</span>}
-                                {row.ssRecCode && <span className="text-xs text-[#6B7280] [overflow-wrap:anywhere]">SS Rec. {row.ssRecCode}</span>}
+                                {row.partNumber && <span>{row.partNumber}</span>}
+                                {row.ssRecCode && <span className="text-sm text-[#6B7280]">SS Rec. {row.ssRecCode}</span>}
                               </>
                             ) : (
-                              <span className="text-[#9CA3AF]">—</span>
+                              <span className="text-[#6B7280]">—</span>
                             )}
                           </div>
                         </td>
 
-                        <td className={cell}>
+                        <td className={`${cell} sm:max-xl:col-span-2`}>
                           <label className="block">
-                            <span className={mobileLabel}>Qty</span>
+                            <span className={mobileLabel}>Quantity</span>
                             <input
                               name={`req_part_quantity_${i}`}
-                              data-field={linked || manual ? `req_row_${i}` : undefined}
+                              data-field={active ? `req_row_${i}` : undefined}
                               aria-label={`Quantity for material ${i + 1}`}
                               aria-invalid={qtyProblem}
                               type="text"
                               inputMode="decimal"
                               autoComplete="off"
-                              value={linked || manual ? row.qty : ""}
+                              value={active ? row.qty : ""}
                               onChange={(e) => updateRow(i, { qty: e.target.value })}
-                              disabled={!linked && !manual}
-                              placeholder={linked || manual ? "" : "—"}
-                              className={`${ctrl} text-right ${qtyProblem ? invalidCls : "border-[#D1D5DB]"} disabled:border-[#E5E7EB] disabled:bg-[#F9FAFB] disabled:text-[#9CA3AF]`}
+                              disabled={!active}
+                              placeholder={active ? "" : "—"}
+                              className={`${ctrl} h-11 text-right tabular-nums ${qtyProblem ? invalidCls : "border-[#D1D5DB]"} ${DISABLED_INPUT}`}
                             />
                           </label>
                         </td>
 
-                        <td className={cell}>
+                        <td className={`${cell} sm:max-xl:col-span-2`}>
                           {/* Only the selected material's own units: its Stock
                               Unit (default) and, when its Inventory setup has
                               one, its Purchase Unit. */}
@@ -2375,7 +2540,7 @@ function WizardBody({
                                 aria-label={`Unit for material ${i + 1}`}
                                 value={row.unit}
                                 onChange={(e) => updateRow(i, { unit: e.target.value })}
-                                className={`${ctrl} border-[#D1D5DB] px-2`}
+                                className={`${ctrl} h-11 border-[#D1D5DB] pl-2 pr-1`}
                               >
                                 <option value="">Unit</option>
                                 {MANUAL_REQUIREMENT_UNITS.map((u) => (
@@ -2389,7 +2554,7 @@ function WizardBody({
                                 aria-label={`Unit for material ${i + 1}`}
                                 value={row.unit}
                                 onChange={(e) => updateRow(i, { unit: e.target.value })}
-                                className={`${ctrl} border-[#D1D5DB] px-2`}
+                                className={`${ctrl} h-11 border-[#D1D5DB] pl-2 pr-1`}
                               >
                                 {options.map((u) => (
                                   <option key={u} value={u}>
@@ -2398,75 +2563,110 @@ function WizardBody({
                                 ))}
                               </select>
                             ) : (
-                              <span className="flex h-11 items-center px-1 text-[#9CA3AF]">—</span>
+                              <span className="flex h-11 items-center px-1 text-[#6B7280]">—</span>
                             )}
                           </label>
                           <input type="hidden" name={`req_part_entered_unit_${i}`} value={row.unit} />
                           <input type="hidden" name={`req_part_uom_${i}`} value={manual ? row.unit : row.inventoryUnit ?? ""} />
                         </td>
 
-                        <td className={`${cell} max-lg:col-span-2 sm:max-lg:col-span-3`} aria-live="polite">
+                        <td className={`${cell} max-xl:col-span-2 sm:max-xl:col-span-2`} aria-live="polite">
                           <span className={mobileLabel}>Available Stock</span>
-                          {linked && row.balance !== null ? (
-                            <div className="flex min-h-11 flex-col justify-center text-sm leading-snug max-lg:min-h-0">
-                              <span className="font-semibold text-[#111827]">
-                                {fmtQty(row.balance)} {row.inventoryUnit}
-                              </span>
-                              {usesPurchaseUnit(row) && required !== null && (
-                                <span className="text-xs text-[#4B5563]">
-                                  = {fmtQty(required)} {row.inventoryUnit} needed (1 {row.purchaseUnit} = {fmtQty(row.conversion!)} {row.inventoryUnit})
+                          <div className="flex min-h-11 flex-col justify-center leading-snug max-xl:min-h-0">
+                            {manual ? (
+                              <>
+                                <span className="text-[#6B7280]">—</span>
+                                <span className="text-sm text-[#6B7280]">Not in Inventory</span>
+                              </>
+                            ) : linked && row.balance !== null ? (
+                              <>
+                                <span className="font-semibold text-[#111827]">
+                                  {fmtQty(row.balance)} {row.inventoryUnit}
                                 </span>
-                              )}
-                              {required !== null && Number(row.qty) > 0 && (
-                                availability?.kind === "available" ? (
-                                  <span className="text-xs font-semibold text-green-700">Enough in stock</span>
-                                ) : availability?.kind === "partial" || availability?.kind === "unavailable" ? (
-                                  <span className="text-xs font-semibold text-[#B91C1C]">
+                                {row.balance <= 0 ? (
+                                  <span className="text-sm font-semibold text-[#B91C1C]">Out of Stock</span>
+                                ) : availability?.kind === "partial" && Number(row.qty) > 0 ? (
+                                  <span className="text-sm font-semibold text-[#B91C1C]">
                                     Short by {fmtQty(availability.shortage)} {row.inventoryUnit}
                                   </span>
-                                ) : null
-                              )}
-                              {canViewCosts && (
-                                <span className="text-xs text-[#6B7280]">
-                                  {row.lastUnitCost !== null
-                                    ? `Est. ${rowEstimatedTotal(row) !== null ? `${rowEstimatedTotal(row)!.toFixed(3)} KWD` : "—"}`
-                                    : "Unpriced"}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className={`flex min-h-11 items-center max-lg:min-h-0 ${hasName && !manual ? "text-sm font-semibold text-[#B91C1C]" : "text-[#9CA3AF]"}`}>
-                              {/* A manual line is not an Inventory item: no stock figure. */}
-                              {hasName && !manual ? "Not chosen from Inventory" : "—"}
-                            </span>
-                          )}
+                                ) : (
+                                  <span className="text-sm font-semibold text-green-700">In Stock</span>
+                                )}
+                                {usesPurchaseUnit(row) && required !== null && (
+                                  <span className="text-sm text-[#4B5563]">
+                                    Needed: {fmtQty(required)} {row.inventoryUnit}
+                                  </span>
+                                )}
+                              </>
+                            ) : hasName ? (
+                              <span className="text-sm font-semibold text-[#B91C1C]">Not selected from Inventory</span>
+                            ) : (
+                              <span className="text-[#6B7280]">—</span>
+                            )}
+                          </div>
                         </td>
 
-                        <td className={`${cell} border-r max-lg:col-span-2 sm:max-lg:col-span-3 ${last && !rowError && !(hasName && !linked && !manual && !row.showSuggestions) ? "lg:rounded-br-md" : ""}`}>
-                          <label className="block">
-                            <span className={mobileLabel}>Notes (optional)</span>
-                            <span className="flex items-center gap-1">
+                        {canEnterPrices && (
+                          <td className={`${cell} sm:max-xl:col-span-2`}>
+                            <label className="block">
+                              <span className={mobileLabel}>{ESTIMATED_UNIT_COST_LABEL}</span>
                               <input
-                                name={`req_part_notes_${i}`}
-                                aria-label={`Notes for material ${i + 1}`}
-                                value={row.notes}
-                                onChange={(e) => updateRow(i, { notes: e.target.value })}
-                                placeholder="Optional"
-                                className={`${ctrl} min-w-0 border-[#D1D5DB]`}
+                                name={`req_part_unit_cost_${i}`}
+                                aria-label={`Unit price in KWD for material ${i + 1} (optional)`}
+                                type="text"
+                                inputMode="decimal"
+                                autoComplete="off"
+                                value={active ? row.unitCost : ""}
+                                onChange={(e) => updateRow(i, { unitCost: e.target.value })}
+                                disabled={!active}
+                                placeholder={active ? "Optional" : "—"}
+                                className={`${ctrl} h-11 text-right tabular-nums ${
+                                  active && !priceCheck.ok ? invalidCls : priceMissing ? "border-amber-300 bg-amber-50/60" : "border-[#D1D5DB]"
+                                } ${DISABLED_INPUT}`}
                               />
-                              {canRemove && confirmRemoveRow !== i && (
-                                <span className="hidden shrink-0 lg:block">{removeButton}</span>
-                              )}
-                            </span>
+                            </label>
+                            {active && (
+                              <span className={`mt-1 block text-sm leading-snug ${!priceCheck.ok ? "font-semibold text-[#DC2626]" : priceMissing ? "text-amber-700" : "text-[#6B7280]"}`}>
+                                {!priceCheck.ok ? "Check the price" : priceMissing ? PRICE_NOT_ENTERED : `for 1 ${costUnitOf(row)}`}
+                              </span>
+                            )}
+                          </td>
+                        )}
+
+                        {canEnterPrices && (
+                          <td className={`${cell} sm:max-xl:col-span-2`}>
+                            <span className={mobileLabel}>{TOTAL_AMOUNT_LABEL}</span>
+                            <div className="flex min-h-11 items-center text-right font-bold tabular-nums text-[#111827] xl:justify-end max-xl:min-h-0">
+                              {active && total !== null ? total.toFixed(3) : <span className="font-normal text-[#6B7280]">—</span>}
+                            </div>
+                          </td>
+                        )}
+
+                        <td className={`${cell} max-xl:col-span-2 sm:max-xl:col-span-2`}>
+                          <label className="block">
+                            <span className={mobileLabel}>Notes</span>
+                            <textarea
+                              name={`req_part_notes_${i}`}
+                              aria-label={`Notes for material ${i + 1}`}
+                              rows={textRows(row.notes, 18)}
+                              value={row.notes}
+                              onChange={(e) => updateRow(i, { notes: e.target.value })}
+                              placeholder="Optional"
+                              className={`${ctrl} ${GROWING_TEXT} min-w-0 border-[#D1D5DB]`}
+                            />
                           </label>
+                        </td>
+
+                        <td className={`${cell} text-center max-xl:hidden`}>
+                          {canRemove && confirmRemoveRow !== i ? removeButton : null}
                         </td>
                       </tr>
 
                       {/* Confirm removing a line that already has a material. */}
                       {confirmRemoveRow === i && (
-                        <tr className="max-lg:block">
-                          <td colSpan={7} className="border-x border-b border-[#E5E7EB] bg-[#FFFBEB] px-3 py-2 max-lg:block max-lg:rounded-lg max-lg:border">
-                            <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-amber-900">
+                        <tr className="max-xl:block">
+                          <td colSpan={materialColumns} className="border-x border-b border-[#D1D5DB] bg-[#FFFBEB] px-3 py-2 max-xl:block max-xl:rounded-lg max-xl:border">
+                            <div role="alert" className="flex flex-wrap items-center gap-2 text-[15px] text-amber-900">
                               <span className="font-semibold">Remove &quot;{row.description.trim()}&quot; from this Job Card?</span>
                               <button
                                 type="button"
@@ -2492,9 +2692,9 @@ function WizardBody({
 
                       {/* Problem with this line, right under it. */}
                       {rowError && (
-                        <tr className="max-lg:block">
-                          <td colSpan={7} className="border-x border-b border-[#E5E7EB] bg-[#FEF2F2] px-3 py-2 max-lg:block max-lg:border-0 max-lg:bg-transparent max-lg:px-1">
-                            <p role="alert" className="text-sm font-semibold text-[#DC2626]">
+                        <tr className="max-xl:block">
+                          <td colSpan={materialColumns} className="border-x border-b border-[#D1D5DB] bg-[#FEF2F2] px-3 py-2 max-xl:block max-xl:border-0 max-xl:bg-transparent max-xl:px-1">
+                            <p role="alert" className="text-[15px] font-semibold text-[#DC2626]">
                               {rowError}
                             </p>
                           </td>
@@ -2502,10 +2702,10 @@ function WizardBody({
                       )}
 
                       {/* Typed but not chosen: offer the two ways forward. */}
-                      {hasName && !linked && !manual && !row.showSuggestions && (
-                        <tr className="max-lg:block">
-                          <td colSpan={7} className="border-x border-b border-[#E5E7EB] bg-[#FFFBEB] px-3 py-2 max-lg:block max-lg:rounded-lg max-lg:border">
-                            <div className="flex flex-wrap items-center gap-2 text-sm text-amber-900">
+                      {hasName && !active && !row.showSuggestions && (
+                        <tr className="max-xl:block">
+                          <td colSpan={materialColumns} className="border-x border-b border-[#D1D5DB] bg-[#FFFBEB] px-3 py-2 max-xl:block max-xl:rounded-lg max-xl:border">
+                            <div className="flex flex-wrap items-center gap-2 text-[15px] text-amber-900">
                               <span>Choose it from the Inventory list, add it to Inventory first, or enter it manually.</span>
                               <button
                                 type="button"
@@ -2527,7 +2727,7 @@ function WizardBody({
                                 onClick={() => switchToManualEntry(i)}
                                 className="focus-ring inline-flex min-h-11 items-center rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50"
                               >
-                                Use manual entry
+                                Enter manually
                               </button>
                             </div>
                           </td>
@@ -2539,26 +2739,33 @@ function WizardBody({
               </tbody>
             </table>
 
-            {/* Estimated Material Cost — cost-permitted viewers only, summed
-                over selected rows that have a known cost; planning only. */}
-            {canViewCosts && (() => {
-              const describedRows = partRows.slice(0, numPartRows).filter((r) => r.materialKey !== null);
+            {/* Estimated Material Cost — users who may enter prices; the sum of
+                the lines with a price. Never an actual cost. */}
+            {canEnterPrices && (() => {
+              const describedRows = partRows
+                .slice(0, numPartRows)
+                .filter((r) => r.description.trim() && (r.materialKey !== null || r.entryType === "manual"));
               if (describedRows.length === 0) return null;
-              const lineTotals = describedRows.map(rowEstimatedTotal);
-              const pricedTotals = lineTotals.filter((t): t is number => t !== null);
-              const hasUnpriced = lineTotals.some((t) => t === null);
+              const pricedTotals = describedRows.map(rowEstimatedTotal).filter((t): t is number => t !== null);
+              const missing = describedRows.filter((r) => rowUnitCost(r) === null).length;
               const estimatedMaterialCost = pricedTotals.reduce((sum, t) => sum + t, 0);
               return (
-                <div className="mt-3 rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2">
-                  <p className="text-sm font-bold text-[#111827]">
-                    Estimated Material Cost (planning only):{" "}
-                    {pricedTotals.length > 0 ? `${estimatedMaterialCost.toFixed(3)} KWD` : "Not available"}
-                  </p>
-                  {hasUnpriced && pricedTotals.length > 0 && (
-                    <p className="mt-0.5 text-xs text-amber-700">
-                      Some material lines do not have cost. Estimated total excludes unpriced lines.
+                <div data-materials-summary className="mt-4 rounded-md border border-[#D1D5DB] bg-white">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                    <p className={`text-[15px] font-semibold ${missing > 0 ? "text-amber-700" : "text-transparent"}`} aria-live="polite">
+                      {missing > 0 ? `Price not entered for ${missing} material${missing === 1 ? "" : "s"}.` : "."}
                     </p>
-                  )}
+                    <div className="ml-auto text-right">
+                      <p className="text-sm font-semibold text-[#4B5563]">Estimated Material Cost</p>
+                      <p className="text-2xl font-black tabular-nums text-[#111827]">
+                        {pricedTotals.length > 0 ? `${estimatedMaterialCost.toFixed(3)} KWD` : "Not available"}
+                      </p>
+                      {missing > 0 && pricedTotals.length > 0 && <p className="text-sm text-amber-700">Not complete — some prices are missing</p>}
+                    </div>
+                  </div>
+                  <p className="border-t border-[#E5E7EB] bg-[#F9FAFB] px-4 py-2.5 text-[15px] text-[#4B5563]">
+                    The Manager will confirm the final material prices before closing the Job Card.
+                  </p>
                 </div>
               );
             })()}
@@ -2567,22 +2774,6 @@ function WizardBody({
             <div data-field="required_parts" tabIndex={-1}>
               <FieldError message={errors.required_parts} />
             </div>
-
-            {numPartRows < MAX_PART_ROWS ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setNumPartRows((n) => n + 1);
-                  setDirty(true);
-                }}
-                className="focus-ring mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#ED1C24] bg-white px-4 text-sm font-bold text-[#ED1C24] hover:bg-red-50"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Add Material
-              </button>
-            ) : (
-              <p className="mt-3 text-sm text-[#6B7280]">Up to {MAX_PART_ROWS} materials per Job Card.</p>
-            )}
           </WizardCard>
         </div>
 
@@ -2693,6 +2884,9 @@ function WizardBody({
                   ) : assignment.type === "INTERNAL_TEAM" ? (
                     <>
                       <ReviewRow label="Supervisor" value={activeWorkers.find((w) => w.id === assignment.supervisorId)?.name ?? "None"} />
+                      {assignment.supervisorId ? (
+                        <ReviewRow label="Supervisor's Involvement" value={supervisorInvolvementReview(assignment, fields.job_card_start_date)} />
+                      ) : null}
                       <ReviewRow
                         label="Technicians"
                         value={activeWorkers.filter((w) => assignment.technicianIds.includes(w.id)).map((w) => w.name).join(", ") || "None"}
@@ -2763,6 +2957,7 @@ function WizardBody({
                               {p.qty} {p.unit}
                               {p.notes.trim() ? <> · {p.notes.trim()}</> : null}
                             </p>
+                            {canEnterPrices && <ReviewUnitCost row={p} />}
                           </li>
                         );
                       }
@@ -2785,6 +2980,7 @@ function WizardBody({
                             )}
                             {availability?.kind === "available" && <span className="font-semibold text-green-700"> · Enough in store</span>}
                           </p>
+                          {canEnterPrices && <ReviewUnitCost row={p} />}
                         </li>
                       );
                     })}
@@ -2824,7 +3020,7 @@ function WizardBody({
         </div>
 
         {/* Footer — sticky, non-scrolling, always-visible action buttons */}
-        <div className="shrink-0 border-t border-[#E5E7EB] px-4 py-3 sm:px-8 sm:py-4">
+        <div className="shrink-0 border-t border-[#E5E7EB] px-4 py-3 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
             <div className="flex items-center gap-2">
               <button
@@ -3208,6 +3404,9 @@ function WizardCreatedPopup({
     if ((requested.assignment && jobCard.assignedTeam.length === 0) || warnings?.assignmentFailed) {
       missing.push("Workers were not assigned. Assign them from the Job Card.");
     }
+    if (warnings?.supervisorTimeFailed) {
+      missing.push("The Supervisor's working time was not saved. Enter it from the Job Card with Enter Time Manually.");
+    }
     if ((requested.materials > 0 && jobCard.materialsRequests.length === 0) || warnings?.materialsRequestFailed) {
       missing.push(
         `The ${jobCard.requiredMaterialsCount} required material line(s) are saved, but no Materials Request was created. Use "Request Materials" from the Job Card.`
@@ -3242,16 +3441,116 @@ function WizardCreatedPopup({
 // Optional Work Assignment During Job Card Creation Unit 7C, Task 3.
 // Simplify Assignment Picker Unit 7D, Task 1: Supervisor uses the same
 // searchable picker as Technicians/Helpers (capped to one selection).
+// The Supervisor's work date: as typed, else the Job Card Start Date, else today (Kuwait).
+function supervisorWorkDateOf(assignment: WizardAssignmentState, jobCardStartDate: string): string {
+  return assignment.supervisorWorkDate || jobCardStartDate || currentKuwaitInputValue().slice(0, 10);
+}
+
+function supervisorInvolvementReview(assignment: WizardAssignmentState, jobCardStartDate: string): string {
+  if (assignment.supervisorInvolvement === "supervision_only") return `${SUPERVISION_ONLY_LABEL} — no working hours recorded`;
+  if (assignment.supervisorInvolvement !== "worked") return "Not chosen";
+  const time = checkSupervisorTime(assignment.supervisorHours, assignment.supervisorMinutes);
+  if (!time.ok) return `${WORKED_LABEL} — check the time`;
+  if (time.minutes === null) return `${WORKED_LABEL} — actual time to be recorded later`;
+  return `${WORKED_LABEL} — ${time.text} on ${formatJobCardDate(supervisorWorkDateOf(assignment, jobCardStartDate))}`;
+}
+
+// Step 3 — Supervisor's Involvement and the optional Actual Working Time.
+function SupervisorInvolvementFields({
+  assignment,
+  updateAssignment,
+  defaultWorkDate,
+}: {
+  assignment: WizardAssignmentState;
+  updateAssignment: (patch: Partial<WizardAssignmentState>) => void;
+  defaultWorkDate: string;
+}) {
+  const time = checkSupervisorTime(assignment.supervisorHours, assignment.supervisorMinutes);
+  const worked = assignment.supervisorInvolvement === "worked";
+  const workDate = assignment.supervisorWorkDate || defaultWorkDate;
+  return (
+    <>
+      <input type="hidden" name="assign_supervisor_involvement" value={assignment.supervisorInvolvement} />
+      {worked ? (
+        <>
+          <input type="hidden" name="assign_supervisor_hours" value={assignment.supervisorHours} />
+          <input type="hidden" name="assign_supervisor_minutes" value={assignment.supervisorMinutes} />
+          <input type="hidden" name="assign_supervisor_work_date" value={workDate} />
+        </>
+      ) : null}
+      <SupervisorInvolvementChoice
+        name="wizard-supervisor-involvement"
+        value={assignment.supervisorInvolvement || null}
+        onChange={(value) => updateAssignment({ supervisorInvolvement: value })}
+      >
+        <div className="rounded-md border border-[#E5E7EB] bg-white p-3">
+          <p className="text-sm font-bold text-[#111827]">Actual Working Time <span className="font-normal text-[#6B7280]">(optional)</span></p>
+          <p className="mb-2 text-xs text-[#4B5563]">Leave empty if not known now — it can be recorded later from the Job Card with Enter Time Manually.</p>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]">
+            <label className="col-span-2 block sm:col-span-1">
+              <span className="mb-1 block text-xs font-semibold text-[#374151]">Work date</span>
+              <input
+                type="date"
+                value={workDate}
+                max={currentKuwaitInputValue().slice(0, 10)}
+                onChange={(e) => updateAssignment({ supervisorWorkDate: e.target.value })}
+                className={inp}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-[#374151]">Hours</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                aria-label="Supervisor's working hours"
+                value={assignment.supervisorHours}
+                onChange={(e) => updateAssignment({ supervisorHours: e.target.value })}
+                placeholder="0"
+                className={`${inp} text-right`}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-[#374151]">Minutes</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                aria-label="Supervisor's working minutes"
+                value={assignment.supervisorMinutes}
+                onChange={(e) => updateAssignment({ supervisorMinutes: e.target.value })}
+                placeholder="0"
+                className={`${inp} text-right`}
+              />
+            </label>
+          </div>
+          <p className="mt-2 text-sm text-[#111827]" aria-live="polite">
+            {!time.ok ? (
+              <span className="font-semibold text-red-700">{time.message}</span>
+            ) : time.minutes === null ? (
+              <span className="text-[#4B5563]">No time entered — to be recorded later.</span>
+            ) : (
+              <>Actual working time: <strong>{time.text}</strong></>
+            )}
+          </p>
+        </div>
+      </SupervisorInvolvementChoice>
+    </>
+  );
+}
+
 function InternalTeamWizardFields({
   assignment,
   updateAssignment,
   activeWorkers,
   workerTeam,
+  defaultWorkDate,
 }: {
   assignment: WizardAssignmentState;
   updateAssignment: (patch: Partial<WizardAssignmentState>) => void;
   activeWorkers: WorkerProfileRow[];
   workerTeam: string;
+  defaultWorkDate: string;
 }) {
   const supervisors = activeWorkers.filter((w) => w.worker_type === "Supervisor");
   const technicians = activeWorkers.filter((w) => w.worker_type === "Technician");
@@ -3273,9 +3572,13 @@ function InternalTeamWizardFields({
     ...assignment.technicianIds,
     ...assignment.helperIds,
   ];
+  // A Supervision Only Supervisor has no worker-hour estimate.
+  const supervisionOnlyId = assignment.supervisorInvolvement === "supervision_only" ? assignment.supervisorId : "";
   const selectedWorkers = selectedIds
+    .filter((id) => id !== supervisionOnlyId)
     .map((id) => activeWorkers.find((w) => w.id === id))
     .filter((w): w is WorkerProfileRow => Boolean(w));
+  const postedEstimates = Object.fromEntries(Object.entries(assignment.workerEstimates).filter(([id]) => id !== supervisionOnlyId));
 
   return (
     <div className="space-y-5">
@@ -3290,13 +3593,23 @@ function InternalTeamWizardFields({
           fieldName="assign_supervisor_id"
           workers={supervisors}
           selectedIds={assignment.supervisorId ? [assignment.supervisorId] : []}
-          onChange={(ids) => updateAssignment({ supervisorId: ids[0] ?? "" })}
+          onChange={(ids) =>
+            updateAssignment(
+              (ids[0] ?? "") === assignment.supervisorId
+                ? { supervisorId: ids[0] ?? "" }
+                : { supervisorId: ids[0] ?? "", supervisorInvolvement: "", supervisorHours: "", supervisorMinutes: "", supervisorWorkDate: "" }
+            )
+          }
           multiple={false}
           emptyMessage="No supervisors are set up."
           preferredSkillCategory={workerTeam}
         />
         <p className={helpCls}>One supervisor. The same supervisor can look after several Job Cards at the same time.</p>
       </div>
+
+      {assignment.supervisorId ? (
+        <SupervisorInvolvementFields assignment={assignment} updateAssignment={updateAssignment} defaultWorkDate={defaultWorkDate} />
+      ) : null}
 
       <WorkerPickerField
         label="Technicians"
@@ -3334,7 +3647,7 @@ function InternalTeamWizardFields({
       {/* Estimated Work Hours for Job Cards and Workers Unit 10G.13, Task 2:
           one JSON hidden field carries the whole { workerId: hours } map —
           see parseWorkerEstimates in lib/work-orders/job-card-form.ts. */}
-      <input type="hidden" name="assign_worker_estimates" value={JSON.stringify(assignment.workerEstimates)} />
+      <input type="hidden" name="assign_worker_estimates" value={JSON.stringify(postedEstimates)} />
 
       <label className="block">
         <FieldLabel label="Notes for the team" hint="Optional" />
@@ -3616,10 +3929,10 @@ function WizardCard({
   children: React.ReactNode;
 }) {
   return (
-    <div className="rounded-lg border border-[#E5E7EB] bg-white p-5 shadow-sm">
-      <div className="mb-5 border-b border-[#E5E7EB] pb-4">
+    <div className="rounded-lg border border-[#E5E7EB] bg-white p-4 sm:p-5">
+      <div className="mb-4 border-b border-[#E5E7EB] pb-3">
         <h2 className="text-lg font-bold text-[#111827]">{title}</h2>
-        {description && <p className="mt-1 text-sm leading-relaxed text-[#4B5563]">{description}</p>}
+        {description && <p className="mt-1 text-[15px] leading-relaxed text-[#4B5563]">{description}</p>}
       </div>
       {children}
     </div>

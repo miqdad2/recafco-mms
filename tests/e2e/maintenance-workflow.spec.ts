@@ -96,7 +96,7 @@ test.describe("RECAFCO MMS full workflow", () => {
     });
 
     await test.step("Step 4 — Required Materials", async () => {
-      const descInput = wizard.locator('input[name="req_part_description_0"]');
+      const descInput = wizard.locator('[name="req_part_description_0"]');
       await descInput.fill(FIXTURE_MATERIAL_NAME);
       const suggestion = wizard.getByRole("option", { name: new RegExp(FIXTURE_MATERIAL_NAME, "i") }).first();
       await expect(suggestion).toBeVisible({ timeout: 10_000 });

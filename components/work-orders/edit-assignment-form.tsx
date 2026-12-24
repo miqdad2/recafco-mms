@@ -7,6 +7,8 @@ import { AlertCircle, AlertTriangle, Loader2, Lock, Search, X } from "lucide-rea
 import { saveInternalTeamRosterAction, type InternalTeamRosterState } from "@/app/actions/work-order-roster";
 import { assignTechniciansModalAction, type AssignModalState } from "@/app/actions/workflow";
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
+import { SupervisorInvolvementChoice } from "@/components/work-orders/supervisor-involvement-choice";
+import { parseSupervisorInvolvement, SUPERVISION_ONLY_LABEL, type SupervisorInvolvement } from "@/lib/work-orders/supervisor-involvement";
 import { dispatchActionToast } from "@/lib/action-messages";
 import {
   initialAssignmentTab,
@@ -299,6 +301,19 @@ export function EditAssignmentForm({
   // Starts with the saved notes: the roster save writes this text to every
   // worker kept, so an empty box would erase them.
   const [notes, setNotes] = useState(() => roster.find((r) => r.notes)?.notes ?? "");
+  const [estimateText, setEstimateText] = useState<Record<string, string>>(() =>
+    Object.fromEntries(roster.filter((r) => r.estimated_hours !== null).map((r) => [r.worker_id, String(r.estimated_hours)]))
+  );
+
+  // Supervisor's Involvement, per Supervisor picked (switching back to the
+  // saved Supervisor shows their saved value again). A newly picked Supervisor
+  // needs a choice; a saved one with none stated (older Job Cards) may stay so.
+  const [involvementById, setInvolvementById] = useState<Record<string, SupervisorInvolvement | null>>(() =>
+    savedSupervisor ? { [savedSupervisor.worker_id]: parseSupervisorInvolvement(savedSupervisor.supervisor_involvement) } : {}
+  );
+  const involvement = supervisorId ? (involvementById[supervisorId] ?? null) : null;
+  const involvementMissing = Boolean(supervisorId) && supervisorId !== savedSupervisor?.worker_id && involvement === null;
+  const supervisorHasTime = Boolean(supervisorId) && supervisorId === savedSupervisor?.worker_id && savedSupervisor.total_minutes > 0;
 
   // Changing a list through a Remove button fires no change event.
   function changeTechnicians(ids: string[]) { setTechnicianIds(ids); modal?.markDirty(); }
@@ -325,8 +340,27 @@ export function EditAssignmentForm({
   const supervisorOptions = pickerWorkers("Supervisor", "Supervisor");
   const selectedIds = [...(supervisorId ? [supervisorId] : []), ...technicianIds, ...helperIds];
   const leaving = workersBeingRemoved(roster, selectedIds) as EditAssignmentRosterRow[];
-  // Resubmitted unchanged so saving never wipes an estimate set earlier.
-  const estimates = Object.fromEntries(roster.filter((r) => r.estimated_hours !== null).map((r) => [r.worker_id, r.estimated_hours]));
+  // Each selected worker's estimated hours, editable here (blank = not
+  // estimated). A finished worker's estimate is kept as it is: the roster
+  // save does not change finished assignments. Total Estimated Worker Hours
+  // is their sum (lib/work-orders/estimated-hours.ts).
+  const estimateProblem = (text: string) => {
+    if (!text.trim()) return null;
+    const n = Number(text);
+    return Number.isFinite(n) && n >= 0 && n <= 10000 ? null : "Enter hours as a number, for example 2 or 1.5.";
+  };
+  // A Supervision Only Supervisor has no worker-hour estimate.
+  const estimateIds = selectedIds.filter((id) => !(id === supervisorId && involvement === "supervision_only"));
+  const estimates = Object.fromEntries(
+    estimateIds
+      .map((id) => [id, (estimateText[id] ?? "").trim()] as const)
+      .filter(([, text]) => text !== "" && estimateProblem(text) === null)
+      .map(([id, text]) => [id, Number(text)])
+  );
+  const estimateTotal = Math.round(Object.values(estimates).reduce((sum, h) => sum + h, 0) * 100) / 100;
+  const hasEstimateProblem = estimateIds.some((id) => estimateProblem(estimateText[id] ?? "") !== null);
+  const nameOf = (id: string) => roster.find((r) => r.worker_id === id)?.name ?? workers.find((w) => w.id === id)?.name ?? "Worker";
+  const roleOf = (id: string) => (id === supervisorId ? "Supervisor" : technicianIds.includes(id) ? "Technician" : "Helper / Labor");
 
   const activeFormId = `edit-assignment-${tab}`;
   const replacesRecord =
@@ -369,6 +403,7 @@ export function EditAssignmentForm({
         <input type="hidden" name="roster_notes" value={notes} />
         <input type="hidden" name="roster_worker_estimates" value={JSON.stringify(estimates)} />
         <input type="hidden" name="supervisor_id" value={supervisorId} />
+        {involvement ? <input type="hidden" name="supervisor_involvement" value={involvement} /> : null}
         {technicianIds.map((id) => <input key={id} type="hidden" name="technician_ids" value={id} />)}
         {helperIds.map((id) => <input key={id} type="hidden" name="helper_ids" value={id} />)}
 
@@ -391,6 +426,22 @@ export function EditAssignmentForm({
           {supervisorLocked ? <p className="mt-1 text-xs text-[#6B7280]">Cannot be changed: {supervisorLocked.toLowerCase()}.</p> : null}
         </div>
 
+        {supervisorId ? (
+          <SupervisorInvolvementChoice
+            name="edit-supervisor-involvement"
+            value={involvement}
+            disabled={saving}
+            supervisionOnlyBlockedReason={supervisorHasTime ? "Working time is already recorded for this Supervisor. Correct the recorded time first." : null}
+            error={involvementMissing ? "Choose the Supervisor's involvement." : null}
+            onChange={(value) => {
+              setInvolvementById((prev) => ({ ...prev, [supervisorId]: value }));
+              modal?.markDirty();
+            }}
+          >
+            <p className="text-xs text-[#4B5563]">Record the Supervisor&apos;s actual working time with Enter Time Manually in Work Time Tracking after saving.</p>
+          </SupervisorInvolvementChoice>
+        ) : null}
+
         <div className="grid gap-5 lg:grid-cols-2">
           <WorkerPicker title="Technicians" noun="technicians" workers={pickerWorkers("Technician", "Technician")} selected={technicianIds} onChange={changeTechnicians} disabled={saving} />
           <WorkerPicker title="Helpers / Labor" noun="helpers" workers={pickerWorkers("Helper/Labor", "Helper/Labor")} selected={helperIds} onChange={changeHelpers} disabled={saving} />
@@ -401,6 +452,51 @@ export function EditAssignmentForm({
             <Lock className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
             Workers with a lock have work recorded on this Job Card, so they stay on it. Their timers and hours are not changed.
           </p>
+        ) : null}
+
+        {selectedIds.length ? (
+          <div>
+            <p className={lbl}>Estimated hours for each person (optional)</p>
+            <p className="mb-2 text-xs text-[#6B7280]">About how many hours each person will work on this job. Leave empty if not known.</p>
+            <ul className="divide-y divide-[#F3F4F6] rounded-md border border-[#E5E7EB]">
+              {selectedIds.map((id) => {
+                const finished = roster.find((r) => r.worker_id === id)?.lock === "Finished";
+                const supervisionOnly = id === supervisorId && involvement === "supervision_only";
+                const problem = estimateProblem(estimateText[id] ?? "");
+                return (
+                  <li key={id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                    <span className="min-w-0 text-sm font-semibold text-[#111827]">
+                      {nameOf(id)} <span className="font-normal text-[#6B7280]">· {roleOf(id)}</span>
+                      {finished ? <span className="block text-xs font-normal text-[#6B7280]">Work finished — estimate kept</span> : null}
+                      {problem ? <span className="block text-xs font-normal text-red-700">{problem}</span> : null}
+                    </span>
+                    {supervisionOnly ? (
+                      <span className="shrink-0 text-sm text-[#4B5563]">{SUPERVISION_ONLY_LABEL} — no hours</span>
+                    ) : (
+                    <label className="flex shrink-0 items-center gap-2 text-sm text-[#4B5563]">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        autoComplete="off"
+                        aria-label={`Estimated hours for ${nameOf(id)}`}
+                        value={estimateText[id] ?? ""}
+                        onChange={(e) => {
+                          setEstimateText((prev) => ({ ...prev, [id]: e.target.value }));
+                          modal?.markDirty();
+                        }}
+                        disabled={saving || finished}
+                        placeholder="—"
+                        className={`${inp} w-24 text-right ${problem ? "border-red-400" : ""}`}
+                      />
+                      hours
+                    </label>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-2 text-sm font-bold text-[#111827]">Total Estimated Worker Hours: {estimateTotal} h</p>
+          </div>
         ) : null}
 
         <div>
@@ -447,7 +543,7 @@ export function EditAssignmentForm({
           <button
             type="submit"
             form={activeFormId}
-            disabled={saving}
+            disabled={saving || (tab === "internal" && (hasEstimateProblem || involvementMissing))}
             className="focus-ring inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-[#ED1C24] px-6 text-sm font-bold text-white hover:bg-red-700 disabled:opacity-60"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}

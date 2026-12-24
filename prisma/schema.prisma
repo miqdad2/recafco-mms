@@ -1258,6 +1258,15 @@ model WorkOrderRequiredPart {
   // (typed material / outside service; no Inventory identity). See the
   // 20261128000000 migration.
   entry_type             String      @default("inventory")
+  // Migration 20261224000000: planning price typed on the New Job Card (KWD
+  // per unit_of_measure; NULL = not entered, 0 = deliberate zero) — never an
+  // actual cost. confirmed_* = the actual cost a Manager confirmed for a
+  // MANUAL line (inventory lines are priced by their ISSUED movements).
+  // cost_confirmed_by references profiles(id) in SQL.
+  estimated_unit_cost    Decimal?    @db.Decimal(12, 3)
+  confirmed_unit_cost    Decimal?    @db.Decimal(12, 3)
+  cost_confirmed_by      String?     @db.Uuid
+  cost_confirmed_at      DateTime?   @db.Timestamptz(6)
   work_orders            work_orders @relation(fields: [work_order_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   parts                  parts?      @relation(fields: [part_id], references: [id], onUpdate: NoAction)
   confirmed_by_profile   profiles?   @relation(fields: [confirmed_by], references: [id], onUpdate: NoAction)
@@ -1481,6 +1490,11 @@ model WorkOrderWorkerAssignment {
   // (lib/backend/work-orders/worker-roster.ts). Never read by session
   // start/pause/stop/correction or hourly_rate_snapshot logic.
   estimated_hours      Decimal? @db.Decimal(12, 2)
+  // Supervisor's Involvement (migration 20261226000000): 'supervision_only'
+  // | 'worked' on a Supervisor row; NULL = not stated (every assignment made
+  // before this field keeps its old behaviour). Rules:
+  // lib/work-orders/supervisor-involvement.ts.
+  supervisor_involvement String?
   created_at           DateTime @default(now()) @db.Timestamptz(6)
   updated_at           DateTime @default(now()) @db.Timestamptz(6)
 
@@ -1934,6 +1948,30 @@ model attachment_uploads {
   actor       profiles @relation(fields: [actor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([batch_id])
+}
+
+// ─── Job Card material price changes (migration 20261224000000) ────────────
+// One row per Closure Review price change (issue movement or manual line):
+// previous and new unit cost, reason, who and when. Append-only. Foreign keys
+// (work_orders, work_order_required_parts SET NULL, offline_inventory_movements,
+// profiles) and check constraints exist in SQL.
+model job_card_material_cost_changes {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  work_order_id        String   @db.Uuid
+  required_part_id     String?  @db.Uuid
+  movement_id          String?  @db.Uuid
+  change_kind          String
+  material_description String
+  quantity             Decimal  @db.Decimal(12, 3)
+  unit                 String
+  previous_unit_cost   Decimal? @db.Decimal(14, 6)
+  previous_source      String?
+  new_unit_cost        Decimal  @db.Decimal(12, 3)
+  reason               String?
+  changed_by           String   @db.Uuid
+  changed_at           DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([work_order_id, changed_at(sort: Desc)], map: "idx_jcmcc_work_order")
 }
 
 // Asset expiry reminders (migration 20261225000000): one row per subject,

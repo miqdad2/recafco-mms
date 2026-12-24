@@ -198,7 +198,7 @@ describe("Manager Working Hours (disposable DB)", () => {
     await set(manager, a.assignmentId, 0, [{ sessionId: p.id, minutes: 120, expectedMinutes: 0 }]);
     assert.equal((await prisma.workOrderWorkSession.findUniqueOrThrow({ where: { id: p.id } })).duration_minutes, 120);
 
-    await assert.rejects(service.approveJobCardClosure(manager, wo.id, undefined, { expectedTimeFingerprint: opened }), /working hours have changed/);
+    await assert.rejects(service.approveJobCardClosure(manager, wo.id, undefined, { expectedTimeFingerprint: opened }), /working hours or material costs have changed/);
     assert.equal((await prisma.work_orders.findUniqueOrThrow({ where: { id: wo.id } })).status, "Closure Requested");
     const fresh = await hours.getWorkTimeFingerprint(prisma, wo.id);
     await service.approveJobCardClosure(manager, wo.id, undefined, { expectedTimeFingerprint: fresh });

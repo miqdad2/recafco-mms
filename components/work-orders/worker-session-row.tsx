@@ -31,6 +31,7 @@ import { HoursReviewNotice } from "@/components/work-orders/hours-review";
 import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
 import { dispatchActionToast } from "@/lib/action-messages";
 import type { WorkerLaborRow } from "@/lib/work-orders/work-session-totals";
+import { isSupervisionOnly, supervisorInvolvementLabel, SUPERVISION_ONLY_LABEL } from "@/lib/work-orders/supervisor-involvement";
 import {
   computeHoursVariance,
   hoursVarianceTone,
@@ -281,6 +282,11 @@ export function WorkerSessionRow({
   const recordedManualMinutes = worker.manual_minutes ?? manualMinutes;
   const hasManualTime = recordedManualMinutes > 0;
   const lifecycleLabel = workerLifecycleLabel(simpleState, recordedManualMinutes);
+  // Supervisor's Involvement: a Supervision Only Supervisor with nothing
+  // recorded gets no time controls (the server refuses new time too) — only
+  // the label. "Worked — time not recorded yet" marks missing time.
+  const supervisionOnly = isSupervisionOnly(worker) && worker.total_minutes === 0 && simpleState === "Not Started" && !hasPeriods;
+  const involvementLabel = supervisorInvolvementLabel(worker);
   // The Manager's original manual time entry (start / stop — ManualTimeEntryModal,
   // addManualTimeEntry, Manager-only on the server), shown as "Enter Time
   // Manually" when the worker is Not Started or Paused (the server refuses it
@@ -307,7 +313,8 @@ export function WorkerSessionRow({
           </p>
           <div className="mt-1 flex flex-wrap gap-1">
             {worker.worker_role === "Supervisor" ? <StatusBadge label="Supervisor" tone="blue" /> : null}
-            <StatusBadge label={lifecycleLabel} tone={lifecycleLabel === "Not Finished" ? "amber" : simpleWorkerStateTone(simpleState)} />
+            {involvementLabel ? <StatusBadge label={involvementLabel} tone={supervisionOnly ? "gray" : "amber"} /> : null}
+            {supervisionOnly ? null : <StatusBadge label={lifecycleLabel} tone={lifecycleLabel === "Not Finished" ? "amber" : simpleWorkerStateTone(simpleState)} />}
             {corrections?.approved ? <StatusBadge label="Time Manually Corrected" tone="blue" /> : null}
             {corrections?.pending ? <StatusBadge label="Correction waiting" tone="amber" /> : null}
             {hasManualTime ? <StatusBadge label="Manual Time Recorded" tone="blue" /> : null}
@@ -342,6 +349,10 @@ export function WorkerSessionRow({
               <p className="text-sm font-bold text-[#111827]">{formatDecimalHours(todayHours)}</p>
             </div>
           )}
+          {supervisionOnly ? (
+            <p className="text-sm text-[#4B5563]">{SUPERVISION_ONLY_LABEL} — supervises the team. No working hours and no labour cost are recorded.</p>
+          ) : (
+          <>
           <div>
             <p className="text-[9px] font-black uppercase tracking-wide text-[#9CA3AF]">Total</p>
             <p className="text-sm font-bold text-[#111827]">{formatDurationMinutes(worker.total_minutes)}</p>
@@ -375,6 +386,8 @@ export function WorkerSessionRow({
               <p className="text-sm font-bold text-[#111827]">{worker.total_amount.toFixed(3)} KWD</p>
             </div>
           )}
+          </>
+          )}
         </div>
 
         {/* Right — main action buttons (Unit 10G.53, Task 3 button rules,
@@ -385,7 +398,7 @@ export function WorkerSessionRow({
               Paused      -> Resume, Finish Work, View Sessions
               Finished    -> read-only, no Resume — just View Sessions */}
         <div className="flex flex-wrap gap-2 sm:max-w-[34rem] sm:items-center sm:justify-end">
-          {canManageSessions && simpleState === "Not Started" ? (
+          {canManageSessions && simpleState === "Not Started" && !supervisionOnly ? (
             <>
               {hasManualTime ? (
                 <>
@@ -542,7 +555,7 @@ export function WorkerSessionRow({
           {/* Manager Working Hours (Manager / Super Admin; the server
               enforces it): set this worker's hours directly, in any state,
               also while closure is requested. Not on a closed Job Card. */}
-          {isManager && canManageSessions ? (
+          {isManager && canManageSessions && !supervisionOnly ? (
             <button type="button" onClick={() => setShowManagerHours(true)} className={btnHours}>
               {hasPeriods ? <Pencil className={timeIcon} aria-hidden /> : <Plus className={timeIcon} aria-hidden />}
               {hasPeriods ? "Edit Hours" : "Add Hours"}

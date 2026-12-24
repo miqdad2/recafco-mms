@@ -44,6 +44,8 @@ export type JobCardCreateWarnings = {
   attachmentsFailed: boolean;
   materialsRequestFailed: boolean;
   assignmentFailed: boolean;
+  // The Supervisor's Actual Working Time entered in Step 3 was not saved.
+  supervisorTimeFailed?: boolean;
 };
 
 export type JobCardFailureCategory =

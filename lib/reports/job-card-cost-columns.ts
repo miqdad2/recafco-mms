@@ -51,7 +51,7 @@ export type JobCardCostColumns = {
   laborNeedsReview: boolean;
   /** Both material sources present: the old material lines are shown but not added. */
   materialNeedsReview: boolean;
-  /** Issued material lines with no known unit cost (left out of the material total). */
+  /** Material lines (issued, or manual / outside service not confirmed) with no known cost (left out of the material total). */
   unpricedMaterialLines: number;
 };
 
@@ -60,7 +60,7 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export const LABOR_REVIEW_NOTE = "Worker time and old labor lines both recorded — old labor lines not added; check for duplicate labor";
 export const MATERIAL_REVIEW_NOTE = "Issued inventory and old material lines both recorded — old material lines not added; check for duplicate material";
-export const UNPRICED_MATERIAL_NOTE = "Some issued material has no known cost and is not included";
+export const UNPRICED_MATERIAL_NOTE = "Some material has no known cost and is not included — the total is incomplete";
 
 export function combineJobCardCostColumns(input: {
   workerLaborHours: number;

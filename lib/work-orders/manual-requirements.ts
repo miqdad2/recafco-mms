@@ -58,7 +58,10 @@ export type ManualRequirementInput = { description: string; quantity: string; un
 
 // ── Edit Job Card: what a posted manual list changes ────────────────────────
 
-export type ManualLine = { description: string; quantity_required: number; unit_of_measure: string; notes: string | null };
+// estimated_unit_cost: the optional Job Card price posted by Edit Job Card
+// (undefined = not posted). Not part of the line comparison below; carried
+// through only for new lines — price changes on kept lines are applied by id.
+export type ManualLine = { description: string; quantity_required: number; unit_of_measure: string; notes: string | null; estimated_unit_cost?: number | null };
 
 function sameLine(a: ManualLine, b: ManualLine): boolean {
   return (
@@ -97,6 +100,7 @@ export function planManualRequirementEdits<T extends ManualLine & { id: string }
   const update: ManualEditPlan<T>["update"] = [];
   for (const p of posted) {
     const line: ManualLine = { description: p.description, quantity_required: p.quantity_required, unit_of_measure: p.unit_of_measure, notes: p.notes ?? null };
+    if (p.estimated_unit_cost !== undefined) line.estimated_unit_cost = p.estimated_unit_cost;
     if (p.id) {
       const before = byId.get(p.id);
       if (before && !sameLine(before, line)) update.push({ id: p.id, line, before });

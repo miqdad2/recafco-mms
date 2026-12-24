@@ -108,6 +108,9 @@ export type WorkerLaborRow = {
   // row is already fetched with no `select` clause in both functions below,
   // so this is a zero-cost passthrough of a column already in memory.
   estimated_hours: number | null;
+  // Supervisor's Involvement (lib/work-orders/supervisor-involvement.ts):
+  // 'supervision_only' | 'worked' on a Supervisor row, null = not stated.
+  supervisor_involvement: string | null;
 };
 
 export type WorkOrderLaborSummary = {
@@ -186,6 +189,7 @@ export async function getWorkOrderLaborSummary(db: DbClient, workOrderId: string
       active_session_id: activeSession?.id ?? null,
       active_session_started_at: activeSession?.started_at.toISOString() ?? null,
       estimated_hours: a.estimated_hours !== null ? Number(a.estimated_hours) : null,
+      supervisor_involvement: a.supervisor_involvement ?? null,
     };
   });
 
@@ -364,6 +368,7 @@ export async function getWorkOrderLaborSummariesBulk(
         skill_category: a.worker_profiles.skill_category,
         sessions_count: rows.length,
         estimated_hours: a.estimated_hours !== null ? Number(a.estimated_hours) : null,
+      supervisor_involvement: a.supervisor_involvement ?? null,
       };
     });
 

@@ -2,6 +2,7 @@ import "server-only";
 
 import type { CurrentUserContext } from "@/lib/auth/context";
 import { AppError } from "@/lib/errors/app-error";
+import { isSupervisionOnly, SUPERVISION_ONLY_NO_TIME } from "@/lib/work-orders/supervisor-involvement";
 import { assertActiveUser, assertBackendPermission } from "@/lib/backend/security/guards";
 import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/shared/transaction";
 import { writeAuditLog } from "@/lib/audit/log";
@@ -156,6 +157,8 @@ export async function startWorkSession(context: CurrentUserContext, input: Start
   const result = await withBackendTransaction(context.userId, async (tx) => {
     const wo = await loadOpenWorkOrder(tx, input.workOrderId);
     const assignment = await loadActiveAssignment(tx, input.workOrderId, input.workerAssignmentId);
+    // Supervision Only: no working time is recorded for this Supervisor.
+    if (isSupervisionOnly(assignment)) throw new AppError(SUPERVISION_ONLY_NO_TIME, { code: "WORKFLOW_ERROR" });
 
     const existingActive = await tx.workOrderWorkSession.findFirst({
       where: { worker_assignment_id: input.workerAssignmentId, status: "Active" },
@@ -435,6 +438,8 @@ export async function addManualTimeEntry(context: CurrentUserContext, input: Man
   const result = await withBackendTransaction(context.userId, async (tx) => {
     const wo = await loadOpenWorkOrder(tx, input.workOrderId);
     const assignment = await loadActiveAssignment(tx, input.workOrderId, input.workerAssignmentId);
+    // Supervision Only: no working time is recorded for this Supervisor.
+    if (isSupervisionOnly(assignment)) throw new AppError(SUPERVISION_ONLY_NO_TIME, { code: "WORKFLOW_ERROR" });
 
     const existingActive = await tx.workOrderWorkSession.findFirst({
       where: { worker_assignment_id: input.workerAssignmentId, status: "Active" },

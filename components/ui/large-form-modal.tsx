@@ -54,8 +54,9 @@ export function LargeFormModal({
   title: string;
   subtitle?: string;
   // "wide" is for forms built around a multi-column item table (New
-  // Materials Request); every other caller keeps the default width.
-  size?: "default" | "wide";
+  // Materials Request); "review" is a little wider than default (Closure
+  // Review's material table); every other caller keeps the default width.
+  size?: "default" | "review" | "wide";
   // Client callers (already-client parent components, e.g. StoreBalanceView)
   // pass onClose. Server-component parents (e.g. the Materials Requests
   // page) can't hold a callback, so they pass closeHref instead and the
@@ -108,7 +109,7 @@ export function LargeFormModal({
           aria-modal="true"
           aria-labelledby="large-form-modal-heading"
           className={`flex max-h-[90vh] flex-col rounded-xl bg-white shadow-2xl ${
-            size === "wide" ? "w-[min(96vw,1500px)]" : "w-[min(85vw,1250px)]"
+            size === "wide" ? "w-[min(96vw,1500px)]" : size === "review" ? "w-[min(92vw,1360px)]" : "w-[min(85vw,1250px)]"
           }`}
         >
           {/* Header — non-scrolling */}

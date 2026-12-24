@@ -49,6 +49,12 @@ export type JobCardMaterialsModalData = {
   canSetPrices: boolean;
   /** Suggested price per Required Materials line id: the last known unit cost (null = none). */
   suggestedUnitCostByLineId: Record<string, number | null>;
+  /**
+   * The Job Card's estimated unit cost per line id (New Job Card), offered
+   * only when there is no stock price — the user must choose to use it; it is
+   * never applied on its own (null = none). Cost viewers only.
+   */
+  estimatedUnitCostByLineId: Record<string, number | null>;
 };
 
 const ACTIVE_MATERIALS_REQUEST_STATUSES = ["Requested", "Approved", "Waiting Stock", "Partially Issued"];
@@ -87,10 +93,20 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
   const activeRequestRow = wo.parts_requests[0] ?? null;
   const canSetPrices = canViewCosts(context);
   const suggestedUnitCostByLineId: Record<string, number | null> = {};
+  const estimatedUnitCostByLineId: Record<string, number | null> = {};
   if (canSetPrices && fulfillment.length > 0) {
     const keyOf = (f: MaterialFulfillment) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit });
-    const lastCost = await getLastUnitCostsForIdentities(fulfillment.map(keyOf));
+    const [lastCost, estimates] = await Promise.all([
+      getLastUnitCostsForIdentities(fulfillment.map(keyOf)),
+      prisma.workOrderRequiredPart.findMany({
+        where: { id: { in: fulfillment.map((f) => f.id) }, work_order_id: workOrderId },
+        select: { id: true, estimated_unit_cost: true },
+      }),
+    ]);
     for (const f of fulfillment) suggestedUnitCostByLineId[f.id] = lastCost.get(buildBalanceKey(keyOf(f))) ?? null;
+    for (const e of estimates) {
+      estimatedUnitCostByLineId[e.id] = e.estimated_unit_cost !== null && suggestedUnitCostByLineId[e.id] === null ? Number(e.estimated_unit_cost) : null;
+    }
   }
 
   // Unit 10G.14, Task 6 (the confirmed root cause of "both materials need to
@@ -127,6 +143,7 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
     fulfillment,
     canSetPrices,
     suggestedUnitCostByLineId,
+    estimatedUnitCostByLineId,
     // null when there's an active request but every one of its lines is
     // already ready_to_issue/fulfilled — "nothing left that needs
     // receiving" reads the same as "no active request" to the Receive

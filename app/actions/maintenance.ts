@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 
 import { requireAssetManage, requirePermission, requireUser } from "@/lib/auth/context";
-import { ASSET_MANAGE_DENIED_MESSAGE, canManageAssets } from "@/lib/security/permissions";
+import { ASSET_MANAGE_DENIED_MESSAGE, canEnterMaterialRequestPrice, canManageAssets } from "@/lib/security/permissions";
 import { writeAuditLog } from "@/lib/audit/log";
 import { logSystemError } from "@/lib/errors/logging";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
@@ -43,6 +43,7 @@ import {
   type ParsedRequiredPartRow,
 } from "@/lib/work-orders/job-card-form";
 import { MANUAL_AVAILABILITY_STATUS, MANUAL_ENTRY_TYPE, planManualRequirementEdits } from "@/lib/work-orders/manual-requirements";
+import { applyInventoryLineEdits, parsePostedInventoryLines, type ParsedInventoryEdits } from "@/lib/backend/work-orders/job-card-material-edits";
 import { extractBrand, resolveModelAndYear, CODE_TOKEN, NEEDS_REVIEW_LEAF } from "@/lib/assets/asset-excel-mapping";
 import { documentManagedExpiryProblem } from "@/lib/backend/assets/documents";
 
@@ -580,7 +581,16 @@ async function saveJobCardEdit(
   // Manual materials / outside services edited on Edit Job Card (posted only
   // when the form has that section).
   let manualEdits: { posted: boolean; rows: ManualRequirementEdit[] };
+  // Edit Job Card Materials tab: Inventory lines edited in place (ids kept)
+  // and Job Card prices (estimated_unit_cost) — only for users allowed to
+  // enter material prices, checked again here.
+  const canEnterPrices = canEnterMaterialRequestPrice(context);
+  let inventoryEdits: ParsedInventoryEdits;
   try {
+    if (formData.get("manual_req_price_present") === "1" && !canEnterPrices) {
+      return editProblem("You do not have permission to enter material prices.", "materials");
+    }
+    inventoryEdits = await parsePostedInventoryLines(formData, canEnterPrices);
     requiredPartRows = await parseRequiredPartRows(formData);
     // The older required-materials fields carry Inventory lines only; manual
     // lines are edited through their own list (manual_req_*), never here.
@@ -589,7 +599,8 @@ async function saveJobCardEdit(
     }
     manualEdits = parseManualRequirementEdits(formData);
   } catch (error) {
-    if (error instanceof RequiredPartRowError) return editProblem(error.message, null);
+    // Shown on the Materials tab of Edit Job Card.
+    if (error instanceof RequiredPartRowError) return editProblem(error.message, "materials");
     throw error;
   }
   // The whole-number quantity rule applies only when required materials are
@@ -626,7 +637,10 @@ async function saveJobCardEdit(
 
   let data: { id: string; work_order_number: string | null } | null = null;
   // Set inside the transaction callback (a cast so TS doesn't narrow it to null).
-  let refused = null as "not-found" | "not-editable" | "invalid-quantity" | "manual-stale" | null;
+  let refused = null as "not-found" | "not-editable" | "invalid-quantity" | "manual-stale" | "changed-elsewhere" | "materials" | null;
+  let refusedMessage = "";
+  // The Job Card version the form was opened with (updated_at), when posted.
+  const postedVersion = String(formData.get("edit_version") ?? "").trim();
   try {
     // Backend Reliability Fix Unit 1, Task 2: the Job Card update and its
     // line-item replacement (deleteMany old rows + createMany new rows for
@@ -640,7 +654,7 @@ async function saveJobCardEdit(
       await lockJobCardActivity(tx, id);
       const before = await tx.work_orders.findFirst({
         where: { AND: [{ id, deleted_at: null }, visibilityFilter] },
-        select: { status: true, ...JOB_CARD_EDIT_SNAPSHOT_SELECT },
+        select: { status: true, updated_at: true, ...JOB_CARD_EDIT_SNAPSHOT_SELECT },
       });
       if (!before) {
         refused = "not-found";
@@ -648,6 +662,11 @@ async function saveJobCardEdit(
       }
       if (!isJobCardEditable(before.status)) {
         refused = "not-editable";
+        return null;
+      }
+      // Saved by someone else since this form was opened: never overwrite it.
+      if (postedVersion && before.updated_at.toISOString() !== postedVersion) {
+        refused = "changed-elsewhere";
         return null;
       }
 
@@ -685,6 +704,25 @@ async function saveJobCardEdit(
         : null;
       if (manualPlan && manualPlan.unknownIds.length > 0) {
         refused = "manual-stale";
+        return null;
+      }
+      // Inventory lines: every rule is checked before anything is written, so
+      // a refused edit returns here with nothing changed.
+      const oldManualPrice = new Map(oldRequired.filter((r) => r.entry_type === MANUAL_ENTRY_TYPE).map((r) => [r.id, r.estimated_unit_cost !== null ? Number(r.estimated_unit_cost) : null]));
+      const manualPriceUpdates = manualEdits.posted
+        ? manualEdits.rows
+            .filter((r): r is typeof r & { id: string } => r.id !== null && r.estimated_unit_cost !== undefined && oldManualPrice.has(r.id))
+            .filter((r) => {
+              const before = oldManualPrice.get(r.id) ?? null;
+              const next = r.estimated_unit_cost ?? null;
+              return !(before === next || (before !== null && next !== null && Math.abs(before - next) < 0.0005));
+            })
+            .map((r) => ({ id: r.id, description: r.description, previous: oldManualPrice.get(r.id) ?? null, next: r.estimated_unit_cost ?? null }))
+        : [];
+      const inventoryApplied = await applyInventoryLineEdits(tx, context.userId, id, inventoryEdits);
+      if (!inventoryApplied.ok) {
+        refused = "materials";
+        refusedMessage = inventoryApplied.problem;
         return null;
       }
       if (replaceRequired && requiredPartRows.some((row) => !Number.isInteger(row.quantity_required) || row.quantity_required <= 0)) {
@@ -727,8 +765,13 @@ async function saveJobCardEdit(
           entity_type: "work_order",
           entity_id: id,
           summary:
-            changes.length || manualPlan?.changed
-              ? `Edited Job Card ${wo.work_order_number ?? ""}: ${[...changes.map((c) => c.label), ...(manualPlan?.changed ? ["Manual materials / outside services"] : [])].join(", ")}`.slice(0, 500)
+            changes.length || manualPlan?.changed || inventoryApplied.changed || manualPriceUpdates.length
+              ? `Edited Job Card ${wo.work_order_number ?? ""}: ${[
+                  ...changes.map((c) => c.label),
+                  ...(manualPlan?.changed ? ["Manual materials / outside services"] : []),
+                  ...(inventoryApplied.changed ? ["Inventory materials"] : []),
+                  ...(manualPriceUpdates.length ? ["Manual material prices"] : []),
+                ].join(", ")}`.slice(0, 500)
               : `Saved Job Card ${wo.work_order_number ?? ""} (no request details changed)`,
           metadata: {
             status: before.status === "Rejected" ? "Rejected→Under Review" : "(preserved)",
@@ -740,6 +783,8 @@ async function saveJobCardEdit(
               ...(replaceRequired ? ["required_materials"] : []),
               ...(manualPlan?.changed ? ["manual_requirements"] : []),
             ],
+            ...(inventoryApplied.changed ? { inventoryMaterials: inventoryApplied.audit } : {}),
+            ...(manualPriceUpdates.length ? { manualPrices: manualPriceUpdates } : {}),
             ...(manualPlan?.changed
               ? {
                   manualRequirements: {
@@ -768,7 +813,22 @@ async function saveJobCardEdit(
       if (replaceRequired) {
         await tx.workOrderRequiredPart.deleteMany({ where: { work_order_id: id, entry_type: { not: MANUAL_ENTRY_TYPE } } });
         if (requiredPartRows.length) {
-          await tx.workOrderRequiredPart.createMany({ data: requiredPartRows.map((row) => ({ ...row!, work_order_id: id, created_by: context.userId })) });
+          // Estimated unit costs survive the replace: a line keeps the
+          // estimate of the old line for the same material (name + unit),
+          // unless a user allowed to enter prices posted a new one.
+          const canEnterPrices = canEnterMaterialRequestPrice(context);
+          const oldEstimate = (row: { description: string; unit_of_measure: string }) =>
+            oldInventoryRequired.find(
+              (o) => o.estimated_unit_cost !== null && o.description.toLowerCase() === row.description.toLowerCase() && o.unit_of_measure.toLowerCase() === row.unit_of_measure.toLowerCase()
+            )?.estimated_unit_cost ?? null;
+          await tx.workOrderRequiredPart.createMany({
+            data: requiredPartRows.map((row) => ({
+              ...row!,
+              estimated_unit_cost: canEnterPrices && row.estimated_unit_cost != null ? row.estimated_unit_cost : oldEstimate(row),
+              work_order_id: id,
+              created_by: context.userId,
+            })),
+          });
         }
       }
       // Manual materials / outside services: descriptive Job Card lines only —
@@ -809,14 +869,23 @@ async function saveJobCardEdit(
               entered_unit: line.unit_of_measure,
               notes: line.notes,
               availability_status: MANUAL_AVAILABILITY_STATUS,
+              estimated_unit_cost: line.estimated_unit_cost ?? null,
               created_by: context.userId,
             })),
           });
         }
       }
+      // Job Card price on kept manual lines (the plan compares descriptions,
+      // quantities, units and notes only).
+      for (const p of manualPriceUpdates) {
+        await tx.workOrderRequiredPart.updateMany({
+          where: { id: p.id, work_order_id: id, entry_type: MANUAL_ENTRY_TYPE },
+          data: { estimated_unit_cost: p.next, updated_at: new Date() },
+        });
+      }
       // Materials now on the Job Card: a "No Materials Required"
       // confirmation (if any) is superseded, never deleted.
-      if ((replaceRequired && requiredPartRows.length) || (replaceMaterials && materialRows.length) || (manualPlan?.add.length ?? 0) > 0) {
+      if ((replaceRequired && requiredPartRows.length) || (replaceMaterials && materialRows.length) || (manualPlan?.add.length ?? 0) > 0 || inventoryEdits.rows.some((r) => r.id === null)) {
         await supersedeRequirementConfirmation(tx, id, "materials", context.userId, "Materials added on Edit Job Card");
       }
 
@@ -853,6 +922,8 @@ async function saveJobCardEdit(
   if (refused === "not-editable") return { ok: false, redirectTo: `/maintenance/work-orders/${id}?error=not-editable` };
   if (refused === "invalid-quantity") return editProblem(requiredPartQuantityError, null);
   if (refused === "manual-stale") return editProblem("This Job Card's manual materials changed since you opened it. Reload the page and try again.", null);
+  if (refused === "changed-elsewhere") return editProblem("Someone else saved this Job Card after you opened it. Reload the page to see the latest version, then make your changes again.", null);
+  if (refused === "materials") return editProblem(refusedMessage, "materials");
   if (!data) return editProblem("save-failed", null);
 
   // Attachments posted with the edit — a partial or total upload failure

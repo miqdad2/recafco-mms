@@ -25,6 +25,10 @@ export type EditAssignmentRosterRow = RosterEntry & {
   name: string;
   estimated_hours: number | null;
   notes: string | null;
+  // Supervisor's Involvement ('supervision_only' | 'worked' | null = not stated)
+  // and the minutes recorded (Supervision Only is refused once time exists).
+  supervisor_involvement: string | null;
+  total_minutes: number;
 };
 
 export type EditAssignmentCurrent = {

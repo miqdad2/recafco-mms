@@ -43,6 +43,16 @@ export function isManagerRole(context: CurrentUserContext) {
   return context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager";
 }
 
+// Job Card material pricing — who may set or correct a Job Card's ACTUAL
+// material costs in Closure Review (an issue's saved price, or a manual
+// material / outside service's confirmed cost): the closure approvers
+// (Maintenance Manager, Super Admin) who can also see costs. Data Entry only
+// enters estimates (canEnterMaterialRequestPrice) and never changes an
+// actual cost after materials are processed.
+export function canEditJobCardMaterialCosts(context: CurrentUserContext) {
+  return isManagerRole(context) && canViewCosts(context);
+}
+
 // Job Card Level Indirect Cost Correction Unit 10G.72B, Task 2 — "Only
 // Super Admin/System Admin/Maintenance Manager with settings/cost
 // permission can edit" the global Job Card Indirect Cost setting. Super

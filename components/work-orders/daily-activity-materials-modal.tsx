@@ -15,6 +15,8 @@ import { ISSUE_UNIT_PRICE_LABEL, parseIssueUnitPrice } from "@/lib/store/issue-p
 type PriceProps = {
   canSetPrices: boolean;
   suggested: number | null;
+  // Job Card estimate, offered only when there is no stock price (null = none).
+  estimate: number | null;
   value: string;
   onChange: (value: string) => void;
 };
@@ -124,9 +126,20 @@ function MaterialRow({ row, price }: { row: MaterialFulfillment; price?: PricePr
             {priceProblem ??
               (price.suggested !== null
                 ? `Suggested: ${price.suggested.toFixed(3)} KWD (last known price). Leave empty to use it.`
-                : "No price known yet. Leave empty if you don't know it.")}
+                : price.estimate !== null
+                  ? `No stock price yet. Job Card estimate: ${price.estimate.toFixed(3)} KWD — use it only if it is the real price.`
+                  : "No price known yet. Leave empty if you don't know it.")}
           </span>
         </label>
+      ) : null}
+      {showPrice && price && price.suggested === null && price.estimate !== null && price.value.trim() === "" ? (
+        <button
+          type="button"
+          onClick={() => price.onChange(price.estimate!.toFixed(3))}
+          className="focus-ring mt-1 inline-flex min-h-11 items-center rounded-md border border-[#D1D5DB] bg-white px-3 text-xs font-semibold text-[#111827] hover:bg-gray-50 sm:min-h-9"
+        >
+          Use estimate {price.estimate.toFixed(3)} KWD
+        </button>
       ) : null}
     </div>
   );
@@ -233,6 +246,7 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
       ? {
           canSetPrices: true,
           suggested: data.suggestedUnitCostByLineId[row.id] ?? null,
+          estimate: data.estimatedUnitCostByLineId[row.id] ?? null,
           value: prices[row.id] ?? "",
           onChange: (value) => setPrices((current) => ({ ...current, [row.id]: value })),
         }

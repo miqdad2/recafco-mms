@@ -40,7 +40,7 @@ import { getWorkOrderLaborSummariesBulk, type DailyActivityLaborSummary } from "
 import { canRequestTimeCorrection, getWorkTimeSourceSummaries } from "@/lib/backend/work-orders/work-time-corrections";
 import { getJobCardDatesBulk, jobCardTimingFrom } from "@/lib/work-orders/job-card-dates-data";
 import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
-import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
+import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFacts } from "@/lib/work-orders/closure-requirements-data";
 import { canConfirmClosureRequirements } from "@/lib/backend/work-orders/closure-requirements";
 import { ON_TEAM_ASSIGNMENT_STATUSES } from "@/lib/backend/workers/constants";
@@ -484,13 +484,7 @@ export default async function DailyActivityPage({
     // one shared per-worker state check every closure surface in this app
     // uses — see lib/work-orders/closure-readiness.ts.
     const workersClosureCheck = checkWorkersReadyForClosure(
-      teamWorkers.map((w) => ({
-        workerAssignmentId: w.worker_assignment_id,
-        workerName: w.worker_name,
-        assignmentStatus: w.assignment_status,
-        sessionStatus: w.status,
-        manualMinutes: w.manual_minutes,
-      }))
+      teamWorkers.map(workerClosureInput)
     );
 
     const materialsChip = materialsChipFor(

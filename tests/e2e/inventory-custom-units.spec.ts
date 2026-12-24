@@ -156,11 +156,11 @@ test("Job Card: custom-unit materials selected, requested, received and issued",
   await wizard.getByLabel(`Expected hours for ${FIXTURE_WORKER_NAME}`).fill("1");
   await wizard.getByRole("button", { name: "Next" }).click();
 
-  await wizard.locator('input[name="req_part_description_0"]').fill(PACKET);
+  await wizard.locator('[name="req_part_description_0"]').fill(PACKET);
   await wizard.getByRole("option", { name: new RegExp(PACKET) }).first().click();
   await wizard.locator('input[name="req_part_quantity_0"]').fill("2");
   await wizard.getByRole("button", { name: "Add Material" }).click();
-  await wizard.locator('input[name="req_part_description_1"]').fill(SET4);
+  await wizard.locator('[name="req_part_description_1"]').fill(SET4);
   await wizard.getByRole("option", { name: new RegExp(SET4) }).first().click();
   await wizard.locator('input[name="req_part_quantity_1"]').fill("1");
 

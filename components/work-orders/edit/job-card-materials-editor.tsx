@@ -1,0 +1,447 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { Loader2, Lock, Plus, Search, X } from "lucide-react";
+
+import { searchOfflineInventoryMaterialsAction } from "@/app/actions/offline-inventory";
+import { MAX_INVENTORY_EDIT_ROWS } from "@/lib/work-orders/job-card-edit-materials";
+import { MANUAL_DESCRIPTION_MAX, MANUAL_NOTES_MAX, MANUAL_REQUIREMENT_UNITS } from "@/lib/work-orders/manual-requirements";
+import { materialLineTotal, parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
+
+// Edit Job Card — Materials tab. One list for Inventory materials, manual
+// materials and outside services, posted with Save Changes:
+//   * inv_req_*    → lib/backend/work-orders/job-card-material-edits.ts
+//   * manual_req_* → parseManualRequirementEdits (lib/work-orders/job-card-form.ts)
+// Rules shown here are checked again on the server
+// (lib/work-orders/job-card-edit-materials.ts). Nothing here moves stock.
+
+export type EditInventoryLine = {
+  id: string;
+  description: string;
+  partNumber: string | null;
+  quantity: number;
+  unit: string;
+  available: number;
+  issued: number;
+  notes: string;
+  /** Job Card price; undefined when the viewer may not see / enter prices. */
+  price?: number | null;
+  /** A price saved on purpose on an issue (cost viewers only): it is kept and wins over the Job Card price. */
+  actualIssuePrice?: number | null;
+};
+
+export type EditManualLine = {
+  id: string;
+  description: string;
+  quantity: string;
+  unit: string;
+  notes: string;
+  price?: number | null;
+  /** The Manager's confirmed cost (cost viewers only): it wins over the Job Card price. */
+  confirmedPrice?: number | null;
+};
+
+type InvRow = { kind: "inventory"; uid: string; id: string | null; key: string | null; description: string; partNumber: string | null; quantity: string; unit: string; available: number | null; issued: number; notes: string; price: string; actualIssuePrice: number | null };
+type ManRow = { kind: "manual"; uid: string; id: string | null; description: string; quantity: string; unit: string; notes: string; price: string; confirmedPrice: number | null };
+type Row = InvRow | ManRow;
+
+type SearchMatch = Awaited<ReturnType<typeof searchOfflineInventoryMaterialsAction>>[number];
+
+const MAX_MANUAL_ROWS = 8; // MAX_MANUAL_EDIT_ROWS in lib/work-orders/job-card-form.ts
+const priceText = (p: number | null | undefined) => (p === null || p === undefined ? "" : p.toFixed(3));
+const fmtQty = (n: number) => String(Math.round(n * 1000) / 1000);
+const kwd = (n: number) => `${n.toFixed(3)} KWD`;
+const ctrl = "focus-ring min-h-11 w-full rounded-md border border-[#D1D5DB] bg-white px-3 py-2 text-base text-[#111827] disabled:bg-[#F3F4F6] disabled:text-[#6B7280] sm:text-sm";
+const cellLabel = "mb-1 block text-xs font-semibold text-[#4B5563] lg:sr-only";
+
+export function JobCardMaterialsEditor({
+  inventoryLines,
+  manualLines,
+  canEnterPrices,
+  openRequest,
+  detailHref,
+  onDirty,
+}: {
+  inventoryLines: EditInventoryLine[];
+  manualLines: EditManualLine[];
+  canEnterPrices: boolean;
+  openRequest: { number: string | null; status: string; href: string } | null;
+  detailHref: string;
+  onDirty: () => void;
+}) {
+  const uidRef = useRef(0);
+  const nextUid = () => `new-${++uidRef.current}`;
+  const [rows, setRows] = useState<Row[]>(() => [
+    ...inventoryLines.map<InvRow>((l) => ({
+      kind: "inventory", uid: l.id, id: l.id, key: null, description: l.description, partNumber: l.partNumber,
+      quantity: fmtQty(l.quantity), unit: l.unit, available: l.available, issued: l.issued, notes: l.notes,
+      price: priceText(l.price), actualIssuePrice: l.actualIssuePrice ?? null,
+    })),
+    ...manualLines.map<ManRow>((l) => ({
+      kind: "manual", uid: l.id, id: l.id, description: l.description, quantity: l.quantity, unit: l.unit, notes: l.notes,
+      price: priceText(l.price), confirmedPrice: l.confirmedPrice ?? null,
+    })),
+  ]);
+  const listLocked = openRequest !== null;
+
+  const update = (uid: string, patch: Partial<InvRow> & Partial<ManRow>) => {
+    setRows((prev) => prev.map((r) => (r.uid === uid ? ({ ...r, ...patch } as Row) : r)));
+    onDirty();
+  };
+  const remove = (uid: string) => {
+    setRows((prev) => prev.filter((r) => r.uid !== uid));
+    onDirty();
+  };
+  const addManual = (unit: string) => {
+    setRows((prev) => [...prev, { kind: "manual", uid: nextUid(), id: null, description: "", quantity: "1", unit, notes: "", price: "", confirmedPrice: null }]);
+    onDirty();
+  };
+  const addInventory = (m: SearchMatch) => {
+    setRows((prev) => [
+      ...prev,
+      { kind: "inventory", uid: nextUid(), id: null, key: m.key, description: m.display_name, partNumber: m.part_number, quantity: "1", unit: m.unit, available: m.balance, issued: 0, notes: "", price: "", actualIssuePrice: null },
+    ]);
+    onDirty();
+  };
+
+  const inventory = rows.filter((r): r is InvRow => r.kind === "inventory");
+  const manual = rows.filter((r): r is ManRow => r.kind === "manual");
+  const onCardKeys = new Set(inventory.map((r) => r.key).filter(Boolean));
+  const onCardNames = new Set(inventory.map((r) => `${r.description.toLowerCase()}|${r.unit.toLowerCase()}`));
+
+  const totals = useMemo(() => {
+    let sum = 0;
+    let missing = 0;
+    for (const r of rows) {
+      const qty = Number(r.quantity);
+      const parsed = parseMaterialUnitCost(r.price);
+      const total = parsed.ok ? materialLineTotal(qty, parsed.value) : null;
+      if (total === null) missing += 1;
+      else sum += total;
+    }
+    return { sum: Math.round(sum * 1000) / 1000, missing };
+  }, [rows]);
+
+  return (
+    <div className="space-y-4">
+      {/* Posting markers: an absent section is kept as it is on the server. */}
+      <input type="hidden" name="inv_req_present" value="1" />
+      <input type="hidden" name="manual_req_present" value="1" />
+      {canEnterPrices ? (
+        <>
+          <input type="hidden" name="inv_req_price_present" value="1" />
+          <input type="hidden" name="manual_req_price_present" value="1" />
+        </>
+      ) : null}
+
+      {listLocked ? (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Materials Request <strong>{openRequest.number}</strong> ({openRequest.status}) is open for this Job Card. Inventory materials are added, removed or changed in quantity on{" "}
+          <Link href={openRequest.href} className="font-bold underline">the Materials Request</Link>. You can still change prices and notes here.
+        </p>
+      ) : null}
+
+      <div className="rounded-md border border-[#E5E7EB]">
+        <div className="hidden gap-2 bg-[#F9FAFB] px-3 py-2 text-xs font-bold uppercase tracking-wide text-[#6B7280] lg:grid lg:grid-cols-[2rem_minmax(0,2.6fr)_minmax(0,1fr)_5.5rem_7.5rem_6rem_7.5rem_6.5rem_2.75rem]">
+          <span>No.</span>
+          <span>Material Name</span>
+          <span>Part No. / Code</span>
+          <span className="text-right">Quantity</span>
+          <span>Unit</span>
+          <span className="text-right">In Stock</span>
+          <span className="text-right">Unit Price (KWD)</span>
+          <span className="text-right">Total (KWD)</span>
+          <span className="sr-only">Remove</span>
+        </div>
+        {rows.length === 0 ? <p className="px-3 py-4 text-sm text-[#6B7280]">No materials on this Job Card yet.</p> : null}
+        <ol className="divide-y divide-[#F3F4F6]">
+          {rows.map((r, i) => {
+            const qty = Number(r.quantity);
+            const parsedPrice = parseMaterialUnitCost(r.price);
+            const lineTotal = parsedPrice.ok ? materialLineTotal(qty, parsedPrice.value) : null;
+            const issuedLocked = r.kind === "inventory" && r.issued > 1e-9;
+            const qtyLocked = r.kind === "inventory" && (listLocked && r.id !== null);
+            const removeLocked = r.kind === "inventory" && r.id !== null && (issuedLocked || listLocked);
+            const invIndex = r.kind === "inventory" ? inventory.indexOf(r) : -1;
+            const manIndex = r.kind === "manual" ? manual.indexOf(r) : -1;
+            const n = (name: string) => (r.kind === "inventory" ? `inv_req_${name}_${invIndex}` : `manual_req_${name}_${manIndex}`);
+            return (
+              <li key={r.uid} className="grid grid-cols-2 gap-x-3 gap-y-2 px-3 py-3 lg:grid-cols-[2rem_minmax(0,2.6fr)_minmax(0,1fr)_5.5rem_7.5rem_6rem_7.5rem_6.5rem_2.75rem] lg:items-start lg:gap-2">
+                {r.kind === "inventory" ? (
+                  <>
+                    <input type="hidden" name={n("id")} value={r.id ?? ""} />
+                    <input type="hidden" name={n("key")} value={r.key ?? ""} />
+                    <input type="hidden" name={n("description")} value={r.description} />
+                    <input type="hidden" name={n("unit")} value={r.unit} />
+                  </>
+                ) : (
+                  <input type="hidden" name={n("id")} value={r.id ?? ""} />
+                )}
+                <span className="col-span-2 text-sm font-bold text-[#6B7280] lg:col-span-1 lg:pt-3">{i + 1}.</span>
+
+                <div className="col-span-2 min-w-0 lg:col-span-1">
+                  <span className={cellLabel}>Material Name</span>
+                  {r.kind === "inventory" ? (
+                    <div className="lg:pt-2">
+                      <p className="break-words text-sm font-semibold text-[#111827]">{r.description}</p>
+                      <p className="mt-0.5 flex flex-wrap gap-1.5 text-xs">
+                        <span className="rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700">Inventory</span>
+                        {issuedLocked ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 font-semibold text-amber-800">
+                            <Lock className="h-3 w-3" aria-hidden="true" /> Issued {fmtQty(r.issued)} {r.unit}
+                          </span>
+                        ) : null}
+                        {r.id === null ? <span className="rounded bg-green-50 px-1.5 py-0.5 font-semibold text-green-700">New</span> : null}
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        name={n("description")}
+                        value={r.description}
+                        onChange={(e) => update(r.uid, { description: e.target.value })}
+                        maxLength={MANUAL_DESCRIPTION_MAX}
+                        placeholder="e.g. Starter Motor Repairing"
+                        aria-label={`Material or service ${i + 1}`}
+                        className={ctrl}
+                      />
+                      <span className="mt-1 inline-block rounded bg-gray-100 px-1.5 py-0.5 text-xs font-semibold text-[#4B5563]">
+                        {r.unit === "JOB" || r.unit === "SERVICE" ? "Outside service" : "Manual material"} · not from stock
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                <div className="min-w-0">
+                  <span className={cellLabel}>Part No. / Code</span>
+                  <p className="break-words text-sm text-[#4B5563] lg:pt-3">{r.kind === "inventory" ? r.partNumber ?? "—" : "—"}</p>
+                </div>
+
+                <label className="min-w-0">
+                  <span className={cellLabel}>Quantity</span>
+                  <input
+                    name={r.kind === "inventory" ? n("qty") : n("quantity")}
+                    value={r.quantity}
+                    onChange={(e) => update(r.uid, { quantity: e.target.value })}
+                    inputMode="decimal"
+                    autoComplete="off"
+                    readOnly={qtyLocked}
+                    aria-label={`Quantity for ${r.description || `line ${i + 1}`}`}
+                    className={`${ctrl} text-right ${qtyLocked ? "bg-[#F3F4F6] text-[#6B7280]" : ""}`}
+                  />
+                </label>
+
+                <label className="min-w-0">
+                  <span className={cellLabel}>Unit</span>
+                  {r.kind === "inventory" ? (
+                    <p className="text-sm text-[#4B5563] lg:pt-3" title="Inventory materials use their Stock Unit">{r.unit}</p>
+                  ) : (
+                    <select name={n("unit")} value={r.unit} onChange={(e) => update(r.uid, { unit: e.target.value })} aria-label={`Unit for ${r.description || `line ${i + 1}`}`} className={ctrl}>
+                      <option value="">Unit…</option>
+                      {MANUAL_REQUIREMENT_UNITS.map((u) => (
+                        <option key={u} value={u}>{u}</option>
+                      ))}
+                    </select>
+                  )}
+                </label>
+
+                <div className="min-w-0">
+                  <span className={cellLabel}>In Stock</span>
+                  <p className="text-right text-sm text-[#4B5563] lg:pt-3">{r.kind === "inventory" && r.available !== null ? `${fmtQty(r.available)} ${r.unit}` : "—"}</p>
+                </div>
+
+                <label className="min-w-0">
+                  <span className={cellLabel}>Unit Price (KWD)</span>
+                  {canEnterPrices ? (
+                    <input
+                      name={n("price")}
+                      value={r.price}
+                      onChange={(e) => update(r.uid, { price: e.target.value })}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      placeholder="—"
+                      aria-invalid={parsedPrice.ok ? undefined : true}
+                      aria-label={`Unit price for ${r.description || `line ${i + 1}`}`}
+                      className={`${ctrl} text-right ${parsedPrice.ok ? "" : "border-red-400"}`}
+                    />
+                  ) : (
+                    <p className="text-right text-sm text-[#6B7280] lg:pt-3">—</p>
+                  )}
+                  {!parsedPrice.ok ? <span className="mt-1 block text-xs text-red-700">{parsedPrice.error.replace(/^Unit cost/, "Unit price")}</span> : null}
+                  {r.kind === "inventory" && r.actualIssuePrice !== null ? (
+                    <span className="mt-1 block text-xs text-[#6B7280]">Issue price {r.actualIssuePrice.toFixed(3)} is kept</span>
+                  ) : null}
+                  {r.kind === "manual" && r.confirmedPrice !== null ? (
+                    <span className="mt-1 block text-xs text-[#6B7280]">Manager&apos;s price {r.confirmedPrice.toFixed(3)} is kept</span>
+                  ) : null}
+                </label>
+
+                <div className="min-w-0">
+                  <span className={cellLabel}>Total (KWD)</span>
+                  <p className="text-right text-sm font-semibold text-[#111827] lg:pt-3">{canEnterPrices ? (lineTotal !== null ? lineTotal.toFixed(3) : "—") : "—"}</p>
+                </div>
+
+
+                <div className="col-span-2 lg:col-span-1">
+                  {removeLocked ? (
+                    <span className="flex min-h-11 items-center justify-center text-[#9CA3AF]" title={issuedLocked ? "Issued from stock — cannot be removed here" : "Change it on the Materials Request"}>
+                      <Lock className="h-4 w-4" aria-hidden="true" />
+                      <span className="ml-1 text-xs lg:sr-only">{issuedLocked ? "Issued — cannot be removed" : "Change on the Materials Request"}</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => remove(r.uid)}
+                      className="focus-ring inline-flex h-11 w-full items-center justify-center gap-1 rounded-md text-sm font-semibold text-[#6B7280] hover:bg-red-50 hover:text-[#DC2626] lg:w-11"
+                      aria-label={`Remove ${r.description || `line ${i + 1}`}`}
+                      title="Remove this line"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                      <span className="lg:sr-only">Remove</span>
+                    </button>
+                  )}
+                </div>
+                <label className="col-span-2 flex min-w-0 items-center gap-2 lg:col-span-7 lg:col-start-2">
+                  <span className="shrink-0 text-xs font-semibold text-[#4B5563]">Notes</span>
+                  <input
+                    name={n("notes")}
+                    value={r.notes}
+                    onChange={(e) => update(r.uid, { notes: e.target.value })}
+                    maxLength={MANUAL_NOTES_MAX}
+                    placeholder="Optional"
+                    aria-label={`Notes for ${r.description || `line ${i + 1}`}`}
+                    className={ctrl}
+                  />
+                </label>
+                {issuedLocked ? (
+                  <p className="col-span-2 text-xs text-[#6B7280] lg:col-span-7 lg:col-start-2">
+                    Already issued from stock: the quantity can be raised but not lowered below {fmtQty(r.issued)} {r.unit}, and the line cannot be removed. To return or replace issued material, use Inventory Control.
+                  </p>
+                ) : null}
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+
+      {canEnterPrices ? (
+        <p className="text-sm text-[#111827]">
+          Estimated Material Cost: <strong>{kwd(totals.sum)}</strong>
+          {totals.missing > 0 ? <span className="text-[#6B7280]"> — {totals.missing} line{totals.missing === 1 ? " has" : "s have"} no price yet (blank means not known).</span> : null}
+        </p>
+      ) : null}
+
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
+        {listLocked ? null : inventory.length < MAX_INVENTORY_EDIT_ROWS ? (
+          <InventoryPicker onPick={addInventory} isOnCard={(m) => onCardKeys.has(m.key) || onCardNames.has(`${m.display_name.toLowerCase()}|${m.unit.toLowerCase()}`)} />
+        ) : (
+          <p className="text-sm text-[#6B7280]">Up to {MAX_INVENTORY_EDIT_ROWS} Inventory materials.</p>
+        )}
+        {manual.length < MAX_MANUAL_ROWS ? (
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => addManual("PCS")} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50">
+              <Plus className="h-4 w-4" aria-hidden="true" /> Add manual material
+            </button>
+            <button type="button" onClick={() => addManual("SERVICE")} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50">
+              <Plus className="h-4 w-4" aria-hidden="true" /> Add outside service
+            </button>
+          </div>
+        ) : (
+          <p className="text-sm text-[#6B7280]">Up to {MAX_MANUAL_ROWS} manual materials / outside services.</p>
+        )}
+      </div>
+      <p className="text-xs text-[#6B7280]">
+        Saved with Save Changes. Issuing or receiving stock is done in Process Materials on{" "}
+        <Link href={`${detailHref}?tab=materials`} className="font-semibold underline">the Job Card</Link> — this page never moves stock.
+      </p>
+    </div>
+  );
+}
+
+function InventoryPicker({ onPick, isOnCard }: { onPick: (m: SearchMatch) => void; isOnCard: (m: SearchMatch) => boolean }) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SearchMatch[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const seq = useRef(0);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) return;
+    const mine = ++seq.current;
+    const t = setTimeout(async () => {
+      setLoading(true);
+      try {
+        const found = await searchOfflineInventoryMaterialsAction(q);
+        if (mine === seq.current) {
+          setResults(found);
+          setSearched(true);
+        }
+      } finally {
+        if (mine === seq.current) setLoading(false);
+      }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  return (
+    <div className="w-full max-w-xl">
+      <label className="block">
+        <span className="text-sm font-semibold text-[#111827]">Add material from Inventory</span>
+        <span className="relative mt-1 block">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (e.target.value.trim().length < 2) {
+                seq.current++;
+                setResults([]);
+                setSearched(false);
+              }
+            }}
+            onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+            placeholder="Type a material name or part number"
+            autoComplete="off"
+            data-no-dirty
+            className={`${ctrl} pl-9`}
+          />
+          {loading ? <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[#9CA3AF]" aria-hidden="true" /> : null}
+        </span>
+      </label>
+      {results.length > 0 ? (
+        <ul className="mt-1 max-h-72 divide-y divide-[#F3F4F6] overflow-y-auto rounded-md border border-[#E5E7EB] bg-white shadow-sm" role="listbox" aria-label="Inventory materials">
+          {results.map((m) => {
+            const already = isOnCard(m);
+            return (
+              <li key={m.key}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  disabled={already}
+                  onClick={() => {
+                    onPick(m);
+                    setQuery("");
+                    setResults([]);
+                  }}
+                  className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <span className="min-w-0">
+                    <span className="block break-words font-semibold text-[#111827]">{m.display_name}</span>
+                    <span className="block text-xs text-[#6B7280]">{m.part_number ? `Part No. ${m.part_number} · ` : ""}{m.unit}</span>
+                  </span>
+                  <span className="shrink-0 text-xs text-[#4B5563]">{already ? "Already listed" : `In stock: ${fmtQty(m.balance)} ${m.unit}`}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : searched && !loading ? (
+        <p className="mt-1 text-sm text-[#6B7280]">No Inventory material found. Add it in Inventory first, or add it as a manual material.</p>
+      ) : null}
+    </div>
+  );
+}

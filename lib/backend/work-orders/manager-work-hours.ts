@@ -10,6 +10,7 @@ import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/s
 import { lockJobCardActivity } from "@/lib/backend/work-orders/repository";
 import { canReviewTimeCorrection, loadOtherPeriods, lockWorkerTime } from "@/lib/backend/work-orders/work-time-corrections";
 import { AppError } from "@/lib/errors/app-error";
+import { isSupervisionOnly, SUPERVISION_ONLY_NO_TIME } from "@/lib/work-orders/supervisor-involvement";
 import { formatDurationMinutes } from "@/lib/format/kuwait-time";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
@@ -112,6 +113,8 @@ export async function setWorkerHoursByManager(context: CurrentUserContext, input
         throw new AppError("This worker is not on this Job Card's team.", { code: "NOT_FOUND" });
       }
       await lockWorkerTime(tx, assignment.worker_id);
+      // Supervision Only: hours can only be added once the involvement is Worked.
+      if (input.add && isSupervisionOnly(assignment)) throw new AppError(SUPERVISION_ONLY_NO_TIME, { code: "WORKFLOW_ERROR" });
 
       const base = { workOrderId: wo.id, workOrderNumber: wo.work_order_number, workerName: assignment.worker_profiles.name };
       const saved = await tx.workSessionTimeCorrection.findUnique({ where: { client_submission_id: input.submissionId } });
@@ -333,19 +336,45 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 /**
- * The worker time a closure decision is based on: every period of the Job
- * Card (id, status, minutes, amount). Closure Review sends the value it was
- * opened with; approval refuses when it no longer matches (hours changed
- * after the review was loaded), so a stale review can never be approved.
+ * The worker time AND material prices a closure decision is based on: every
+ * work period of the Job Card (id, status, minutes, amount), every issue of
+ * stock to it (id, quantity, saved unit cost) and every manual material /
+ * outside service (id, quantity, confirmed cost). Closure Review sends the
+ * value it was opened with; approval refuses when it no longer matches
+ * (hours or prices changed after the review was loaded), so a stale review
+ * can never be approved. Saving material prices in Closure Review checks it
+ * too, so two people editing at once cannot overwrite each other.
  */
 export async function getWorkTimeFingerprint(db: DbClient, workOrderId: string): Promise<string> {
-  const rows = await db.workOrderWorkSession.findMany({
-    where: { work_order_id: workOrderId },
-    select: { id: true, status: true, duration_minutes: true, calculated_amount: true },
-    orderBy: { id: "asc" },
-  });
-  return createHash("sha256")
-    .update(rows.map((r) => `${r.id}|${r.status}|${r.duration_minutes}|${Number(r.calculated_amount).toFixed(3)}`).join("\n"))
-    .digest("hex")
-    .slice(0, 32);
+  const [rows, issues, manualLines] = await Promise.all([
+    db.workOrderWorkSession.findMany({
+      where: { work_order_id: workOrderId },
+      select: { id: true, status: true, duration_minutes: true, calculated_amount: true },
+      orderBy: { id: "asc" },
+    }),
+    db.offline_inventory_movements.findMany({
+      where: { related_work_order_id: workOrderId, movement_type: "ISSUED", deleted_at: null },
+      select: { id: true, quantity: true, unit_cost: true },
+      orderBy: { id: "asc" },
+    }),
+    // Manual lines (confirmed cost) and every line with a Job Card price.
+    db.workOrderRequiredPart.findMany({
+      where: { work_order_id: workOrderId, OR: [{ entry_type: "manual" }, { estimated_unit_cost: { not: null } }] },
+      select: { id: true, quantity_required: true, confirmed_unit_cost: true, estimated_unit_cost: true },
+      orderBy: { id: "asc" },
+    }),
+  ]);
+  const hash = createHash("sha256").update(rows.map((r) => `${r.id}|${r.status}|${r.duration_minutes}|${Number(r.calculated_amount).toFixed(3)}`).join("\n"));
+  // Kept apart so a Job Card with no materials keeps its previous value.
+  if (issues.length || manualLines.length) {
+    hash.update("\n#materials\n");
+    hash.update(issues.map((m) => `I|${m.id}|${Number(m.quantity)}|${m.unit_cost === null ? "-" : Number(m.unit_cost).toFixed(6)}`).join("\n"));
+    hash.update("\n");
+    hash.update(
+      manualLines
+        .map((m) => `M|${m.id}|${Number(m.quantity_required)}|${m.confirmed_unit_cost === null ? "-" : Number(m.confirmed_unit_cost).toFixed(3)}|${m.estimated_unit_cost === null ? "-" : Number(m.estimated_unit_cost).toFixed(3)}`)
+        .join("\n")
+    );
+  }
+  return hash.digest("hex").slice(0, 32);
 }

@@ -1065,6 +1065,15 @@ export async function getCostViewPermissionAction(): Promise<boolean> {
   return canViewCosts(context);
 }
 
+// New Job Card Required Materials: may this user type an Estimated Unit Cost?
+// The existing material-request-price permission (Data Entry, Maintenance
+// Manager, Super Admin, cost viewers) — it reveals no stock price; the
+// server re-checks it when the Job Card is saved.
+export async function getMaterialPriceEntryPermissionAction(): Promise<boolean> {
+  const context = await requirePermission("work_orders.manage");
+  return canEnterMaterialRequestPrice(context);
+}
+
 // Job Card Materials Request UX and Existing Inventory Selection Fix —
 // the Materials Request wizard's own Requested Materials step reuses the
 // exact same debounced-search pattern as the two actions above, but cannot

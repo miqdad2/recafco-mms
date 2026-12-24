@@ -12,6 +12,7 @@ import { getActiveUserIdsByRoleSlugs, lockOpenJobCardForActivity } from "@/lib/b
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import type { InternalTeamRosterInput } from "@/lib/backend/workers/validators";
+import { SUPERVISION_ONLY_HAS_TIME } from "@/lib/work-orders/supervisor-involvement";
 
 // Work Assignment and Worker Profiles Foundation Unit 7, Task 4/5/6/8.
 //
@@ -93,7 +94,7 @@ export async function assignInternalTeamRoster(context: CurrentUserContext, inpu
 
     const existing = await tx.workOrderWorkerAssignment.findMany({
       where: { work_order_id: input.workOrderId, status: { in: ["active", "finished"] } },
-      select: { id: true, worker_id: true, status: true },
+      select: { id: true, worker_id: true, status: true, supervisor_involvement: true },
     });
 
     // A worker already on this Job Card stays valid if their profile has since
@@ -157,8 +158,22 @@ export async function assignInternalTeamRoster(context: CurrentUserContext, inpu
     const notes = input.notes?.trim() || null;
     const toCreate = [];
     for (const { id, role } of picks) {
-      const estimated_hours = input.estimatedHoursByWorkerId?.[id] ?? null;
       const kept = activeByWorker.get(id);
+      // Supervisor's Involvement: only a Supervisor row holds one (DB check);
+      // left out of the input = the saved value stays. Supervision Only adds
+      // no worker-hour requirement (no estimate) and is refused while the
+      // Supervisor has work recorded — recorded time is corrected through the
+      // existing time workflows, never deleted here.
+      const involvement = role === "Supervisor" ? (input.supervisorInvolvement ?? kept?.supervisor_involvement ?? null) : null;
+      const supervisionOnly = involvement === "supervision_only";
+      if (supervisionOnly && kept) {
+        const recorded = await tx.workOrderWorkSession.findFirst({
+          where: { worker_assignment_id: kept.id, status: { not: "Cancelled" } },
+          select: { id: true },
+        });
+        if (recorded) throw new AppError(SUPERVISION_ONLY_HAS_TIME, { code: "WORKFLOW_ERROR" });
+      }
+      const estimated_hours = supervisionOnly ? null : (input.estimatedHoursByWorkerId?.[id] ?? null);
       if (kept) {
         await tx.workOrderWorkerAssignment.update({
           where: { id: kept.id },
@@ -166,6 +181,7 @@ export async function assignInternalTeamRoster(context: CurrentUserContext, inpu
             worker_role: role,
             notes,
             estimated_hours,
+            supervisor_involvement: involvement,
             updated_at: new Date(),
             ...(withSessions.has(kept.id) ? {} : { hourly_rate_snapshot: workerById.get(id)!.hourly_rate }),
           },
@@ -179,6 +195,7 @@ export async function assignInternalTeamRoster(context: CurrentUserContext, inpu
           assigned_by: context.userId,
           notes,
           estimated_hours,
+          supervisor_involvement: involvement,
         });
       }
     }
@@ -196,6 +213,7 @@ export async function assignInternalTeamRoster(context: CurrentUserContext, inpu
       workOrderNumber: wo.work_order_number,
       createdBy: wo.created_by,
       assigneeNames: picks.map(({ id, role }) => `${workerById.get(id)!.name} (${role})`).join(", "),
+      supervisorInvolvement: input.supervisorInvolvement ?? null,
     };
   });
 
@@ -227,7 +245,7 @@ export async function assignInternalTeamRoster(context: CurrentUserContext, inpu
       entityType: "work_order",
       entityId: result.workOrderId,
       summary: `Internal Team roster updated for ${result.workOrderNumber ?? "work order"}`,
-      metadata: { assignees: result.assigneeNames },
+      metadata: { assignees: result.assigneeNames, supervisor_involvement: result.supervisorInvolvement },
     }),
     emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_ASSIGNMENT_UPDATED, result.workOrderId, context.userId),
   ]);

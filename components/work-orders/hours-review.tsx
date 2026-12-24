@@ -40,8 +40,12 @@ export function hoursReviewLine(badge: HoursReviewBadge): string {
 }
 
 /**
- * The worker row's indicator: badge + "2 h 30 min entered by …" and, for the
- * Manager, Review Hours. Renders nothing when no change is waiting.
+ * The worker row's indicator: badge + "2 h 30 min entered by …" + Review Hours.
+ * Shown only to a user who can review worker hours (canReview — the
+ * Maintenance Manager / Super Admin, canReviewTimeCorrection); for everyone
+ * else, including Maintenance Data Entry, it renders nothing (no panel, no
+ * gap). Hiding it never changes the pending review: it stays Needs Review
+ * until the Manager marks it reviewed. Renders nothing when no change is waiting.
  */
 export function HoursReviewNotice({
   badge,
@@ -61,7 +65,7 @@ export function HoursReviewNotice({
   onChanged?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  if (!badge) return null;
+  if (!badge || !canReview) return null;
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50/60 px-3 py-2" data-testid="hours-review-notice">
       <NeedsReviewBadge count={badge.count} />
@@ -69,11 +73,9 @@ export function HoursReviewNotice({
         <span className="font-bold">{hoursReviewLine(badge)}</span>
         <span className="text-[#92400E]"> · {formatKuwaitDateTime(badge.latestAt)}</span>
       </p>
-      {canReview ? (
-        <button type="button" onClick={() => setOpen(true)} className={`${timeReviewButton} w-full sm:w-auto`}>
-          <ClipboardCheck className={timeIcon} aria-hidden="true" /> Review Hours
-        </button>
-      ) : null}
+      <button type="button" onClick={() => setOpen(true)} className={`${timeReviewButton} w-full sm:w-auto`}>
+        <ClipboardCheck className={timeIcon} aria-hidden="true" /> Review Hours
+      </button>
       {open ? (
         <HoursReviewDialog
           workerAssignmentId={workerAssignmentId}

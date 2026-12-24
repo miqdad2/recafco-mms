@@ -79,12 +79,12 @@ test("Mixed materials: existing stock issues directly, registered material witho
 
     // Required Materials — both lines are picked from Inventory (the wizard
     // only accepts registered materials).
-    await wizard.locator('input[name="req_part_description_0"]').fill(EXISTING_MATERIAL_NAME);
+    await wizard.locator('[name="req_part_description_0"]').fill(EXISTING_MATERIAL_NAME);
     await wizard.getByRole("option", { name: new RegExp(EXISTING_MATERIAL_NAME) }).first().click();
     await wizard.locator('input[name="req_part_quantity_0"]').fill(String(REQUIRED_EXISTING_QTY));
 
     await wizard.getByRole("button", { name: "Add Material" }).click();
-    await wizard.locator('input[name="req_part_description_1"]').fill(NEW_MATERIAL_NAME);
+    await wizard.locator('[name="req_part_description_1"]').fill(NEW_MATERIAL_NAME);
     await wizard.getByRole("option", { name: new RegExp(NEW_MATERIAL_NAME) }).first().click();
     await wizard.locator('input[name="req_part_quantity_1"]').fill(String(REQUIRED_NEW_QTY));
 

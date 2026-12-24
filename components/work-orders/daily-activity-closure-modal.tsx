@@ -14,7 +14,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { dispatchActionToast } from "@/lib/action-messages";
 import { AttachmentUploadFields, type ClosureFile } from "@/components/files/attachment-upload-fields";
 import type { DailyActivityCardData } from "@/components/work-orders/daily-activity-card";
-import { checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
+import { checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from "@/lib/work-orders/closure-readiness";
 import { formatDurationMinutes, parseKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { checkWorkCompletedEntry, suggestedWorkCompleted, workCompletedHelp } from "@/lib/work-orders/job-card-timing";
 
@@ -88,13 +88,7 @@ export function DailyActivityClosureModal({
   const workersNotRequired = card.requirements.workers === "not_required";
   const materialsReady = card.materialsChip.label === "Materials Completed" || materialsNotRequired;
   const workersCheck = checkWorkersReadyForClosure(
-    countedWorkers(card.laborSummary.workers).map((w) => ({
-      workerAssignmentId: w.worker_assignment_id,
-      workerName: w.worker_name,
-      assignmentStatus: w.assignment_status,
-      sessionStatus: w.status,
-      manualMinutes: w.manual_minutes,
-    }))
+    countedWorkers(card.laborSummary.workers).map(workerClosureInput)
   );
   const allWorkersFinished = workersCheck.ready && card.requirements.workers !== "missing";
   // Manual Worker Time Entry — minutes by source (never money) and anything

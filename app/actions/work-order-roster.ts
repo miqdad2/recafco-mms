@@ -60,6 +60,7 @@ export async function saveInternalTeamRosterAction(
       helperIds: formData.getAll("helper_ids").map(String).filter(Boolean),
       notes: formData.get("roster_notes") || undefined,
       estimatedHoursByWorkerId,
+      supervisorInvolvement: formData.get("supervisor_involvement") || undefined,
     });
     const result = await assignInternalTeamRoster(context, parsed);
     revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);

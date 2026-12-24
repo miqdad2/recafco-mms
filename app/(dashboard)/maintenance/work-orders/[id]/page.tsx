@@ -38,7 +38,9 @@ import { requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { getPendingClarificationForWorkOrder } from "@/lib/backend/workflows/queries";
 import { createSignedFileUrl } from "@/lib/files/signed-url";
-import { canViewCosts as canViewCostsForContext, hasPermission } from "@/lib/security/permissions";
+import { canEnterMaterialRequestPrice, canViewCosts as canViewCostsForContext, hasPermission } from "@/lib/security/permissions";
+import { getJobCardCostSummary } from "@/lib/work-orders/job-card-cost-summary";
+import { ESTIMATE_NOT_ENTERED, MATERIAL_PRICE_STATUS_LABEL, MISSING_MATERIAL_COST_WARNING } from "@/lib/work-orders/material-cost-rules";
 import { canViewEntityFile } from "@/lib/security/file-access";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete, summarizeMaterialAvailability } from "@/lib/work-orders/material-fulfillment";
@@ -46,7 +48,7 @@ import { isManualEntry } from "@/lib/work-orders/manual-requirements";
 import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { getWorkOrderLaborSummary } from "@/lib/work-orders/work-session-totals";
 import { deriveEstimatedTotalHours, historicalEstimateNote } from "@/lib/work-orders/estimated-hours";
-import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers } from "@/lib/work-orders/closure-readiness";
+import { checkClosureRequirements, checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
 import { canConfirmClosureRequirements } from "@/lib/backend/work-orders/closure-requirements";
 import { NotRequiredButton, NotRequiredNote } from "@/components/work-orders/requirement-not-required";
@@ -439,6 +441,37 @@ export default async function WorkOrderDetailPage({
   const closedApproval = wo.status === "Closed" ? (wo.approvals.find((a) => a.status === "Closed") ?? null) : null;
 
   const canViewCosts = canViewCostsForContext(context);
+  // Job Card material pricing: estimates are shown to those who may enter
+  // them (Data Entry, Manager…); actual costs only to cost viewers, from the
+  // same saved prices as Closure Review and the print (getJobCardCostSummary
+  // returns null — no cost query — for anyone else).
+  const canSeeEstimates = canEnterMaterialRequestPrice(context);
+  const materialCostSummary =
+    canViewCosts && wo.work_order_required_parts.length > 0 ? await getJobCardCostSummary(context, wo.id, materialFulfillment) : null;
+  const manualCostById = new Map((materialCostSummary?.manualLines ?? []).map((m) => [m.id, m]));
+  const kwd = (v: number) => `${v.toFixed(3)} KWD`;
+  const materialCostNote = (rowId: string, unit: string, estimate: unknown) => {
+    const est = estimate !== null && estimate !== undefined ? Number(estimate) : null;
+    const inventoryLine = materialCostSummary?.materialLineById.get(rowId);
+    const manualLine = manualCostById.get(rowId);
+    const actualUnit = inventoryLine ? inventoryLine.unitCost : manualLine ? manualLine.confirmedUnitCost : null;
+    const actualTotal = inventoryLine ? inventoryLine.totalCost : manualLine ? manualLine.totalCost : null;
+    const status = inventoryLine?.priceStatus ?? manualLine?.priceStatus ?? null;
+    if (!canSeeEstimates && !materialCostSummary) return null;
+    return (
+      <div className="mt-0.5 space-y-0.5 text-[11px]">
+        {canSeeEstimates ? (
+          <p className="text-[#6B7280]">Job Card price: {est !== null ? `${kwd(est)} / ${unit}` : ESTIMATE_NOT_ENTERED}</p>
+        ) : null}
+        {materialCostSummary && status && status !== "not_issued" ? (
+          <p className={status === "missing" ? "font-semibold text-red-700" : "text-[#4B5563]"}>
+            Actual: {actualUnit !== null && actualTotal !== null ? `${kwd(actualUnit)} / ${unit} · ${kwd(actualTotal)}` : "Price missing"}
+            {status !== "missing" ? ` · ${MATERIAL_PRICE_STATUS_LABEL[status]}` : ""}
+          </p>
+        ) : null}
+      </div>
+    );
+  };
   const canManage = hasPermission(context, "work_orders.manage");
   const canPrint = hasPermission(context, "work_orders.print");
   const isCreator = wo.created_by === context.userId;
@@ -564,13 +597,7 @@ export default async function WorkOrderDetailPage({
   // block, not just an actively-running session.
   const teamWorkers = countedWorkers(laborSummary.workers);
   const workersClosureCheck = checkWorkersReadyForClosure(
-    teamWorkers.map((w) => ({
-      workerAssignmentId: w.worker_assignment_id,
-      workerName: w.worker_name,
-      assignmentStatus: w.assignment_status,
-      sessionStatus: w.status,
-      manualMinutes: w.manual_minutes,
-    }))
+    teamWorkers.map(workerClosureInput)
   );
   // No workers / no materials only count once confirmed not required — same
   // rule as the closure guard (closure-readiness.ts checkClosureRequirements).
@@ -1599,6 +1626,7 @@ export default async function WorkOrderDetailPage({
                             <p className="font-semibold text-[#111827]">{row.description}</p>
                             <p className="text-xs text-[#9CA3AF]">-</p>
                             {row.notes ? <p className="text-xs text-[#6B7280]">{row.notes}</p> : null}
+                            {materialCostNote(row.id, row.unit_of_measure, row.estimated_unit_cost)}
                           </div>,
                           `${Number(row.quantity_required)} ${row.unit_of_measure}`,
                           "—",
@@ -1634,6 +1662,7 @@ export default async function WorkOrderDetailPage({
                         <div key="mat">
                           <p className="font-semibold text-[#111827]">{row.description}</p>
                           <p className="text-xs text-[#9CA3AF]">{row.part_number ?? "-"}</p>
+                          {materialCostNote(row.id, unit, row.estimated_unit_cost)}
                         </div>,
                         `${requiredQty} ${unit}`,
                         `${issuedQty} ${unit}`,
@@ -1720,6 +1749,14 @@ export default async function WorkOrderDetailPage({
                     })}
                     empty=""
                   />
+                  {materialCostSummary ? (
+                    <div className="mt-2 space-y-1">
+                      <p className="text-sm font-bold text-[#111827]">Material Cost (saved prices): {kwd(materialCostSummary.materialCostTotal)}</p>
+                      {materialCostSummary.hasUnpricedMaterial ? (
+                        <p className="text-xs font-semibold text-amber-700">{MISSING_MATERIAL_COST_WARNING}</p>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 

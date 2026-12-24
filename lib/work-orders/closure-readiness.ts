@@ -27,9 +27,15 @@ import { deriveSimpleWorkerState, type SimpleWorkerState } from "@/lib/work-orde
  * recorded: they need no timer, cannot hold up closure, and do not count as
  * "workers present". One who starts a timer or has time entered counts like
  * anyone else.
+ *
+ * Supervisor's Involvement (lib/work-orders/supervisor-involvement.ts):
+ * "worked" = an actual worker, always counted (no time yet blocks closure
+ * like any worker). "supervision_only" or not stated (NULL, older Job Cards)
+ * = the rule above, unchanged.
  */
-export function isOverseeingSupervisor(worker: { worker_role: string; assignment_status: string; status: string; total_minutes: number }): boolean {
-  return worker.worker_role === "Supervisor" && worker.assignment_status !== "finished" && worker.status === "Not Started" && worker.total_minutes === 0;
+export function isOverseeingSupervisor(worker: { worker_role: string; assignment_status: string; status: string; total_minutes: number; supervisor_involvement?: string | null }): boolean {
+  if (worker.worker_role !== "Supervisor" || worker.supervisor_involvement === "worked") return false;
+  return worker.assignment_status !== "finished" && worker.status === "Not Started" && worker.total_minutes === 0;
 }
 
 /**
@@ -58,8 +64,29 @@ export function byTeamRole<T>(rows: T[], role: (row: T) => string): T[] {
 }
 
 /** The team members who count as workers for readiness (closure) checks. */
-export function countedWorkers<T extends { worker_role: string; assignment_status: string; status: string; total_minutes: number }>(workers: T[]): T[] {
+export function countedWorkers<T extends { worker_role: string; assignment_status: string; status: string; total_minutes: number; supervisor_involvement?: string | null }>(workers: T[]): T[] {
   return workers.filter((w) => !isOverseeingSupervisor(w));
+}
+
+/** A labor-summary worker row → the closure check's input (one mapping for every surface). */
+export function workerClosureInput(w: {
+  worker_assignment_id: string;
+  worker_name: string;
+  worker_role: string;
+  assignment_status: string;
+  status: string;
+  manual_minutes?: number;
+  total_minutes: number;
+  supervisor_involvement?: string | null;
+}): WorkerClosureInput {
+  return {
+    workerAssignmentId: w.worker_assignment_id,
+    workerName: w.worker_name,
+    assignmentStatus: w.assignment_status,
+    sessionStatus: w.status,
+    manualMinutes: w.manual_minutes,
+    supervisorWorkedNoTime: w.worker_role === "Supervisor" && w.supervisor_involvement === "worked" && w.total_minutes === 0,
+  };
 }
 
 export type WorkerClosureInput = {
@@ -71,6 +98,9 @@ export type WorkerClosureInput = {
   // and no running/paused timer is still "Not Started" for the timer, but
   // the way out is only "mark work finished" — the reason says so.
   manualMinutes?: number;
+  // A Supervisor marked "Worked on this Job Card" with no time recorded yet:
+  // blocks like any Not Started worker, with its own reason.
+  supervisorWorkedNoTime?: boolean;
 };
 
 export type WorkerClosureState = {
@@ -102,8 +132,10 @@ export function checkWorkersReadyForClosure(workers: WorkerClosureInput[]): Work
   const pausedWorkers = states.filter((w) => w.state === "Paused");
   const notStartedWorkers = states.filter((w) => w.state === "Not Started");
   const manualById = new Map(workers.map((w) => [w.workerAssignmentId, (w.manualMinutes ?? 0) > 0]));
+  const supervisorNoTimeById = new Map(workers.map((w) => [w.workerAssignmentId, w.supervisorWorkedNoTime === true]));
   const manualNotFinished = notStartedWorkers.filter((w) => manualById.get(w.workerAssignmentId));
-  const trulyNotStarted = notStartedWorkers.filter((w) => !manualById.get(w.workerAssignmentId));
+  const supervisorNoTime = notStartedWorkers.filter((w) => supervisorNoTimeById.get(w.workerAssignmentId));
+  const trulyNotStarted = notStartedWorkers.filter((w) => !manualById.get(w.workerAssignmentId) && !supervisorNoTimeById.get(w.workerAssignmentId));
 
   const reasons: string[] = [];
   if (workingWorkers.length) {
@@ -114,6 +146,9 @@ export function checkWorkersReadyForClosure(workers: WorkerClosureInput[]): Work
   }
   if (manualNotFinished.length) {
     reasons.push(`Manual time recorded - mark work finished before closure: ${manualNotFinished.map((w) => w.workerName).join(", ")}.`);
+  }
+  if (supervisorNoTime.length) {
+    reasons.push(`Supervisor marked as worked, time not recorded yet - enter the Supervisor's working time, or change to Supervision Only: ${supervisorNoTime.map((w) => w.workerName).join(", ")}.`);
   }
   if (trulyNotStarted.length) {
     reasons.push(`Worker not started - finish or remove assignment before closure: ${trulyNotStarted.map((w) => w.workerName).join(", ")}.`);

@@ -45,7 +45,7 @@ async function openStep4(page: Page, complaint: string) {
   await wizard.getByRole("button", { name: "Next" }).click();
   await wizard.locator('input[name="worker_type"][value="Mechanical"]').check({ force: true });
   await wizard.getByRole("button", { name: "Next" }).click();
-  await expect(wizard.locator('input[name="req_part_description_0"]')).toBeVisible();
+  await expect(wizard.locator('[name="req_part_description_0"]')).toBeVisible();
   return wizard;
 }
 
@@ -69,14 +69,14 @@ test("Desktop: a mixed Inventory + manual Job Card saves both kinds; the manual 
   const wizard = await openStep4(page, `E2E mixed manual test ${E2E_PREFIX}`);
 
   // Row 1 — Inventory, exactly as before.
-  await wizard.locator('input[name="req_part_description_0"]').fill(INVENTORY_NAME);
+  await wizard.locator('[name="req_part_description_0"]').fill(INVENTORY_NAME);
   await wizard.getByRole("listbox", { name: "Inventory materials" }).getByRole("option", { name: new RegExp(INVENTORY_NAME) }).first().click();
   await wizard.locator('input[name="req_part_quantity_0"]').fill("2");
 
   // Row 2 — manual outside service.
   await wizard.getByRole("button", { name: "Add Material" }).click();
-  await wizard.locator('input[name="req_part_entry_type_1"]').locator("xpath=ancestor::td[1]").getByRole("button", { name: "Use manual entry" }).click();
-  await wizard.locator('input[name="req_part_description_1"]').fill(SERVICE_DESC);
+  await wizard.locator('input[name="req_part_entry_type_1"]').locator("xpath=ancestor::td[1]").getByRole("button", { name: "Enter manually" }).click();
+  await wizard.locator('[name="req_part_description_1"]').fill(SERVICE_DESC);
   await wizard.locator('input[name="req_part_quantity_1"]').fill("1");
 
   // A manual line needs a unit.
@@ -84,8 +84,8 @@ test("Desktop: a mixed Inventory + manual Job Card saves both kinds; the manual 
   await expect(wizard.getByText(/Choose the unit for/)).toBeVisible();
   await wizard.getByLabel("Unit for material 2").selectOption("JOB");
 
-  // Same table: no new column, the manual row shows "—" for Part No. / Available Stock.
-  await expect(wizard.locator("thead th")).toHaveText(["#", "Material Name / Description", "Part No. / Code", "Qty", "Unit", "Available Stock", "Notes"]);
+  // Same table for both kinds of line: the manual row shows "—" for Part Number and Available Stock.
+  await expect(wizard.locator("thead th")).toHaveText(["No.", "Material Name", "Part Number / Code", "Quantity", "Unit", "Available Stock", "Unit Price (KWD)", "Total Amount (KWD)", "Notes", "Remove"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 
   await wizard.getByRole("button", { name: "Next" }).click(); // -> attachments
@@ -135,8 +135,8 @@ test.describe("Phone width", () => {
     await login(page, DATA_ENTRY.email, DATA_ENTRY.password);
     await page.setViewportSize({ width: 390, height: 844 });
     const wizard = await openStep4(page, `E2E mobile manual test ${E2E_PREFIX}`);
-    await wizard.getByRole("button", { name: "Use manual entry" }).first().click();
-    await wizard.locator('input[name="req_part_description_0"]').fill(MOBILE_DESC);
+    await wizard.getByRole("button", { name: "Enter manually" }).first().click();
+    await wizard.locator('[name="req_part_description_0"]').fill(MOBILE_DESC);
     await wizard.locator('input[name="req_part_quantity_0"]').fill("1.5");
     await wizard.getByLabel("Unit for material 1").selectOption("SERVICE");
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);

@@ -12,6 +12,10 @@ import { notifyWorkflowEvent } from "@/lib/backend/notifications/safe-notificati
 import { createPartsRequest } from "@/lib/backend/parts-requests/service";
 import { assignTechnicians } from "@/lib/backend/work-orders/service";
 import { assignInternalTeamRoster } from "@/lib/backend/work-orders/worker-roster";
+import { canRequestTimeCorrection, recordManualWorkTime } from "@/lib/backend/work-orders/work-time-corrections";
+import { canSetWorkerHours, setWorkerHoursByManager } from "@/lib/backend/work-orders/manager-work-hours";
+import { checkManualHoursEntry } from "@/lib/work-orders/work-time-correction-rules";
+import { createHash } from "node:crypto";
 import { emitRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { prisma } from "@/lib/db/prisma";
 import { parsePendingAttachments, saveAttachmentBatch, type PendingAttachment } from "@/lib/files/attachment-form";
@@ -22,6 +26,7 @@ import { checkFileContent, validatePrivateFileWithOptions } from "@/lib/files/va
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { JOB_CARD_DATE_MESSAGES, jobCardOpenedAt } from "@/lib/work-orders/job-card-edit";
 import { isManualEntry } from "@/lib/work-orders/manual-requirements";
+import { canEnterMaterialRequestPrice } from "@/lib/security/permissions";
 import {
   cleanPayload,
   parseLaborRows,
@@ -113,7 +118,7 @@ const FIELD_PROBLEMS: Record<string, { step: JobCardWizardStep; message: string 
 const WORKER_UNAVAILABLE_MESSAGE =
   "One selected worker is no longer available. Please review Work Team & Assignment.";
 
-async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boolean): Promise<PreparedJobCard> {
+async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boolean, canEnterPrices: boolean): Promise<PreparedJobCard> {
   const createStatus = intent === "submit_for_approval" ? "Approved" : "Created";
 
   // A create never carries an id or a status — whatever is posted is ignored.
@@ -168,6 +173,14 @@ async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boo
       }
       const active = await prisma.workerProfile.count({ where: { id: { in: ids }, is_active: true } });
       if (active !== ids.length) throw new JobCardValidationError(3, "assignment", WORKER_UNAVAILABLE_MESSAGE);
+      // Supervisor's Involvement — same validation as Enter Time Manually
+      // (date only, no start/end time), checked before anything is saved.
+      if (wizardAssignment.supervisorProblem) throw new JobCardValidationError(3, "assignment", wizardAssignment.supervisorProblem);
+      const t = wizardAssignment.supervisorTime;
+      if (t) {
+        const check = checkManualHoursEntry({ startDate: t.workDate, startTime: "", endDate: t.workDate, endTime: "", actualHours: t.actualHours, now: new Date(), longPeriodConfirmed: true });
+        if (!check.ok) throw new JobCardValidationError(3, "assignment", `Supervisor's working time: ${check.message.replace("Start Date", "work date").replace("End Date", "work date")}`);
+      }
     } else if (wizardAssignment.amount !== undefined && !(Number.isFinite(wizardAssignment.amount) && wizardAssignment.amount >= 0)) {
       throw new JobCardValidationError(3, "assignment", "Please check the agreed amount.");
     }
@@ -179,6 +192,12 @@ async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boo
   } catch (error) {
     if (error instanceof RequiredPartRowError) throw new JobCardValidationError(4, "required_parts", error.message);
     throw error;
+  }
+  // Estimated Unit Cost: only users allowed to enter material request prices
+  // (Data Entry, Maintenance Manager, Super Admin, cost viewers) see the
+  // field; a value posted by anyone else is refused, not silently saved.
+  if (requiredPartRows.some((row) => row.estimated_unit_cost != null) && !canEnterPrices) {
+    throw new JobCardValidationError(4, "required_parts", "You do not have permission to enter material prices.");
   }
   // Whole stock units apply to Inventory materials only; a manual material /
   // outside service line was already checked by its own rules (e.g. 1.5 MTR).
@@ -419,6 +438,14 @@ export function logJobCardAttempt(
 
 const NO_WARNINGS: JobCardCreateWarnings = { attachmentsFailed: false, materialsRequestFailed: false, assignmentFailed: false };
 
+// A stable UUID from a text seed: the Supervisor's Step 3 time uses one per
+// Job Card as its manual-entry submission id, so a repeated save can never
+// record it twice (work_session_time_corrections.client_submission_id is unique).
+function seededUuid(seed: string): string {
+  const h = createHash("sha256").update(seed).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h[16], 16) & 3) | 8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 export async function createJobCardFromForm(
   context: CurrentUserContext,
   formData: FormData,
@@ -477,7 +504,8 @@ export async function createJobCardFromForm(
     prepared = await prepareJobCard(
       formData,
       rawIntent,
-      context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign")
+      context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign"),
+      canEnterMaterialRequestPrice(context)
     );
     const p = prepared;
 
@@ -669,7 +697,55 @@ async function runAfterCommit(
           helperIds: a.helperIds,
           notes: a.notes,
           estimatedHoursByWorkerId: a.estimatedHoursByWorkerId,
+          supervisorInvolvement: a.supervisorInvolvement ?? undefined,
         });
+        // The Supervisor personally worked and the time is known: saved through
+        // the existing manual time paths (frozen rate, who entered it, Needs
+        // Review for Data Entry). A failure leaves the Job Card and team saved.
+        if (a.supervisorId && a.supervisorTime) {
+          try {
+            const sup = await prisma.workOrderWorkerAssignment.findFirst({
+              where: { work_order_id, worker_id: a.supervisorId, worker_role: "Supervisor", status: "active" },
+              select: { id: true },
+            });
+            if (!sup) throw new Error("Supervisor assignment not found after the team was saved.");
+            const submissionId = seededUuid(`supervisor-time:${work_order_id}:${sup.id}`);
+            if (canRequestTimeCorrection(context)) {
+              await recordManualWorkTime(context, {
+                workerAssignmentId: sup.id,
+                startDate: a.supervisorTime.workDate,
+                startTime: "",
+                endDate: a.supervisorTime.workDate,
+                endTime: "",
+                actualHours: a.supervisorTime.actualHours,
+                reason: "",
+                confirmLongPeriod: true,
+                submissionId,
+              });
+            } else if (canSetWorkerHours(context)) {
+              await setWorkerHoursByManager(context, {
+                workerAssignmentId: sup.id,
+                submissionId,
+                expectedTotalMinutes: 0,
+                changes: [],
+                add: { date: a.supervisorTime.workDate, minutes: a.supervisorTime.minutes },
+              });
+            } else {
+              throw new Error("This user cannot record worker time.");
+            }
+          } catch (error) {
+            warnings.supervisorTimeFailed = true;
+            await logSystemError({
+              severity: "error",
+              source: "jobCard.create.supervisorTime",
+              message: (error instanceof Error ? error.message : String(error)).slice(0, 1000),
+              stack: error instanceof Error ? (error.stack ?? null) : null,
+              userId: context.userId,
+              entityType: "work_order",
+              entityId: work_order_id,
+            });
+          }
+        }
       } else if (a.kind === "FREELANCER") {
         await assignTechnicians(context, {
           workOrderId: work_order_id,

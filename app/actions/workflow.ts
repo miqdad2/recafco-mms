@@ -2,6 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { AppError } from "@/lib/errors/app-error";
+import type { MaterialPriceEdit } from "@/lib/work-orders/material-cost-rules";
 
 import {
   addTechnicianUpdate,
@@ -42,6 +44,24 @@ import { markAllNotificationsRead } from "@/lib/notifications/service";
 // touching 16 individual catch blocks.
 // The worker-time fingerprint the closing screen was rendered with (hex);
 // the closing services refuse without a current one (stale-hours check).
+// Closure Review sends the Manager's material price changes as JSON
+// ({ edits, reason }); they are validated again in the service.
+function materialPricesFrom(formData: FormData): { edits: MaterialPriceEdit[]; reason: string | null } | undefined {
+  const raw = formData.get("material_prices");
+  if (typeof raw !== "string" || raw.trim() === "") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new AppError("The material prices could not be read.", { code: "VALIDATION_ERROR" });
+  }
+  const value = parsed as { edits?: unknown; reason?: unknown };
+  return {
+    edits: Array.isArray(value.edits) ? (value.edits as MaterialPriceEdit[]) : [],
+    reason: typeof value.reason === "string" ? value.reason : null,
+  };
+}
+
 function timeFingerprintFrom(formData: FormData): string | null {
   const value = String(formData.get("time_fingerprint") ?? "");
   return /^[0-9a-f]{32}$/.test(value) ? value : null;
@@ -651,7 +671,10 @@ export async function approveJobCardClosureModalAction(
 
   const comments = parseWorkflowComment(formData.get("comments"));
   try {
-    const result = await approveJobCardClosure(context, id, comments, { expectedTimeFingerprint: timeFingerprintFrom(formData) });
+    const result = await approveJobCardClosure(context, id, comments, {
+      expectedTimeFingerprint: timeFingerprintFrom(formData),
+      materialPrices: materialPricesFrom(formData),
+    });
     revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
     revalidatePath("/maintenance/work-orders");
     revalidatePath("/dashboard");

@@ -67,6 +67,8 @@ export async function getEditAssignmentData(context: CurrentUserContext, workOrd
         lock: rosterLockReason(r.status, labor?.status ?? "Not Started", labor?.total_minutes ?? 0),
         // Resubmitted unchanged, so a roster edit never wipes an estimate.
         estimated_hours: r.estimated_hours !== null ? Number(r.estimated_hours) : null,
+        supervisor_involvement: r.supervisor_involvement ?? null,
+        total_minutes: labor?.total_minutes ?? 0,
       };
     }),
     current: primary

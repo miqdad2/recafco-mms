@@ -22,12 +22,14 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { dispatchActionToast } from "@/lib/action-messages";
 import type { SessionRow } from "@/lib/work-orders/work-session-totals";
 import { computeHoursVariance, hoursVarianceTone, deriveSimpleWorkerState, simpleWorkerStateTone } from "@/lib/work-orders/hours-variance";
-import { checkWorkersReadyForClosure, isOverseeingSupervisor } from "@/lib/work-orders/closure-readiness";
+import { byTeamRole, checkWorkersReadyForClosure, isOverseeingSupervisor } from "@/lib/work-orders/closure-readiness";
+import { supervisorInvolvementLabel, SUPERVISION_ONLY_LABEL } from "@/lib/work-orders/supervisor-involvement";
 import { NotRequiredNote } from "@/components/work-orders/requirement-not-required";
 import { JobCardTimeDetails, WorkerHoursSummary } from "@/components/work-orders/job-card-time-details";
-import { formatDurationMinutes, formatKuwaitDateTime, formatKuwaitMoment } from "@/lib/format/kuwait-time";
+import { formatDecimalHours, formatDurationMinutes, formatKuwaitDateTime, formatKuwaitMoment } from "@/lib/format/kuwait-time";
 import { HoursReviewNotice, NeedsReviewBadge } from "@/components/work-orders/hours-review";
 import { enteredReasonText } from "@/lib/work-orders/hours-review";
+import { ClosureMaterialCosts, type MaterialPriceDraft } from "@/components/dashboard/closure-material-costs";
 
 // Closure Requests Review Popup Unit 10G.2.
 //
@@ -214,6 +216,23 @@ function WorkerReviewCard({
   // After Mark Reviewed / Edit Hours inside Review Hours: reload the review.
   onReviewChanged: () => void;
 }) {
+  // Supervisor's Involvement: Supervision Only = name and label, no time or
+  // labour cost (no Add Hours — the server refuses it); "Worked — time not
+  // recorded yet" stays a normal card with the label, so the two differ.
+  const involvementLabel = supervisorInvolvementLabel({ worker_role: worker.role, supervisor_involvement: worker.supervisorInvolvement, total_minutes: worker.totalMinutes });
+  if (involvementLabel === SUPERVISION_ONLY_LABEL && worker.sessionsCount === 0) {
+    return (
+      <div className="rounded-md border border-[#E5E7EB] bg-white p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-base font-bold text-[#111827] sm:text-lg">
+            {worker.name} <span className="font-normal text-[#4B5563]">— {worker.role}</span>
+          </p>
+          <StatusBadge label={SUPERVISION_ONLY_LABEL} tone="gray" />
+        </div>
+        <p className="mt-1 text-sm text-[#4B5563]">Supervised the team. No working hours and no labour cost are recorded for this Supervisor.</p>
+      </div>
+    );
+  }
   return (
     <div className="rounded-md border border-[#E5E7EB] bg-white p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -230,6 +249,7 @@ function WorkerReviewCard({
             here should already read "Finished" (closure is now gated on
             it), not the raw, now-inconsistent session status "Completed". */}
         <div className="flex flex-wrap items-center gap-2">
+          {involvementLabel ? <StatusBadge label={involvementLabel} tone="amber" /> : null}
           <StatusBadge
             label={deriveSimpleWorkerState(worker.assignmentStatus, worker.status)}
             tone={simpleWorkerStateTone(deriveSimpleWorkerState(worker.assignmentStatus, worker.status))}
@@ -397,6 +417,10 @@ export function ClosureReviewModal({
   const [returnMode, setReturnMode] = useState(false);
   const [returnReason, setReturnReason] = useState("");
   const [isReturning, setIsReturning] = useState(false);
+  // Material prices on screen (the table reports them): Approve sends the
+  // changes and the server saves every shown price with the closure.
+  const [materialDraft, setMaterialDraft] = useState<MaterialPriceDraft | null>(null);
+  const [materialNotice, setMaterialNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const hasCalledOnLoaded = useRef(false);
 
   useEffect(() => {
@@ -465,11 +489,22 @@ export function ClosureReviewModal({
       form.set("work_order_id", detail.id);
       form.set("comments", managerNote.trim());
       form.set("time_fingerprint", detail.timeFingerprint);
+      if (materialDraft) {
+        if (materialDraft.invalid) {
+          setApproveError("Check the highlighted unit costs: use numbers like 2.500 (up to 3 decimals).");
+          return;
+        }
+        if (materialDraft.needsReason && (materialDraft.reason ?? "").length < 3) {
+          setApproveError("Please write why a saved price is being changed (under the material table).");
+          return;
+        }
+        form.set("material_prices", JSON.stringify({ edits: materialDraft.edits, reason: materialDraft.reason }));
+      }
       const result = await approveJobCardClosureModalAction(null, form);
       if (!result?.ok) {
         setApproveError(result?.error ?? "Failed to approve closure.");
         // Hours changed since this review was opened: show the latest now.
-        if (/working hours have changed/i.test(result?.error ?? "")) refetch();
+        if (/have changed since you opened|changed since you opened it/i.test(result?.error ?? "")) refetch();
         return;
       }
       dispatchActionToast({ tone: "success", title: "Job Card Closed", description: `${detail.workOrderNumber ?? "Job Card"} has been closed.` });
@@ -528,7 +563,7 @@ export function ClosureReviewModal({
   // requires it), but this keeps the wording consistent with every other
   // closure surface rather than a stale, narrower check.
   const allWorkersFinished = checkWorkersReadyForClosure(
-    detail.workers.filter((w) => !isOverseeingSupervisor({ worker_role: w.role, assignment_status: w.assignmentStatus, status: w.status, total_minutes: w.hours > 0 ? 1 : 0 })).map((w) => ({
+    detail.workers.filter((w) => !isOverseeingSupervisor({ worker_role: w.role, assignment_status: w.assignmentStatus, status: w.status, total_minutes: w.totalMinutes, supervisor_involvement: w.supervisorInvolvement })).map((w) => ({
       workerAssignmentId: w.workerAssignmentId,
       workerName: w.name,
       assignmentStatus: w.assignmentStatus,
@@ -555,7 +590,7 @@ export function ClosureReviewModal({
 
   return (
     <>
-      <LargeFormModal title="Closure Review" subtitle="Review work, materials, attachments, and labor before approving." onClose={onClose}>
+      <LargeFormModal title="Closure Review" subtitle="Review work, materials, attachments, and labor before approving." onClose={onClose} size="review">
       <div className="space-y-4">
         {/* Task 2 — Job Card summary */}
         <div className="rounded-md border border-[#E5E7EB] bg-[#F9FAFB] p-3">
@@ -612,7 +647,7 @@ export function ClosureReviewModal({
             )
           ) : (
             <div className="mt-1.5 space-y-1.5">
-              {detail.workers.map((w) => (
+              {byTeamRole(detail.workers, (x) => x.role).map((w) => (
                 <WorkerReviewCard
                   key={w.workerAssignmentId}
                   worker={w}
@@ -638,29 +673,51 @@ export function ClosureReviewModal({
               a Manager sees the worker cost totals, not just a duplicate of
               a single worker's own card. */}
           {detail.workers.length > 0 && (
-            <div className="mt-2 overflow-x-auto rounded-md border border-[#E5E7EB]">
-              <table className="w-full min-w-[560px] text-left text-[11px]">
-                <thead className="bg-[#F9FAFB] text-[9px] font-black uppercase tracking-wide text-[#9CA3AF]">
+            // Same bordered style as the Materials table below (cell borders
+            // #D1D5DB, light grey header and total row). Display only: times
+            // are the stored minutes shown as "1 h 30 min", amounts unchanged.
+            <div className="mt-2 overflow-x-auto" data-testid="closure-worker-table">
+              <table className="w-full min-w-[640px] border-collapse text-left [&_td]:[overflow-wrap:break-word] [&_th]:[overflow-wrap:break-word]">
+                <thead>
                   <tr>
-                    <th className="px-2 py-1.5">Worker</th>
-                    <th className="px-2 py-1.5">Estimated Hours</th>
-                    <th className="px-2 py-1.5">Actual Hours</th>
-                    {detail.canViewCosts ? <th className="px-2 py-1.5">Direct Labor Cost</th> : null}
-                    <th className="px-2 py-1.5">Status</th>
+                    <th className="min-w-[12rem] border border-[#D1D5DB] bg-[#F3F4F6] px-3 py-2.5 text-[13px] font-semibold text-[#374151]">Worker</th>
+                    <th className="border border-[#D1D5DB] bg-[#F3F4F6] px-3 py-2.5 text-right text-[13px] font-semibold text-[#374151]">Estimated Hours</th>
+                    <th className="border border-[#D1D5DB] bg-[#F3F4F6] px-3 py-2.5 text-right text-[13px] font-semibold text-[#374151]">Actual Hours</th>
+                    {detail.canViewCosts ? <th className="border border-[#D1D5DB] bg-[#F3F4F6] px-3 py-2.5 text-right text-[13px] font-semibold text-[#374151]">Direct Labor Cost</th> : null}
+                    <th className="border border-[#D1D5DB] bg-[#F3F4F6] px-3 py-2.5 text-[13px] font-semibold text-[#374151]">Status</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#F3F4F6]">
-                  {detail.workers.map((w) => {
+                <tbody>
+                  {byTeamRole(detail.workers, (x) => x.role).map((w) => {
                     const variance = computeHoursVariance(w.estimatedHours, w.hours);
+                    const label = supervisorInvolvementLabel({ worker_role: w.role, supervisor_involvement: w.supervisorInvolvement, total_minutes: w.totalMinutes });
+                    if (label === SUPERVISION_ONLY_LABEL && w.sessionsCount === 0) {
+                      return (
+                        <tr key={w.workerAssignmentId}>
+                          <td className="border border-[#D1D5DB] px-3 py-2.5 align-top">
+                            <p className="text-[15px] font-semibold text-[#111827]">{w.name}</p>
+                            <p className="text-[13px] text-[#4B5563]">{w.role}</p>
+                          </td>
+                          <td className="border border-[#D1D5DB] px-3 py-2.5 text-right align-top text-[15px] text-[#374151]">—</td>
+                          <td className="border border-[#D1D5DB] px-3 py-2.5 text-right align-top text-[15px] text-[#374151]">—</td>
+                          {detail.canViewCosts ? <td className="border border-[#D1D5DB] px-3 py-2.5 text-right align-top text-[15px] text-[#374151]">—</td> : null}
+                          <td className="border border-[#D1D5DB] px-3 py-2.5 align-top [&>span]:whitespace-nowrap [&>span]:text-[13px]"><StatusBadge label={SUPERVISION_ONLY_LABEL} tone="gray" /></td>
+                        </tr>
+                      );
+                    }
                     return (
                       <tr key={w.workerAssignmentId}>
-                        <td className="px-2 py-1.5 font-semibold text-[#111827]">{w.name}</td>
-                        <td className="px-2 py-1.5 text-[#4B5563]">{w.estimatedHours !== null ? `${w.estimatedHours} h` : "—"}</td>
-                        <td className="px-2 py-1.5 text-[#4B5563]">{w.hours.toFixed(2)} h</td>
+                        <td className="border border-[#D1D5DB] px-3 py-2.5 align-top">
+                          <p className="text-[15px] font-semibold text-[#111827]">{w.name}</p>
+                          <p className="text-[13px] text-[#4B5563]">{w.role}</p>
+                          {label ? <p className="text-[13px] font-semibold text-amber-700">{label}</p> : null}
+                        </td>
+                        <td className="border border-[#D1D5DB] px-3 py-2.5 text-right align-top text-[15px] whitespace-nowrap tabular-nums text-[#374151]">{w.estimatedHours !== null ? formatDecimalHours(w.estimatedHours) : "—"}</td>
+                        <td className="border border-[#D1D5DB] px-3 py-2.5 text-right align-top text-[15px] font-semibold whitespace-nowrap tabular-nums text-[#111827]">{formatDurationMinutes(w.minutes)}</td>
                         {detail.canViewCosts ? (
-                          <td className="px-2 py-1.5 text-[#4B5563]">{w.directLaborCost !== null ? `${w.directLaborCost.toFixed(3)} KWD` : "—"}</td>
+                          <td className="border border-[#D1D5DB] px-3 py-2.5 text-right align-top text-[15px] whitespace-nowrap tabular-nums text-[#111827]">{w.directLaborCost !== null ? `${w.directLaborCost.toFixed(3)} KWD` : "—"}</td>
                         ) : null}
-                        <td className="px-2 py-1.5">
+                        <td className="border border-[#D1D5DB] px-3 py-2.5 align-top [&>span]:whitespace-nowrap [&>span]:text-[13px]">
                           <StatusBadge label={variance.label} tone={hoursVarianceTone(variance.status)} />
                         </td>
                       </tr>
@@ -675,19 +732,20 @@ export function ClosureReviewModal({
                     summary below, never per worker or summed here). The
                     entire row stays gated on canViewCosts, same reasoning as
                     before (its own labels are cost-summary wording). */}
-                {detail.canViewCosts && (
-                  <tfoot>
-                    <tr className="border-t-2 border-[#E5E7EB] bg-[#F3F4F6] font-bold">
-                      <td className="px-2 py-1.5 text-[#111827]">Total Direct Labor Cost</td>
-                      <td className="px-2 py-1.5 text-[#4B5563]">—</td>
-                      <td className="px-2 py-1.5 text-[#111827]">
-                        {detail.totalHours.toFixed(2)} h
-                      </td>
-                      <td className="px-2 py-1.5 text-[#111827]">{detail.directLaborCostTotal !== null ? `${detail.directLaborCostTotal.toFixed(3)} KWD` : "—"}</td>
-                      <td className="px-2 py-1.5"></td>
-                    </tr>
-                  </tfoot>
-                )}
+                {/* Total row: each total under its own column. Estimated = the
+                    Job Card's computed estimate (detail.estimatedHours, the
+                    shared rule) — "—" when none, never invented. */}
+                <tfoot>
+                  <tr className="bg-[#F3F4F6]" data-testid="closure-worker-total">
+                    <td className="border border-[#D1D5DB] px-3 py-3 text-base font-bold text-[#111827]">{detail.canViewCosts ? "Total Direct Labor Cost" : "Total"}</td>
+                    <td className="border border-[#D1D5DB] px-3 py-3 text-right text-[17px] font-bold whitespace-nowrap tabular-nums text-[#111827]">{detail.estimatedHours !== null ? formatDecimalHours(detail.estimatedHours) : "—"}</td>
+                    <td className="border border-[#D1D5DB] px-3 py-3 text-right text-[18px] font-bold whitespace-nowrap tabular-nums text-[#111827]">{formatDurationMinutes(detail.totalMinutes)}</td>
+                    {detail.canViewCosts ? (
+                      <td className="border border-[#D1D5DB] px-3 py-3 text-right text-[18px] font-bold whitespace-nowrap tabular-nums text-[#111827]">{detail.directLaborCostTotal !== null ? `${detail.directLaborCostTotal.toFixed(3)} KWD` : "—"}</td>
+                    ) : null}
+                    <td className="border border-[#D1D5DB] px-3 py-3" />
+                  </tr>
+                </tfoot>
               </table>
             </div>
           )}
@@ -710,72 +768,29 @@ export function ClosureReviewModal({
               <NotRequiredNote label="No Materials Required" confirmation={detail.requirements.materialsConfirmation} />
             </div>
           ) : null}
-          {detail.materials.length === 0 ? (
+          {detail.canViewCosts && (detail.materials.length > 0 || detail.manualMaterials.length > 0) ? (
+            // Job Card material pricing: per-issue actual costs, manual
+            // materials / outside services, estimates shown apart, and the
+            // Manager's Save Material Prices (closure-material-costs.tsx).
+            // Mounted again on every reload (new fingerprint) so it always
+            // starts from the saved prices.
+            <ClosureMaterialCosts
+              key={detail.timeFingerprint}
+              detail={detail}
+              notice={materialNotice}
+              onChange={setMaterialDraft}
+              onSaved={(notice) => {
+                setMaterialNotice(notice);
+                setApproveError(null);
+                refetch();
+              }}
+            />
+          ) : detail.materials.length === 0 ? (
             detail.requirements.materials === "missing" ? (
               <p className="mt-1 text-xs font-semibold text-amber-700">No materials recorded, and No Materials Required was not confirmed.</p>
             ) : detail.requirements.materials === "present" ? (
               <p className="mt-1 text-xs text-[#9CA3AF]">No required materials on this Job Card.</p>
             ) : null
-          ) : detail.canViewCosts ? (
-            // Closure Review Work and Material Cost Unit 10G.72, Task 5/7 —
-            // cost-permitted view: adds Unit/Unit Cost/Total Cost columns.
-            // "Unpriced" (never "0.000 KWD") for a material with no recorded
-            // unit cost, matching Task 5's own "do not invent costs" rule.
-            <div className="mt-1.5 overflow-x-auto rounded-md border border-[#E5E7EB]">
-              <table className="w-full min-w-[640px] text-left text-[11px]">
-                <thead className="bg-[#F9FAFB] text-[9px] font-black uppercase tracking-wide text-[#9CA3AF]">
-                  <tr>
-                    <th className="px-2 py-1.5">Material</th>
-                    <th className="px-2 py-1.5">Required</th>
-                    <th className="px-2 py-1.5">Issued</th>
-                    <th className="px-2 py-1.5">Remaining</th>
-                    <th className="px-2 py-1.5">Unit</th>
-                    <th className="px-2 py-1.5">Unit Cost</th>
-                    <th className="px-2 py-1.5">Total Cost</th>
-                    <th className="px-2 py-1.5">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F3F4F6]">
-                  {detail.materials.map((m, i) => (
-                    <tr key={i}>
-                      <td className="px-2 py-1.5 font-semibold text-[#111827]">{m.description}</td>
-                      <td className="px-2 py-1.5 text-[#4B5563]">{m.requiredQty}</td>
-                      <td className="px-2 py-1.5 text-[#4B5563]">{m.issuedQty}</td>
-                      <td className="px-2 py-1.5 text-[#4B5563]">{m.remainingQty}</td>
-                      <td className="px-2 py-1.5 text-[#4B5563]">{m.unit}</td>
-                      <td className="px-2 py-1.5 text-[#4B5563]">
-                        {m.isUnpriced ? <span className="font-semibold text-amber-700">Unpriced</span> : m.unitCost !== null ? `${m.unitCost.toFixed(3)} KWD` : "—"}
-                      </td>
-                      <td className="px-2 py-1.5 text-[#4B5563]">
-                        {m.isUnpriced ? <span className="font-semibold text-amber-700">Unpriced</span> : m.totalCost !== null ? `${m.totalCost.toFixed(3)} KWD` : "—"}
-                      </td>
-                      <td className="px-2 py-1.5">
-                        <StatusBadge label={m.status} tone={materialsBadgeTone(m.status)} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                {/* Unit 10G.72A, Task 4 — the material table's own Total
-                    Material Cost footer row, directly under the table (not
-                    only in a separate top summary). Same already-computed
-                    materialCostTotal from getClosureReviewDetailAction — no
-                    new calculation here. */}
-                <tfoot>
-                  <tr className="border-t-2 border-[#E5E7EB] bg-[#F3F4F6] font-bold">
-                    <td colSpan={6} className="px-2 py-1.5 text-right text-[#111827]">Total Material Cost</td>
-                    <td className="px-2 py-1.5 text-[#111827]">{detail.materialCostTotal !== null ? `${detail.materialCostTotal.toFixed(3)} KWD` : "—"}</td>
-                    <td className="px-2 py-1.5"></td>
-                  </tr>
-                </tfoot>
-              </table>
-              {/* Task 4 — the exact required combined wording, shown only
-                  when at least one line has no recorded unit cost. */}
-              {detail.hasUnpricedMaterial ? (
-                <p className="border-t border-[#E5E7EB] bg-amber-50 px-2 py-1.5 text-[11px] font-semibold text-amber-800">
-                  Some materials do not have unit cost recorded. Material total excludes unpriced lines.
-                </p>
-              ) : null}
-            </div>
           ) : (
             // Task 7 — non-cost users keep the existing status/quantity-only
             // view, unchanged.
@@ -809,13 +824,19 @@ export function ClosureReviewModal({
             <p className="text-[10px] font-black uppercase tracking-wide text-[#9CA3AF]">Final Job Card Cost</p>
             <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <CostTile label="Direct Labor Cost" value={detail.directLaborCostTotal} />
-              <CostTile label="Material Cost" value={detail.materialCostTotal} />
+              {/* Follows the prices in the material table as they are typed. */}
+              <CostTile label="Material Cost" value={materialDraft ? materialDraft.materialTotal : detail.materialCostTotal} />
               <CostTile label="Indirect Cost" value={detail.jobCardIndirectCost} />
-              <CostTile label="Grand Total Job Cost" value={detail.grandTotalJobCost} emphasize />
+              <CostTile
+                label="Grand Total Job Cost"
+                value={
+                  materialDraft
+                    ? Math.round(((detail.directLaborCostTotal ?? 0) + materialDraft.materialTotal + (detail.jobCardIndirectCost ?? 0)) * 1000) / 1000
+                    : detail.grandTotalJobCost
+                }
+                emphasize
+              />
             </div>
-            {detail.hasUnpricedMaterial ? (
-              <p className="mt-2 text-xs font-semibold text-amber-700">Grand total excludes unpriced material lines.</p>
-            ) : null}
           </div>
         ) : null}
 

@@ -81,6 +81,9 @@ export const internalTeamRosterSchema = z.object({
   // (checked in assignInternalTeamRoster); a stray/stale key is silently
   // ignored, never an error.
   estimatedHoursByWorkerId: z.record(z.string().uuid(), z.number().min(0)).optional().default({}),
+  // Supervisor's Involvement (lib/work-orders/supervisor-involvement.ts).
+  // Left out = the Supervisor's saved value is kept as it is.
+  supervisorInvolvement: z.enum(["supervision_only", "worked"]).optional(),
 });
 
 export type InternalTeamRosterInput = z.infer<typeof internalTeamRosterSchema>;

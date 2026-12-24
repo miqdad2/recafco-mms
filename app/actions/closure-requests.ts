@@ -3,19 +3,29 @@
 import { requireUser, type CurrentUserContext } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
-import { canViewCosts as canViewCostsForContext } from "@/lib/security/permissions";
+import { canEditJobCardMaterialCosts, canViewCosts as canViewCostsForContext } from "@/lib/security/permissions";
+import { revalidatePath } from "next/cache";
+import { AppError } from "@/lib/errors/app-error";
+import { saveJobCardMaterialPrices } from "@/lib/backend/work-orders/material-cost-review";
+import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
+import type { MaterialPriceEdit, MaterialPriceStatus } from "@/lib/work-orders/material-cost-rules";
 import { canViewEntityFile } from "@/lib/security/file-access";
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { getMaterialFulfillmentForWorkOrder, type MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
 import { getWorkOrderLaborSummariesBulk } from "@/lib/work-orders/work-session-totals";
 import { deriveEstimatedTotalHours } from "@/lib/work-orders/estimated-hours";
 import { getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
-import { getIssuedMovementsForWorkOrders, priceJobCardMaterials } from "@/lib/work-orders/job-card-cost-summary";
+import {
+  getIssuedMovementsForWorkOrders,
+  getManualRequirementCostsForWorkOrders,
+  priceJobCardMaterials,
+  type PricedIssue,
+} from "@/lib/work-orders/job-card-cost-summary";
 import { getJobCardIndirectCostSetting } from "@/lib/work-orders/job-card-indirect-cost";
 import { getWorkTimeSourceSummaries } from "@/lib/backend/work-orders/work-time-corrections";
 import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
-import { checkClosureRequirements, countedWorkers, type ClosureRequirementsCheck } from "@/lib/work-orders/closure-readiness";
+import { byTeamRole, checkClosureRequirements, countedWorkers, type ClosureRequirementsCheck } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
 import type { JobCardTiming } from "@/lib/work-orders/job-card-timing";
@@ -69,6 +79,8 @@ export type ClosureReviewWorker = {
   role: string;
   skillCategory: string | null;
   hours: number;
+  // Stored minutes behind `hours` (display as "1 h 30 min"; never recalculated).
+  minutes: number;
   hourlyRate: number | null;
   totalPay: number | null;
   // Closure Review Work and Material Cost Unit 10G.72, Task 3/4/9, corrected
@@ -98,9 +110,14 @@ export type ClosureReviewWorker = {
   estimatedHours: number | null;
   // Worker Hours Manager Review: Data Entry changes of this worker waiting for the Manager.
   hoursReview: HoursReviewBadge | null;
+  // Supervisor's Involvement ('supervision_only' | 'worked' | null = not stated).
+  supervisorInvolvement: string | null;
+  totalMinutes: number;
 };
 
 export type ClosureReviewMaterial = {
+  // work_order_required_parts.id
+  id: string;
   description: string;
   requiredQty: number;
   issuedQty: number;
@@ -116,6 +133,26 @@ export type ClosureReviewMaterial = {
   unitCost: number | null;
   totalCost: number | null;
   isUnpriced: boolean;
+  // Job Card material pricing (cost viewers only; else "not_issued" / [] / null).
+  priceStatus: MaterialPriceStatus;
+  // Each issue of this line with its own price — the Manager corrects issue by issue.
+  issues: PricedIssue[];
+  // The New Job Card planning price (never part of any total).
+  estimatedUnitCost: number | null;
+};
+
+// A manual material / outside service: actual cost = Manager-confirmed unit cost × quantity.
+export type ClosureReviewManualMaterial = {
+  id: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  estimatedUnitCost: number | null;
+  confirmedUnitCost: number | null;
+  // The price in use: confirmed, else the Job Card price.
+  unitCost: number | null;
+  totalCost: number | null;
+  priceStatus: MaterialPriceStatus;
 };
 
 export type ClosureReviewAttachment = {
@@ -140,6 +177,7 @@ export type ClosureReviewDetail = {
   workers: ClosureReviewWorker[];
   workersCount: number;
   totalHours: number;
+  totalMinutes: number;
   // Job Card Opened / Work Completed / Duration, same as every other screen.
   timing: JobCardTiming;
   // Manual Worker Time Entry — where the hours came from (minutes, no money).
@@ -149,6 +187,10 @@ export type ClosureReviewDetail = {
   // work_orders.estimated_labor_hours — visible regardless of canViewCosts.
   estimatedHours: number | null;
   materials: ClosureReviewMaterial[];
+  // Cost viewers only (empty otherwise — the lines themselves are listed on the Job Card).
+  manualMaterials: ClosureReviewManualMaterial[];
+  // Manager with cost permission: may set / correct actual material costs here.
+  canEditMaterialCosts: boolean;
   materialsFullyIssued: boolean;
   // Workers / materials: present, confirmed not required (with who, when and
   // the workers reason), or missing — closure-readiness.ts
@@ -216,7 +258,11 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
   });
   if (!wo) return null;
 
-  const [laborMap, fulfillment, canViewFiles, requirementFacts, { timing }, timeFingerprint] = await Promise.all([
+  // Read FIRST: if anything changes while the rest loads, this value is the
+  // older one, so approving or saving from this review is refused (safe)
+  // rather than accepted against figures that are already out of date.
+  const timeFingerprint = await getWorkTimeFingerprint(prisma, workOrderId);
+  const [laborMap, fulfillment, canViewFiles, requirementFacts, { timing }] = await Promise.all([
     // Task 3 — the bulk variant (single-element array) is used deliberately
     // even for one Job Card: it's the only function that also carries
     // skill_category/sessions_count (see lib/work-orders/work-session-totals.ts) —
@@ -227,7 +273,6 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
     canViewEntityFile(context, "work-order-files", workOrderId),
     getClosureRequirementFactsFor(prisma, workOrderId),
     getJobCardTiming(prisma, wo),
-    getWorkTimeFingerprint(prisma, workOrderId),
   ]);
   const laborSummary = laborMap.get(workOrderId) ?? { workers: [], total_minutes: 0, total_hours: 0, total_amount: 0, has_active_session: false, today_minutes: 0, today_amount: 0, week_minutes: 0, week_amount: 0, month_minutes: 0, month_amount: 0 };
   const requirementsCheck = checkClosureRequirements({
@@ -259,10 +304,27 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       : new Map<string, number | null>();
   // Each issue's own stored price (typed or automatic at issue) — the same
   // shared rule as the Job Card print and every report (priceJobCardMaterials).
-  const pricedMaterials =
+  const manualRequirements = canViewCosts ? (await getManualRequirementCostsForWorkOrders([workOrderId])).get(workOrderId) ?? [] : [];
+  // The Job Card price Data Entry typed for each line (material-cost-rules.ts order).
+  const estimatedById = new Map(
     canViewCosts && fulfillment.length > 0
-      ? priceJobCardMaterials(fulfillment, unitCostByKey, (await getIssuedMovementsForWorkOrders([workOrderId])).get(workOrderId) ?? [])
-      : null;
+      ? (
+          await prisma.workOrderRequiredPart.findMany({
+            where: { id: { in: fulfillment.map((f) => f.id) } },
+            select: { id: true, estimated_unit_cost: true },
+          })
+        ).map((r) => [r.id, r.estimated_unit_cost !== null ? Number(r.estimated_unit_cost) : null])
+      : []
+  );
+  const pricedMaterials = canViewCosts
+    ? priceJobCardMaterials(
+        fulfillment,
+        unitCostByKey,
+        fulfillment.length > 0 ? (await getIssuedMovementsForWorkOrders([workOrderId])).get(workOrderId) ?? [] : [],
+        manualRequirements,
+        estimatedById
+      )
+    : null;
 
   const approval = wo.approvals[0] ?? null;
   const profileIds = [
@@ -290,6 +352,7 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
     // 0) when no price is known, so an unpriced line is never treated as free.
     const line = pricedMaterials?.materialLineById.get(f.id) ?? null;
     return {
+      id: f.id,
       description: f.description,
       requiredQty: f.required_qty,
       issuedQty: f.issued_qty,
@@ -299,8 +362,22 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       unitCost: canViewCosts ? line?.unitCost ?? null : null,
       totalCost: canViewCosts ? line?.totalCost ?? null : null,
       isUnpriced: canViewCosts && (line?.isUnpriced ?? true),
+      priceStatus: canViewCosts ? line?.priceStatus ?? "missing" : "not_issued",
+      issues: canViewCosts ? line?.issues ?? [] : [],
+      estimatedUnitCost: canViewCosts ? estimatedById.get(f.id) ?? null : null,
     };
   });
+  const manualMaterials: ClosureReviewManualMaterial[] = (pricedMaterials?.manualLines ?? []).map((m) => ({
+    id: m.id,
+    description: m.description,
+    quantity: m.quantity,
+    unit: m.unit,
+    estimatedUnitCost: m.estimatedUnitCost,
+    confirmedUnitCost: m.confirmedUnitCost,
+    unitCost: m.unitCost,
+    totalCost: m.totalCost,
+    priceStatus: m.priceStatus,
+  }));
 
   // "Grand total excludes unpriced material lines": summed only over priced
   // quantities; never substitutes 0 for a missing cost.
@@ -336,12 +413,14 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
     // what the Closure Requests LIST still uses for its own "Requested by"
     // — left as-is there, out of scope for this unit).
     requestedByName: approval?.decided_by ? nameById.get(approval.decided_by) ?? null : null,
-    workers: laborSummary.workers.map((w) => ({
+    // Team order: Supervisor, Technicians, Helpers / Labor.
+    workers: byTeamRole(laborSummary.workers, (w) => w.worker_role).map((w) => ({
       workerAssignmentId: w.worker_assignment_id,
       name: w.worker_name,
       role: w.worker_role,
       skillCategory: w.skill_category ?? null,
       hours: w.total_hours,
+      minutes: w.total_minutes,
       hourlyRate: canViewCosts ? w.hourly_rate_snapshot : null,
       totalPay: canViewCosts ? w.total_amount : null,
       // Job Card Level Indirect Cost Correction Unit 10G.72B, Task 1/3 —
@@ -354,9 +433,12 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       assignmentStatus: w.assignment_status,
       estimatedHours: w.estimated_hours,
       hoursReview: timeSource?.hoursReviewByAssignment[w.worker_assignment_id] ?? null,
+      supervisorInvolvement: w.supervisor_involvement,
+      totalMinutes: w.total_minutes,
     })),
     workersCount: laborSummary.workers.length,
     totalHours: laborSummary.total_hours,
+    totalMinutes: laborSummary.total_minutes,
     timing,
     timeSources: {
       automaticMinutes: timeSource?.automaticMinutes ?? 0,
@@ -374,6 +456,8 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       status: wo.status,
     }).hours,
     materials,
+    manualMaterials,
+    canEditMaterialCosts: canViewCosts && canEditJobCardMaterialCosts(context) && wo.status !== "Closed",
     materialsFullyIssued: materials.length > 0 && materials.every((m) => m.status === "Fully Issued"),
     requirements: {
       workers: requirementsCheck.workers,
@@ -391,4 +475,36 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
     grandTotalJobCost,
     hasUnpricedMaterial,
   };
+}
+
+// Closure Review "Save Material Prices" — see lib/backend/work-orders/material-cost-review.ts.
+// expectedFingerprint is the review fingerprint the Manager is looking at;
+// the result carries the new one, so the following Approve uses the prices
+// that were just committed.
+export type SaveMaterialPricesActionResult =
+  | { ok: true; changed: number; fingerprint: string }
+  | { ok: false; error: string; conflict: boolean };
+
+export async function saveJobCardMaterialPricesAction(
+  workOrderId: string,
+  edits: MaterialPriceEdit[],
+  reason: string | null,
+  expectedFingerprint: string | null
+): Promise<SaveMaterialPricesActionResult> {
+  const context = await requireUser();
+  try {
+    const result = await saveJobCardMaterialPrices(context, workOrderId, { edits, reason, expectedFingerprint });
+    if (result.changed > 0) {
+      await emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_UPDATED, workOrderId, context.userId);
+      revalidatePath(`/maintenance/work-orders/${workOrderId}`);
+      revalidatePath("/maintenance/work-orders");
+      revalidatePath("/dashboard");
+      revalidatePath("/store/offline-inventory/movements");
+    }
+    return { ok: true, changed: result.changed, fingerprint: result.fingerprint };
+  } catch (error) {
+    if (error instanceof AppError) return { ok: false, error: error.message, conflict: error.code === "CONFLICT" };
+    console.error("[closure-requests.saveJobCardMaterialPricesAction] failed", error);
+    return { ok: false, error: "Could not save the material prices. Nothing was changed.", conflict: false };
+  }
 }

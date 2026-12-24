@@ -3,6 +3,8 @@ import "server-only";
 import { z } from "zod";
 
 import { parseKuwaitInputValue } from "@/lib/format/kuwait-time";
+import { parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
+import { checkSupervisorTime, parseSupervisorInvolvement, type SupervisorInvolvement } from "@/lib/work-orders/supervisor-involvement";
 import { checkJobCardDateRange, isIsoDate, JOB_CARD_DATE_MESSAGES, jobCardOpenedAt, toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
 import {
   getMaterialUnitSetupByKey,
@@ -131,6 +133,16 @@ function rowValue(formData: FormData, name: string, index: number) {
   return String(formData.get(`${name}_${index}`) ?? "").trim();
 }
 
+// Optional estimated Unit Cost (KWD per unit) typed on the New Job Card:
+// blank → null (not entered); 0 is a deliberate zero. Planning only — never
+// an actual cost (lib/work-orders/material-cost-rules.ts). Who may post it is
+// checked by the caller (canEnterMaterialRequestPrice).
+function estimatedUnitCostValue(formData: FormData, index: number, materialName: string): number | null {
+  const parsed = parseMaterialUnitCost(rowValue(formData, "req_part_unit_cost", index));
+  if (!parsed.ok) throw new RequiredPartRowError(`"${materialName}": ${parsed.error.replace(/^Unit cost/, "Unit price")}`);
+  return parsed.value;
+}
+
 function numberValue(value: string) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -206,6 +218,9 @@ export type ParsedRequiredPartRow = {
   // lib/work-orders/manual-requirements.ts); omitted = 'inventory' (the
   // column default), so every existing caller is unchanged.
   entry_type?: RequirementEntryType;
+  // New Job Card estimated unit cost (KWD per unit_of_measure); omitted /
+  // null = not entered.
+  estimated_unit_cost?: number | null;
 };
 
 export class RequiredPartRowError extends Error {}
@@ -222,7 +237,9 @@ function parseManualRequiredPartRow(formData: FormData, index: number): ParsedRe
   const notes = rowValue(formData, "req_part_notes", index);
   const problem = manualRequirementProblem({ description, quantity, unit, notes });
   if (problem) throw new RequiredPartRowError(problem);
+  const estimated_unit_cost = estimatedUnitCostValue(formData, index, description);
   return {
+    estimated_unit_cost,
     description,
     part_number: null,
     quantity_required: parseManualQuantity(quantity)!,
@@ -263,6 +280,8 @@ async function parseInventoryFirstRequiredPartRow(formData: FormData, index: num
     throw new RequiredPartRowError(`Choose ${material.unit}${setup.purchase_unit ? ` or ${setup.purchase_unit}` : ""} for "${material.display_name}".`);
   }
   const stockQty = Math.round(enteredQty * (isPurchaseUnit ? setup.conversion_quantity! : 1) * 1e6) / 1e6;
+  // Per Stock Unit (unit_of_measure), the unit stock is issued in.
+  const estimated_unit_cost = estimatedUnitCostValue(formData, index, material.display_name);
 
   const resolution = await resolveMaterialMatchByKey(material.key);
   let availability_status = "unchecked";
@@ -287,6 +306,7 @@ async function parseInventoryFirstRequiredPartRow(formData: FormData, index: num
     purchase_unit: setup.purchase_unit,
     conversion_quantity: setup.conversion_quantity,
     entry_type: INVENTORY_ENTRY_TYPE,
+    estimated_unit_cost,
   };
 }
 
@@ -342,6 +362,9 @@ export type ManualRequirementEdit = {
   quantity_required: number;
   unit_of_measure: string;
   notes: string | null;
+  // Edit Job Card price (manual_req_price_*, only when manual_req_price_present=1):
+  // undefined = not posted (kept), null = blank (unknown), 0 = a real zero.
+  estimated_unit_cost?: number | null;
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -359,12 +382,19 @@ export function parseManualRequirementEdits(formData: FormData): { posted: boole
     if (problem) throw new RequiredPartRowError(problem);
     const id = rowValue(formData, "manual_req_id", index);
     if (id && !UUID_PATTERN.test(id)) throw new RequiredPartRowError("This page is out of date. Reload it and try again.");
+    let estimated_unit_cost: number | null | undefined = undefined;
+    if (formData.get("manual_req_price_present") === "1") {
+      const price = parseMaterialUnitCost(rowValue(formData, "manual_req_price", index));
+      if (!price.ok) throw new RequiredPartRowError(`"${description}": ${price.error.replace(/^Unit cost/, "Unit price")}`);
+      estimated_unit_cost = price.value;
+    }
     rows.push({
       id: id || null,
       description,
       quantity_required: parseManualQuantity(quantity)!,
       unit_of_measure: normalizeManualUnit(unit),
       notes: notes || null,
+      ...(estimated_unit_cost !== undefined ? { estimated_unit_cost } : {}),
     });
   }
   return { posted: true, rows };
@@ -385,6 +415,13 @@ export type WizardAssignment =
       // 2/4: keyed by worker_profiles.id, same convention
       // internalTeamRosterSchema.estimatedHoursByWorkerId uses.
       estimatedHoursByWorkerId: Record<string, number>;
+      // Supervisor's Involvement (Step 3), only with a Supervisor. Optional
+      // Actual Working Time for a Supervisor who worked: the Kuwait work date
+      // and whole minutes, plus the decimal hours the manual-entry validation
+      // takes. null = to be recorded later. supervisorProblem = invalid input.
+      supervisorInvolvement: SupervisorInvolvement | null;
+      supervisorTime: { workDate: string; minutes: number; actualHours: string } | null;
+      supervisorProblem?: string;
     }
   | { kind: "FREELANCER"; name: string; phone?: string; trade?: string; amount?: number; notes?: string }
   | { kind: "EXTERNAL_COMPANY"; company: string; contact?: string; phone?: string; trade?: string; amount?: number; notes?: string };
@@ -434,7 +471,23 @@ export function parseWizardAssignment(formData: FormData): WizardAssignment | nu
     const technicianIds = formData.getAll("assign_technician_ids").map(String).filter(Boolean);
     const helperIds = formData.getAll("assign_helper_ids").map(String).filter(Boolean);
     if (!supervisorId && technicianIds.length === 0 && helperIds.length === 0) return null;
-    return { kind: "INTERNAL_TEAM", supervisorId, technicianIds, helperIds, notes, estimatedHoursByWorkerId: parseWorkerEstimates(formData) };
+    const estimatedHoursByWorkerId = parseWorkerEstimates(formData);
+    const supervisorInvolvement = supervisorId ? parseSupervisorInvolvement(formData.get("assign_supervisor_involvement")) : null;
+    let supervisorTime: { workDate: string; minutes: number; actualHours: string } | null = null;
+    let supervisorProblem: string | undefined;
+    if (supervisorId && !supervisorInvolvement) {
+      supervisorProblem = "Choose the Supervisor's involvement: Supervision Only or Worked on this Job Card.";
+    } else if (supervisorId && supervisorInvolvement === "supervision_only") {
+      // Supervision Only adds no worker-hour requirement.
+      delete estimatedHoursByWorkerId[supervisorId];
+    } else if (supervisorId && supervisorInvolvement === "worked") {
+      const time = checkSupervisorTime(String(formData.get("assign_supervisor_hours") ?? ""), String(formData.get("assign_supervisor_minutes") ?? ""));
+      if (!time.ok) supervisorProblem = time.message;
+      else if (time.minutes !== null) {
+        supervisorTime = { workDate: String(formData.get("assign_supervisor_work_date") ?? "").trim(), minutes: time.minutes, actualHours: time.actualHours };
+      }
+    }
+    return { kind: "INTERNAL_TEAM", supervisorId, technicianIds, helperIds, notes, estimatedHoursByWorkerId, supervisorInvolvement, supervisorTime, supervisorProblem };
   }
 
   if (type === "FREELANCER") {

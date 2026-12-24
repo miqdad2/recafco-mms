@@ -152,7 +152,7 @@ test("Imported materials: Job Card selection, General Request, Edit Material, pr
   await wizard.getByRole("option", { name: new RegExp(FIXTURE_WORKER_NAME, "i") }).first().click();
   await wizard.getByLabel(`Expected hours for ${FIXTURE_WORKER_NAME}`).fill("1");
   await wizard.getByRole("button", { name: "Next" }).click();
-  await wizard.locator('input[name="req_part_description_0"]').fill(`${CODE}A`);
+  await wizard.locator('[name="req_part_description_0"]').fill(`${CODE}A`);
   await wizard.getByRole("option", { name: new RegExp(FILTER) }).first().click();
   await wizard.locator('input[name="req_part_quantity_0"]').fill("1");
   await wizard.getByRole("button", { name: "Next" }).click();

@@ -1,0 +1,187 @@
+import "server-only";
+
+import type { BackendTransaction } from "@/lib/backend/shared/transaction";
+import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
+import { getMaterialUnitSetupByKey, getOfflineInventoryMaterialByKey, resolveMaterialMatchByKey } from "@/lib/store/offline-inventory-data";
+import { RequiredPartRowError } from "@/lib/work-orders/job-card-form";
+import {
+  MAX_INVENTORY_EDIT_ROWS,
+  planInventoryLineEdits,
+  type ExistingInventoryLine,
+  type PostedInventoryLine,
+} from "@/lib/work-orders/job-card-edit-materials";
+import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
+import { INVENTORY_ENTRY_TYPE, MANUAL_ENTRY_TYPE } from "@/lib/work-orders/manual-requirements";
+import { parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
+
+// Edit Job Card — Inventory material lines, posted as inv_req_* by the
+// Materials tab (components/work-orders/edit/job-card-materials-editor.tsx).
+// Rules: lib/work-orders/job-card-edit-materials.ts. Lines are updated in
+// place (ids kept, so price history stays linked), never deleted and
+// re-created; nothing here creates, changes or removes a stock movement, and
+// only the Job Card price (estimated_unit_cost) is written — never the
+// Manager's confirmed costs or an issue's own price.
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const value = (formData: FormData, name: string, index: number) => String(formData.get(`${name}_${index}`) ?? "").trim();
+
+type NewMaterial = NonNullable<Awaited<ReturnType<typeof getOfflineInventoryMaterialByKey>>>;
+export type ParsedInventoryEdits = {
+  posted: boolean;
+  pricePosted: boolean;
+  rows: PostedInventoryLine[];
+  newMaterials: Map<string, NewMaterial>;
+};
+
+export async function parsePostedInventoryLines(formData: FormData, canEnterPrices: boolean): Promise<ParsedInventoryEdits> {
+  const empty: ParsedInventoryEdits = { posted: false, pricePosted: false, rows: [], newMaterials: new Map() };
+  if (formData.get("inv_req_present") !== "1") return empty;
+  const pricePosted = formData.get("inv_req_price_present") === "1";
+  if (pricePosted && !canEnterPrices) throw new RequiredPartRowError("You do not have permission to enter material prices.");
+  const rows: PostedInventoryLine[] = [];
+  const newMaterials = new Map<string, NewMaterial>();
+  for (let index = 0; index < MAX_INVENTORY_EDIT_ROWS; index++) {
+    const id = value(formData, "inv_req_id", index);
+    const key = value(formData, "inv_req_key", index);
+    if (!id && !key) continue;
+    if (id && !UUID.test(id)) throw new RequiredPartRowError("This page is out of date. Reload it and try again.");
+    let description = value(formData, "inv_req_description", index) || "this material";
+    let unit = value(formData, "inv_req_unit", index);
+    if (!id) {
+      const material = await getOfflineInventoryMaterialByKey(key);
+      if (!material) throw new RequiredPartRowError(`"${description}" is not in Inventory. Search and choose it from the list.`);
+      description = material.display_name;
+      unit = material.unit;
+      newMaterials.set(key, material);
+    }
+    const qtyText = value(formData, "inv_req_qty", index);
+    const quantity = Number(qtyText);
+    if (!qtyText || !Number.isFinite(quantity)) throw new RequiredPartRowError(`Enter the quantity for "${description}".`);
+    let price: number | null | undefined = undefined;
+    if (pricePosted) {
+      const parsed = parseMaterialUnitCost(value(formData, "inv_req_price", index));
+      if (!parsed.ok) throw new RequiredPartRowError(`"${description}": ${parsed.error.replace(/^Unit cost/, "Unit price")}`);
+      price = parsed.value;
+    }
+    rows.push({ id: id || null, materialKey: id ? null : key, description, unit, quantity, notes: value(formData, "inv_req_notes", index) || null, price });
+  }
+  return { posted: true, pricePosted, rows, newMaterials };
+}
+
+async function availabilityFor(key: string | null, stockQty: number): Promise<string> {
+  const resolution = await resolveMaterialMatchByKey(key);
+  if (!resolution.matched) return "unchecked";
+  if (resolution.balance <= 0) return "unavailable";
+  return stockQty <= resolution.balance ? "available" : "partial";
+}
+
+export type AppliedInventoryEdits =
+  | { ok: true; changed: boolean; audit: { added: string[]; updated: Array<{ id: string; description: string; quantity?: [number, number]; price?: [number | null, number | null]; notes?: boolean }>; removed: string[] } }
+  | { ok: false; problem: string; stale?: boolean };
+
+/** Applies posted Inventory line edits inside the caller's transaction (Job Card already locked). */
+export async function applyInventoryLineEdits(
+  tx: BackendTransaction,
+  actorId: string,
+  workOrderId: string,
+  parsed: ParsedInventoryEdits
+): Promise<AppliedInventoryEdits> {
+  const none = { ok: true as const, changed: false, audit: { added: [], updated: [], removed: [] } };
+  if (!parsed.posted) return none;
+
+  const [lines, fulfillment, openRequest] = await Promise.all([
+    tx.workOrderRequiredPart.findMany({
+      where: { work_order_id: workOrderId, entry_type: { not: MANUAL_ENTRY_TYPE } },
+      orderBy: [{ created_at: "asc" }, { id: "asc" }],
+      select: { id: true, description: true, unit_of_measure: true, quantity_required: true, notes: true, estimated_unit_cost: true, inventory_material_key: true },
+    }),
+    getMaterialFulfillmentForWorkOrder(tx, workOrderId),
+    tx.parts_requests.findFirst({
+      where: { work_order_id: workOrderId, status: { in: [...ACTIVE_MATERIALS_REQUEST_STATUSES] } },
+      orderBy: { created_at: "desc" },
+      select: { parts_request_number: true },
+    }),
+  ]);
+  const issuedById = new Map(fulfillment.map((f) => [f.id, f.issued_qty]));
+  const existing: ExistingInventoryLine[] = lines.map((l) => ({
+    id: l.id,
+    description: l.description,
+    unit: l.unit_of_measure,
+    quantity: Number(l.quantity_required),
+    notes: l.notes,
+    estimatedUnitCost: l.estimated_unit_cost !== null ? Number(l.estimated_unit_cost) : null,
+    issued: issuedById.get(l.id) ?? 0,
+    materialKey: l.inventory_material_key,
+  }));
+  const result = planInventoryLineEdits(existing, parsed.rows, { openRequestNumber: openRequest ? openRequest.parts_request_number ?? "" : null });
+  if (!result.ok) return result;
+  const { plan } = result;
+  if (!plan.changed) return none;
+
+  const now = new Date();
+  if (plan.remove.length) {
+    await tx.workOrderRequiredPart.deleteMany({ where: { id: { in: plan.remove.map((r) => r.id) }, work_order_id: workOrderId, entry_type: { not: MANUAL_ENTRY_TYPE } } });
+  }
+  for (const u of plan.update) {
+    await tx.workOrderRequiredPart.updateMany({
+      where: { id: u.id, work_order_id: workOrderId, entry_type: { not: MANUAL_ENTRY_TYPE } },
+      data: {
+        ...(u.quantityChanged
+          ? {
+              quantity_required: u.quantity,
+              // Now entered in the Stock Unit.
+              entered_quantity: u.quantity,
+              entered_unit: u.before.unit,
+              availability_status: await availabilityFor(u.before.materialKey, u.quantity),
+            }
+          : {}),
+        notes: u.notes,
+        ...(u.price !== undefined ? { estimated_unit_cost: u.price } : {}),
+        updated_at: now,
+      },
+    });
+  }
+  let order = 0;
+  for (const a of plan.add) {
+    const material = parsed.newMaterials.get(a.materialKey!)!;
+    const setup = await getMaterialUnitSetupByKey(material.key);
+    await tx.workOrderRequiredPart.create({
+      data: {
+        // After the existing lines, in the order entered.
+        created_at: new Date(now.getTime() + order++),
+        work_order_id: workOrderId,
+        entry_type: INVENTORY_ENTRY_TYPE,
+        description: material.display_name,
+        part_number: material.manual_part_number ?? null,
+        part_id: material.part_id,
+        inventory_material_key: material.key,
+        ss_rec_code: material.ss_rec_code,
+        quantity_required: a.quantity,
+        unit_of_measure: material.unit,
+        entered_quantity: a.quantity,
+        entered_unit: material.unit,
+        purchase_unit: setup.purchase_unit,
+        conversion_quantity: setup.conversion_quantity,
+        notes: a.notes,
+        availability_status: await availabilityFor(material.key, a.quantity),
+        estimated_unit_cost: a.price ?? null,
+        created_by: actorId,
+      },
+    });
+  }
+  return {
+    ok: true,
+    changed: true,
+    audit: {
+      added: plan.add.map((a) => `${a.description} × ${a.quantity}`),
+      updated: plan.update.map((u) => ({
+        id: u.id,
+        description: u.before.description,
+        ...(u.quantityChanged ? { quantity: [u.before.quantity, u.quantity] as [number, number] } : {}),
+        ...(u.price !== undefined ? { price: [u.before.estimatedUnitCost, u.price] as [number | null, number | null] } : {}),
+        ...((u.before.notes ?? null) !== (u.notes ?? null) ? { notes: true } : {}),
+      })),
+      removed: plan.remove.map((r) => r.description),
+    },
+  };
+}

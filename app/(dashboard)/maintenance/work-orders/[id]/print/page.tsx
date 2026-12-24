@@ -8,11 +8,13 @@ import { prisma } from "@/lib/db/prisma";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { formatDurationMinutes, formatKuwaitDate } from "@/lib/format/kuwait-time";
 import { byTeamRole } from "@/lib/work-orders/closure-readiness";
+import { SUPERVISION_ONLY_LABEL, supervisorInvolvementLabel } from "@/lib/work-orders/supervisor-involvement";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { displaySimplifiedStatus } from "@/lib/work-orders/simplified-status-display";
 import { deriveSimpleWorkerState, workerLifecycleLabel } from "@/lib/work-orders/hours-variance";
 import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete } from "@/lib/work-orders/material-fulfillment";
 import { MANUAL_ENTRY_TYPE } from "@/lib/work-orders/manual-requirements";
+import { MATERIAL_PRICE_STATUS_LABEL, MISSING_MATERIAL_COST_WARNING } from "@/lib/work-orders/material-cost-rules";
 import { getJobCardCostSummary } from "@/lib/work-orders/job-card-cost-summary";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
 import { deriveEstimatedTotalHours, historicalEstimateNote } from "@/lib/work-orders/estimated-hours";
@@ -146,6 +148,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
 
   const laborMinutesByAssignment = new Map(laborSummary.workers.map((w) => [w.worker_assignment_id, w.total_minutes]));
   const laborManualByAssignment = new Map(laborSummary.workers.map((w) => [w.worker_assignment_id, w.manual_minutes]));
+  // Supervisor's Involvement label per assignment ("Supervision Only" / "Worked — time not recorded yet").
+  const involvementByAssignment = new Map(laborSummary.workers.map((w) => [w.worker_assignment_id, (w.sessions_count ?? 0) === 0 ? supervisorInvolvementLabel(w) : null]));
   if (rawWorkerAssignments.length) {
     const sessionsByAssignment = new Map<string, typeof rawWorkSessions>();
     for (const s of rawWorkSessions) {
@@ -188,15 +192,21 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
       const manuallyEntered = sessions.some((s) => s.is_manual_entry);
       const reviewNote = rawWo.status === "Closed" ? " (approved at closure)" : " (reviewed at closure)";
       const label = workerLifecycleLabel(simpleState, laborManualByAssignment.get(a.id) ?? 0);
-      const notes = `${label === "Working" ? "In Progress" : label}${manuallyEntered ? ` · Time manually entered${reviewNote}` : ""}${timeCorrected ? ` · Time manually corrected${reviewNote}` : ""}`;
+      const involvement = involvementByAssignment.get(a.id) ?? null;
+      const supervisionOnly = involvement === SUPERVISION_ONLY_LABEL;
+      const notes = supervisionOnly
+        ? SUPERVISION_ONLY_LABEL
+        : `${involvement ? `${involvement} · ` : ""}${label === "Working" ? "In Progress" : label}${manuallyEntered ? ` · Time manually entered${reviewNote}` : ""}${timeCorrected ? ` · Time manually corrected${reviewNote}` : ""}`;
 
       workerRows.push({
         name: a.worker_profiles.name,
         employeeNo: a.worker_profiles.employee_id ?? "-",
         type: a.worker_role,
         // A manual entry without a time prints its date only.
-        start: earliest ? (earliest.start_time_known ? formatDateTime(earliest.started_at.toISOString()) : formatKuwaitDate(earliest.started_at)) : "Not recorded",
-        end: activeSession
+        start: supervisionOnly ? "-" : earliest ? (earliest.start_time_known ? formatDateTime(earliest.started_at.toISOString()) : formatKuwaitDate(earliest.started_at)) : "Not recorded",
+        end: supervisionOnly
+          ? "-"
+          : activeSession
           ? "In progress"
           : latest && latestEnd
             ? latest.end_time_known
@@ -204,7 +214,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
               : formatKuwaitDate(latestEnd)
             : "Not recorded",
         // Stored minutes shown as "1 h 30 min" (the shared formatter; never recalculated).
-        hours: formatDurationMinutes(totalMinutes),
+        // Supervision Only: no working time on paper.
+        hours: supervisionOnly ? "-" : formatDurationMinutes(totalMinutes),
         notes
       });
     }
@@ -370,6 +381,17 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
     orderBy: [{ created_at: "asc" }, { id: "asc" }],
     select: { id: true, description: true, quantity_required: true, unit_of_measure: true },
   });
+  // Estimated unit costs (New Job Card) — printed only next to a missing
+  // actual price, never in a total. Cost viewers only.
+  const estimateById = new Map<string, number>();
+  if (costSummary) {
+    const ids = [...issuedRequiredParts.map((f) => f.id), ...manualRequirements.map((r) => r.id)];
+    if (ids.length) {
+      const rows = await prisma.workOrderRequiredPart.findMany({ where: { id: { in: ids }, work_order_id: id }, select: { id: true, estimated_unit_cost: true } });
+      for (const r of rows) if (r.estimated_unit_cost !== null) estimateById.set(r.id, Number(r.estimated_unit_cost));
+    }
+  }
+  const manualCostById = new Map((costSummary?.manualLines ?? []).map((m) => [m.id, m]));
 
   type MaterialRow = {
     id: string;
@@ -379,7 +401,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
     ssRecCode: string | null;
     qty: string;
     unit: string | null;
-    cost: { unitCost: number | null; totalCost: number | null; status: string } | null;
+    cost: { unitCost: number | null; totalCost: number | null; status: string; priceLabel: string } | null;
+    estimate: number | null;
   };
   const materials: MaterialRow[] = [
     ...issuedRequiredParts.map(
@@ -390,7 +413,11 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
         ssRecCode: f.part_id ? ssRecCodeByPartId.get(f.part_id) ?? null : null,
         qty: f.issued_qty.toFixed(2),
         unit: f.unit,
-        cost: costSummary?.materialLineById.get(f.id) ?? null
+        cost: (() => {
+          const line = costSummary?.materialLineById.get(f.id);
+          return line ? { ...line, priceLabel: MATERIAL_PRICE_STATUS_LABEL[line.priceStatus] } : null;
+        })(),
+        estimate: estimateById.get(f.id) ?? null
       })
     ),
     ...rawMaterials.map(
@@ -401,7 +428,8 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
         ssRecCode: row.ss_rec_code,
         qty: row.quantity.toFixed(2),
         unit: null,
-        cost: null
+        cost: null,
+        estimate: null
       })
     ),
     ...manualRequirements.map(
@@ -413,7 +441,13 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
         ssRecCode: null,
         qty: row.quantity_required.toFixed(2),
         unit: row.unit_of_measure,
-        cost: null
+        cost: (() => {
+          const m = manualCostById.get(row.id);
+          return m
+            ? { unitCost: m.confirmedUnitCost, totalCost: m.totalCost, status: "Manual entry", priceLabel: MATERIAL_PRICE_STATUS_LABEL[m.priceStatus] }
+            : null;
+        })(),
+        estimate: estimateById.get(row.id) ?? null
       })
     )
   ];
@@ -625,6 +659,20 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
                 <tbody>
                   {byTeamRole(costSummary.workers, (x) => x.role).map((w) => {
                     const state = workerLifecycleLabel(deriveSimpleWorkerState(w.assignmentStatus, w.sessionStatus), laborManualByAssignment.get(w.workerAssignmentId) ?? 0);
+                    const involvement = involvementByAssignment.get(w.workerAssignmentId) ?? null;
+                    if (involvement === SUPERVISION_ONLY_LABEL) {
+                      return (
+                        <tr key={w.workerAssignmentId}>
+                          <td className="border border-[#E5E7EB] p-1 font-semibold">{w.name}</td>
+                          <td className="border border-[#E5E7EB] p-1">{w.role}</td>
+                          <td className="border border-[#E5E7EB] p-1">-</td>
+                          <td className="border border-[#E5E7EB] p-1">-</td>
+                          <td className="border border-[#E5E7EB] p-1">-</td>
+                          <td className="border border-[#E5E7EB] p-1">-</td>
+                          <td className="border border-[#E5E7EB] p-1">{SUPERVISION_ONLY_LABEL}</td>
+                        </tr>
+                      );
+                    }
                     return (
                       <tr key={w.workerAssignmentId}>
                         <td className="border border-[#E5E7EB] p-1 font-semibold">{w.name}</td>
@@ -633,7 +681,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
                         <td className="border border-[#E5E7EB] p-1">{formatDurationMinutes(w.actualMinutes)}</td>
                         <td className="border border-[#E5E7EB] p-1">{formatKwd(w.hourlyRate)}</td>
                         <td className="border border-[#E5E7EB] p-1">{formatKwd(w.directLaborCost)}</td>
-                        <td className="border border-[#E5E7EB] p-1">{state === "Working" ? "In Progress" : state}</td>
+                        <td className="border border-[#E5E7EB] p-1">{involvement ? `${involvement} · ` : ""}{state === "Working" ? "In Progress" : state}</td>
                       </tr>
                     );
                   })}
@@ -691,12 +739,18 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
                       {costSummary ? (
                         <>
                           <td className="border border-[#E5E7EB] p-1">
-                            {row.cost ? (row.cost.unitCost !== null ? formatKwd(row.cost.unitCost) : "Unpriced") : "-"}
+                            {row.cost ? (row.cost.unitCost !== null ? formatKwd(row.cost.unitCost) : "Missing") : "-"}
+                            {row.cost && row.cost.unitCost === null && row.estimate !== null ? (
+                              <span className="block text-[8.5px] text-[#6B7280]">Estimate {formatKwd(row.estimate)} (not counted)</span>
+                            ) : null}
                           </td>
                           <td className="border border-[#E5E7EB] p-1">
-                            {row.cost ? (row.cost.totalCost !== null ? formatKwd(row.cost.totalCost) : "Unpriced") : "-"}
+                            {row.cost ? (row.cost.totalCost !== null ? formatKwd(row.cost.totalCost) : "Missing") : "-"}
                           </td>
-                          <td className="border border-[#E5E7EB] p-1">{row.cost ? row.cost.status : row.manual ? "Requested" : "Logged"}</td>
+                          <td className="border border-[#E5E7EB] p-1">
+                            {row.cost ? row.cost.status : row.manual ? "Requested" : "Logged"}
+                            {row.cost ? <span className="block text-[8.5px] text-[#6B7280]">{row.cost.priceLabel}</span> : null}
+                          </td>
                         </>
                       ) : null}
                     </tr>
@@ -714,9 +768,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
                 </tbody>
               </table>
               {costSummary?.hasUnpricedMaterial ? (
-                <p className="mt-1 text-[10px] font-semibold text-amber-700">
-                  Some materials do not have unit cost recorded. Material total excludes unpriced lines.
-                </p>
+                <p className="mt-1 text-[10px] font-semibold text-amber-700">{MISSING_MATERIAL_COST_WARNING}</p>
               ) : null}
               {hasUncostedLoggedMaterial ? (
                 <p className="mt-1 text-[10px] text-[#6B7280]">
@@ -725,7 +777,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
               ) : null}
               {hasManualRequirement ? (
                 <p className="mt-1 text-[10px] text-[#6B7280]">
-                  Lines marked requested are outside services or materials entered on the Job Card as requirements — not Inventory items, not issued from stock, not recorded as used, and not included in the material total.
+                  Lines marked manual entry are outside services or materials entered on the Job Card — not Inventory items and not issued from stock. Their cost is included only after the Manager confirms it.
                 </p>
               ) : null}
               {materialsPartiallyPending ? (
@@ -762,7 +814,7 @@ export default async function PrintWorkOrderPage({ params }: { params: Promise<{
               ))}
             </div>
             {costSummary.hasUnpricedMaterial ? (
-              <p className="mt-1 text-[10px] font-semibold text-amber-700">Grand total excludes unpriced material lines.</p>
+              <p className="mt-1 text-[10px] font-semibold text-amber-700">{MISSING_MATERIAL_COST_WARNING}</p>
             ) : null}
           </section>
         ) : null}

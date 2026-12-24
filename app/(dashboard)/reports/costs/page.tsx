@@ -60,7 +60,7 @@ export default async function CostReportsPage({ searchParams }: { searchParams: 
         ) : null}
         {s.unpricedMaterialLines > 0 ? (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            {s.unpricedMaterialLines} issued material line{s.unpricedMaterialLines === 1 ? " has" : "s have"} no known cost and {s.unpricedMaterialLines === 1 ? "is" : "are"} not included in the material totals.
+            {s.unpricedMaterialLines} material line{s.unpricedMaterialLines === 1 ? " has" : "s have"} no known cost and {s.unpricedMaterialLines === 1 ? "is" : "are"} not included in the material totals, so those totals are incomplete.
           </p>
         ) : null}
         <div className="grid gap-5 xl:grid-cols-3">

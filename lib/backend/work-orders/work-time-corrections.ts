@@ -8,6 +8,7 @@ import { assertActiveUser } from "@/lib/backend/security/guards";
 import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/shared/transaction";
 import { lockJobCardActivity } from "@/lib/backend/work-orders/repository";
 import { AppError } from "@/lib/errors/app-error";
+import { isSupervisionOnly, SUPERVISION_ONLY_NO_TIME } from "@/lib/work-orders/supervisor-involvement";
 import { formatDurationMinutes, parseKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { hasPermission } from "@/lib/security/permissions";
@@ -459,6 +460,8 @@ export async function recordManualWorkTime(context: CurrentUserContext, input: M
       if (saved) return { correction: saved, workerName: assignment.worker_profiles.name, workOrderNumber: null as string | null, alreadySaved: true, conflicts: [] as OtherWorkPeriod[] };
 
       const wo = await loadTimeEditableJobCard(tx, context, assignment.work_order_id);
+      // Supervision Only: no working time is recorded for this Supervisor.
+      if (isSupervisionOnly(assignment)) throw new AppError(SUPERVISION_ONLY_NO_TIME, { code: "WORKFLOW_ERROR" });
       if (assignment.status === "finished") {
         throw new AppError(
           "This worker's work is already marked Finished. To change hours already entered, use View Sessions → Edit Hours, or ask the Maintenance Manager to add the time.",
