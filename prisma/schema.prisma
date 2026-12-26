@@ -1816,6 +1816,30 @@ model inventory_default_price_changes {
   @@index([settings_id, changed_at(sort: Desc)], map: "idx_idpc_settings")
 }
 
+// ─── Unit cost corrections (migration 20261230000000) ───────────────────────
+// Append-only (a trigger refuses UPDATE / DELETE): what a receipt or opening
+// stock's cost was before each correction. previous_unit_cost NULL = missing.
+model inventory_unit_cost_corrections {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  client_submission_id String   @unique(map: "inventory_unit_cost_corrections_submission_unique") @db.Uuid
+  movement_id          String   @db.Uuid
+  material_key         String
+  material_name        String
+  unit                 String
+  movement_type        String
+  movement_date        DateTime @db.Date
+  quantity             Decimal  @db.Decimal(12, 3)
+  previous_unit_cost   Decimal? @db.Decimal(14, 6)
+  previous_total_cost  Decimal? @db.Decimal(14, 3)
+  new_unit_cost        Decimal  @db.Decimal(14, 6)
+  new_total_cost       Decimal  @db.Decimal(14, 3)
+  reason               String
+  corrected_by         String   @db.Uuid
+  corrected_at         DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+
+  @@index([movement_id, corrected_at], map: "idx_iucc_movement")
+}
+
 // ─── Material Master Excel import history (migration 20261029000000) ───────
 // One row per confirmed import; client_submission_id makes a repeated submit
 // return the first result instead of importing twice.

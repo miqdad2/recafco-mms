@@ -9,6 +9,10 @@
 //              also needs job_card)
 //   request  - price a standalone Materials Request
 //   receipt  - enter / replace a price when receiving stock
+//   inventory_cost - correct or add the unit cost of a past receipt or opening
+//              stock. The only right that shows costs by itself: that one
+//              material's stock costs, inside the correction screen, and no
+//              other cost (lib/backend/store/unit-cost-corrections.ts)
 // issue and receipt also need cost visibility, request the existing right to
 // see request prices: a switch never gives access a role did not have
 // (lib/security/permissions.ts).
@@ -25,6 +29,7 @@ export const MATERIAL_PRICE_PERMISSIONS = {
   issue: "material_prices.edit_issue",
   request: "material_prices.edit_request",
   receipt: "material_prices.edit_receipt",
+  inventory_cost: "material_prices.edit_inventory_cost",
 } as const satisfies Record<string, PermissionKey>;
 
 export type MaterialPriceRight = keyof typeof MATERIAL_PRICE_PERMISSIONS;
@@ -63,7 +68,7 @@ export function effectivePermissions(input: {
   for (const o of input.overrides) if (o.override_type === "allow") set.add(o.permission_key as PermissionKey);
   // Any other role that may see costs could already enter these prices before
   // the rights existed; it keeps that. The two switched roles get them only
-  // from their switches.
+  // from their switches. inventory_cost is new and is never given this way.
   if (!isMaterialPriceRole(input.roleSlug) && (input.canViewCosts || set.has("costs.view"))) {
     for (const right of ["job_card", "issue", "request", "receipt"] as const) set.add(MATERIAL_PRICE_PERMISSIONS[right]);
   }

@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, Loader2, Save } from "lucide-react";
 
-import type { ClosureReviewDetail } from "@/app/actions/closure-requests";
+import type { ClosureReviewDetail, ClosureReviewIssue } from "@/app/actions/closure-requests";
 import { saveJobCardMaterialPricesAction } from "@/app/actions/closure-requests";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { timeDismissButton, timeIcon } from "@/components/work-orders/work-time-action-styles";
@@ -28,6 +28,11 @@ import {
 // typed again. "Save Prices" is optional. A line issued at different prices
 // shows "Different prices" and a Details row with one Unit Cost per issue; the
 // prices are never merged or averaged into one saved value.
+//
+// A price saved automatically at issue whose receipt cost was corrected later
+// (Inventory Control > Correct Unit Cost) is pointed out with both amounts. The
+// saved price stays unless the Manager chooses the corrected one. Prices typed
+// by a person are never pointed out.
 
 export type MaterialPriceDraft = {
   edits: MaterialPriceEdit[];
@@ -40,6 +45,7 @@ export type MaterialPriceDraft = {
 
 const fmt = (v: number) => v.toFixed(3);
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
+const CORRECTED_REASON = "Unit cost corrected in Inventory Control";
 const OUTSIDE_SERVICE_UNITS = new Set(["JOB", "SERVICE"]);
 
 // One editable price: a whole line (all its issues share one price), one
@@ -117,7 +123,8 @@ export function ClosureMaterialCosts({
     const set = new Set<string>();
     for (const m of detail.materials) {
       const prices = m.issues.map((i) => i.unitCost);
-      if (prices.some((p) => !samePrice(p, prices[0]))) set.add(m.id);
+      const corrected = m.issues[0]?.correctedUnitCost ?? null;
+      if (prices.some((p) => !samePrice(p, prices[0])) || m.issues.some((i) => !samePrice(i.correctedUnitCost, corrected))) set.add(m.id);
     }
     return set;
   }, [detail]);
@@ -160,7 +167,8 @@ export function ClosureMaterialCosts({
     for (const f of fields) v[f.key] = f.shown !== null ? fmt(f.shown) : "";
     return v;
   });
-  const [openDetails, setOpenDetails] = useState<Set<string>>(() => new Set());
+  // A line with an issue to check opens by itself.
+  const [openDetails, setOpenDetails] = useState<Set<string>>(() => new Set(detail.materials.filter((m) => m.issues.some((i) => i.correctedUnitCost !== null)).map((m) => m.id)));
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -257,6 +265,39 @@ export function ClosureMaterialCosts({
     }
   }
 
+  // Both amounts, and the Manager's choice. Keeping the saved price is the default.
+  const correctedNote = (key: string, issue: ClosureReviewIssue, unit: string) => {
+    const { correctedUnitCost: corrected, unitCost: kept } = issue;
+    if (corrected === null || kept === null) return null;
+    const value = priceOf(key).value;
+    const choose = (price: number, because: string) => {
+      setValues((cur) => ({ ...cur, [key]: fmt(price) }));
+      setReason((cur) => (cur.trim() === "" || cur === CORRECTED_REASON ? because : cur));
+    };
+    const choice = (on: boolean) =>
+      `focus-ring inline-flex min-h-11 items-center rounded-md border px-3 text-sm font-bold disabled:opacity-60 ${on ? "border-[#111827] bg-[#111827] text-white" : "border-[#D1D5DB] bg-white text-[#111827] hover:bg-gray-50"}`;
+    return (
+      <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2" data-corrected-price>
+        <p className="flex items-start gap-1.5 text-sm font-semibold text-amber-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            The unit cost was corrected after this material was issued. Saved on this job: {fmt(kept)}. Corrected: {fmt(corrected)} KWD per {unit}.
+          </span>
+        </p>
+        {editable ? (
+          <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Choose the price for this job">
+            <button type="button" disabled={saving} aria-pressed={samePrice(value, kept)} onClick={() => choose(kept, "")} className={choice(samePrice(value, kept))}>
+              Keep {fmt(kept)}
+            </button>
+            <button type="button" disabled={saving} aria-pressed={samePrice(value, corrected)} onClick={() => choose(corrected, CORRECTED_REASON)} className={choice(samePrice(value, corrected))}>
+              Use {fmt(corrected)}
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const th = "border border-[#D1D5DB] bg-[#F3F4F6] px-2.5 py-2 text-left text-[11px] font-bold uppercase tracking-wide text-[#4B5563]";
   const td = "border border-[#D1D5DB] px-2.5 py-2 align-top text-sm";
   const num = `${td} text-right tabular-nums`;
@@ -331,7 +372,7 @@ export function ClosureMaterialCosts({
                           aria-expanded={open}
                           className="focus-ring inline-flex min-h-10 items-center gap-1 rounded-md text-xs font-semibold text-[#ED1C24] hover:underline"
                         >
-                          Different prices
+                          {m.issues.every((i) => samePrice(i.unitCost, m.issues[0].unitCost)) ? "Price per issue" : "Different prices"}
                           {open ? <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
                         </button>
                       ) : (
@@ -345,10 +386,15 @@ export function ClosureMaterialCosts({
                       <StatusBadge label={m.status} tone={statusTone(m.status)} />
                     </td>
                   </tr>
+                  {!isMixed && m.issues[0] && m.issues[0].correctedUnitCost !== null ? (
+                    <tr>
+                      <td colSpan={8} className="border border-[#D1D5DB] bg-white px-2.5 py-2">{correctedNote(`line:${m.id}`, m.issues[0], m.unit)}</td>
+                    </tr>
+                  ) : null}
                   {isMixed && open ? (
                     <tr>
                       <td colSpan={8} className="border border-[#D1D5DB] bg-[#F9FAFB] px-2.5 py-2">
-                        <p className="mb-1.5 text-xs text-[#4B5563]">This material was issued {m.issues.length} times at different prices. Each issue keeps its own price.</p>
+                        <p className="mb-1.5 text-xs text-[#4B5563]">This material was issued {m.issues.length} times. Each issue keeps its own price.</p>
                         <ul className="space-y-1.5">
                           {m.issues.map((issue, idx) => {
                             const key = `issue:${issue.movementId}`;
@@ -360,6 +406,7 @@ export function ClosureMaterialCosts({
                                 </span>
                                 <span>{priceCell(key, `Unit cost for ${m.description}, issue ${idx + 1}`)}</span>
                                 <span className="text-right tabular-nums">{totalCell(p !== null ? round3(issue.quantity * p) : null)}</span>
+                                {issue.correctedUnitCost !== null ? <div className="col-span-3">{correctedNote(key, issue, m.unit)}</div> : null}
                               </li>
                             );
                           })}

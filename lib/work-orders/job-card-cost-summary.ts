@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { CurrentUserContext } from "@/lib/auth/context";
+import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { prisma } from "@/lib/db/prisma";
 import { canViewCosts } from "@/lib/security/permissions";
 import { buildBalanceKey, getLastUnitCostsForIdentities, getPricedStockHistoryForIdentities } from "@/lib/store/offline-inventory-data";
@@ -129,10 +130,10 @@ export type IssuedMovementPrice = {
 };
 
 // Every non-deleted ISSUED movement for these Job Cards — one query.
-export async function getIssuedMovementsForWorkOrders(workOrderIds: string[]): Promise<Map<string, IssuedMovementPrice[]>> {
+export async function getIssuedMovementsForWorkOrders(workOrderIds: string[], db: typeof prisma | BackendTransaction = prisma): Promise<Map<string, IssuedMovementPrice[]>> {
   const result = new Map<string, IssuedMovementPrice[]>();
   if (workOrderIds.length === 0) return result;
-  const rows = await prisma.offline_inventory_movements.findMany({
+  const rows = await db.offline_inventory_movements.findMany({
     where: { movement_type: "ISSUED", related_work_order_id: { in: workOrderIds }, deleted_at: null },
     select: {
       id: true,
@@ -190,10 +191,10 @@ export async function getManualRequirementCostsForWorkOrders(workOrderIds: strin
 
 // The Job Card price (Data Entry) of every Required Materials line of these
 // Job Cards, keyed by line id — one query.
-export async function getJobCardPricesForWorkOrders(workOrderIds: string[]): Promise<Map<string, number | null>> {
+export async function getJobCardPricesForWorkOrders(workOrderIds: string[], db: typeof prisma | BackendTransaction = prisma): Promise<Map<string, number | null>> {
   const result = new Map<string, number | null>();
   if (workOrderIds.length === 0) return result;
-  const rows = await prisma.workOrderRequiredPart.findMany({
+  const rows = await db.workOrderRequiredPart.findMany({
     where: { work_order_id: { in: workOrderIds }, estimated_unit_cost: { not: null } },
     select: { id: true, estimated_unit_cost: true },
   });

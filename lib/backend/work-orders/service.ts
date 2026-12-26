@@ -32,7 +32,7 @@ import { checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from 
 import { assertClosureRequirementsMet } from "@/lib/backend/work-orders/closure-requirements";
 import { assertNoPendingTimeCorrections } from "@/lib/backend/work-orders/work-time-corrections";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
-import { applyMaterialPricesInTx, assertValidPriceEdits, writeMaterialPriceAudit, type MaterialPriceChange } from "@/lib/backend/work-orders/material-cost-review";
+import { applyMaterialPricesInTx, assertValidPriceEdits, lockJobCardStockPrices, writeMaterialPriceAudit, type MaterialPriceChange } from "@/lib/backend/work-orders/material-cost-review";
 import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { canViewCosts, isManagerRole } from "@/lib/security/permissions";
 import type { MaterialPriceEdit } from "@/lib/work-orders/material-cost-rules";
@@ -1167,6 +1167,7 @@ export const HOURS_CHANGED_MESSAGE =
   "The working hours or material costs have changed since you opened this page. Please reload to see the latest figures, then approve again.";
 
 async function assertHoursUnchanged(tx: BackendTransaction, workOrderId: string, expectedTimeFingerprint: string | null | undefined) {
+  await lockJobCardStockPrices(tx, workOrderId);
   if (!expectedTimeFingerprint || expectedTimeFingerprint !== (await getWorkTimeFingerprint(tx, workOrderId))) {
     throw new AppError(HOURS_CHANGED_MESSAGE, { code: "CONFLICT" });
   }

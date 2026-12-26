@@ -6,6 +6,11 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth/context";
 import { getDefaultPriceHistory, setDefaultJobCardPrice } from "@/lib/backend/material-prices/default-prices";
 import { setMaterialPriceRight } from "@/lib/backend/material-prices/permissions";
+import {
+  confirmUnitCostCorrection,
+  getUnitCostReview,
+  previewUnitCostCorrection,
+} from "@/lib/backend/store/unit-cost-corrections";
 import { AppError } from "@/lib/errors/app-error";
 import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
 import {
@@ -70,6 +75,33 @@ export async function saveDefaultJobCardPriceAction(input: { key: string; price:
 
 export async function getDefaultPriceHistoryAction(key: string) {
   return run("getDefaultPriceHistoryAction", (context) => getDefaultPriceHistory(context, String(key ?? "")));
+}
+
+// ── Correct Unit Cost / Add Missing Cost (Material Details) ─────────────────
+
+export async function getUnitCostReviewAction(key: string) {
+  return run("getUnitCostReviewAction", (context) => getUnitCostReview(context, String(key ?? "")));
+}
+
+export async function previewUnitCostCorrectionAction(input: { key: string; recordId: string; unitCost: string }) {
+  return run("previewUnitCostCorrectionAction", (context) =>
+    previewUnitCostCorrection(context, { key: String(input?.key ?? ""), recordId: String(input?.recordId ?? ""), unitCost: input?.unitCost })
+  );
+}
+
+export async function confirmUnitCostCorrectionAction(input: { key: string; recordId: string; unitCost: string; reason: string; token: string; submissionId: string }) {
+  const result = await run("confirmUnitCostCorrectionAction", (context) =>
+    confirmUnitCostCorrection(context, {
+      key: String(input?.key ?? ""),
+      recordId: String(input?.recordId ?? ""),
+      unitCost: input?.unitCost,
+      reason: input?.reason,
+      token: String(input?.token ?? ""),
+      submissionId: String(input?.submissionId ?? ""),
+    })
+  );
+  if (result.ok && result.data.status === "saved") revalidateInventory();
+  return result;
 }
 
 /** Admin Settings > Material Prices — one switch (System Administrator only). */

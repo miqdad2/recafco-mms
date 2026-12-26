@@ -9,7 +9,8 @@ import { BackLink } from "@/components/ui/back-link";
 import { PageBreadcrumb } from "@/components/ui/page-breadcrumb";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
+import { canManageOfflineInventory, getUnitCostCorrectionsFor } from "@/lib/store/offline-inventory-data";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import { canViewCosts as canViewCostsPermission } from "@/lib/security/permissions";
 import {
   normalizeCategory,
@@ -117,6 +118,13 @@ export default async function MovementHistoryPage({
   ]);
   const totalPages = Math.max(1, Math.ceil(filteredCount / PAGE_SIZE));
 
+  // Correct Unit Cost: what the cost was before its first correction (cost viewers only).
+  const corrections = showCosts ? await getUnitCostCorrectionsFor(movementsRaw.map((m) => m.id)) : null;
+  const originalUnitCost = (id: string) => {
+    const first = corrections?.get(id)?.[0];
+    return first ? { value: first.previousUnitCost } : null;
+  };
+
   const movements: MovementRow[] = movementsRaw.map((m) => ({
     id:                    m.id,
     movement_type:         m.movement_type,
@@ -138,6 +146,7 @@ export default async function MovementHistoryPage({
     parts_request_number:  m.parts_requests?.parts_request_number ?? null,
     asset_name:            m.work_orders?.assets?.asset_name ?? null,
     plate_number:          m.work_orders?.assets?.plate_number ?? null,
+    original_unit_cost:     originalUnitCost(m.id),
     unit_cost:              showCosts && m.unit_cost !== null ? Number(m.unit_cost) : null,
     total_cost:             showCosts && m.total_cost !== null ? Number(m.total_cost) : null,
   }));
@@ -316,6 +325,11 @@ export default async function MovementHistoryPage({
                         {!isStoreKeeper && showCosts && (
                           <td className="px-4 py-3 text-right text-[#4B5563]">
                             {m.unit_cost !== null ? m.unit_cost.toFixed(3) : "—"}
+                            {m.original_unit_cost && (
+                              <span className="block whitespace-nowrap text-xs font-semibold text-amber-800">
+                                {m.original_unit_cost.value === null ? "Added later – was missing" : `Corrected – originally ${formatUnitCost(m.original_unit_cost.value)}`}
+                              </span>
+                            )}
                           </td>
                         )}
                         {!isStoreKeeper && showCosts && (

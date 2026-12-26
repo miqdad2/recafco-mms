@@ -10,6 +10,8 @@ import { setMaterialItemCodeAction } from "@/app/actions/material-master";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { MaterialUnitSetupEditor } from "@/components/store/material-unit-setup-editor";
 import { MaterialEditDialog } from "@/components/store/material-edit-dialog";
+import { UnitCostCorrectionDialog, UnitCostPanel, type UnitCostRequest } from "@/components/store/unit-cost-correction";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import { DefaultPriceEditor } from "@/components/store/default-price-editor";
 import { NO_MATERIAL_PRICE_FLAGS, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import {
@@ -167,6 +169,7 @@ export function MaterialDetailModal({
   priceFlags = NO_MATERIAL_PRICE_FLAGS,
   canManage = false,
   isSuperAdmin = false,
+  canCorrectUnitCost = false,
   onRequestDelete,
   canEdit = false,
   onEdited,
@@ -177,6 +180,8 @@ export function MaterialDetailModal({
   canManage?: boolean;
   canViewCosts?: boolean;
   priceFlags?: MaterialPriceFlags;
+  // Correct Unit Cost / Add Missing Cost (its own right; does not give canViewCosts).
+  canCorrectUnitCost?: boolean;
   // Super Admin: may edit the Item Code and open the delete review.
   isSuperAdmin?: boolean;
   onRequestDelete?: () => void;
@@ -185,6 +190,9 @@ export function MaterialDetailModal({
   onEdited?: (key: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [correcting, setCorrecting] = useState<UnitCostRequest | null>(null);
+  // Counts closed correction dialogs: the movements and cost figures below are read again.
+  const [corrections, setCorrections] = useState(0);
   const [rows, setRows] = useState<MaterialMovementRow[] | null>(null);
   const [costSummary, setCostSummary] = useState<MaterialCostSummary | null>(null);
 
@@ -196,7 +204,7 @@ export function MaterialDetailModal({
     return () => {
       alive = false;
     };
-  }, [item.key]);
+  }, [item.key, corrections]);
 
   // Inventory Dashboard Spending and Simple Low Stock Rules Unit 10G.63,
   // Task 10 — only fetched for a cost-permitted viewer; the action itself
@@ -211,16 +219,28 @@ export function MaterialDetailModal({
     return () => {
       alive = false;
     };
-  }, [item.key, canViewCosts]);
+  }, [item.key, canViewCosts, corrections]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       // While editing, Escape belongs to the edit form's discard check.
-      if (e.key === "Escape" && !editing) onClose();
+      if (e.key === "Escape" && !editing && !correcting) onClose();
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, editing]);
+  }, [onClose, editing, correcting]);
+
+  if (correcting) {
+    return (
+      <UnitCostCorrectionDialog
+        request={correcting}
+        onClose={() => {
+          setCorrecting(null);
+          setCorrections((n) => n + 1);
+        }}
+      />
+    );
+  }
 
   if (editing) {
     return (
@@ -343,6 +363,7 @@ export function MaterialDetailModal({
             {canViewCosts && (
               <section>
                 <SectionTitle>Cost Summary</SectionTitle>
+                {canCorrectUnitCost && <UnitCostPanel materialKey={item.key} showFigures={false} onOpen={setCorrecting} />}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <Stat label="Last Unit Cost (KWD)" value={item.last_unit_cost} money />
                   <Stat
@@ -367,6 +388,13 @@ export function MaterialDetailModal({
                   Current estimated stock value based on latest unit cost. Issued/Received values are estimated from
                   inventory issue and receive movements — not a final accounting expense.
                 </p>
+              </section>
+            )}
+
+            {!canViewCosts && canCorrectUnitCost && (
+              <section>
+                <SectionTitle>Unit Cost</SectionTitle>
+                <UnitCostPanel materialKey={item.key} showFigures onOpen={setCorrecting} />
               </section>
             )}
 
@@ -434,6 +462,11 @@ export function MaterialDetailModal({
                           <div>
                             <p className="font-bold uppercase tracking-wide text-[#9CA3AF]">Unit Cost (KWD)</p>
                             <p className="mt-0.5 font-semibold text-[#111827]">{r.unit_cost.toFixed(3)}</p>
+                            {r.original_unit_cost && (
+                              <p className="mt-0.5 font-semibold text-amber-800">
+                                {r.original_unit_cost.value === null ? "Added later – was missing" : `Corrected – originally ${formatUnitCost(r.original_unit_cost.value)}`}
+                              </p>
+                            )}
                           </div>
                         )}
                         {canViewCosts && r.total_cost !== null && (

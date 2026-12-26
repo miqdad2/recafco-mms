@@ -1,5 +1,5 @@
 import type { CurrentUserContext } from "@/lib/auth/context";
-import { MATERIAL_PRICE_PERMISSIONS, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
+import { isMaterialPriceRole, MATERIAL_PRICE_PERMISSIONS, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import type { PermissionKey } from "@/types/database";
 
 export function hasPermission(context: CurrentUserContext, permission: PermissionKey | string) {
@@ -63,6 +63,16 @@ export function canEditRequestPrices(context: CurrentUserContext) {
 /** Entering or replacing a price while receiving a standalone request. */
 export function canEditReceiptPrices(context: CurrentUserContext) {
   return canViewCosts(context) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.receipt);
+}
+
+/**
+ * Correct Unit Cost / Add Missing Cost. Super Admin always; Maintenance Manager
+ * and Data Entry by their switch; no other role, even with cost access. Does
+ * not need cost visibility and does not give it.
+ */
+export function canCorrectInventoryCosts(context: CurrentUserContext) {
+  const slug = context.role?.slug;
+  return (slug === "super_admin" || isMaterialPriceRole(slug)) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.inventory_cost);
 }
 
 /** Verify Price on a pending standalone request: Super Admin and Maintenance Manager only, with the receiving-price right. */

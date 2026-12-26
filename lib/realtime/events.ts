@@ -103,6 +103,7 @@ export const REALTIME_EVENTS = {
   OFFLINE_INVENTORY_USED:                "offline_inventory.used",
   // Item Code change, Super Admin delete / archive / restore of a material.
   OFFLINE_INVENTORY_MATERIAL_UPDATED:    "offline_inventory.material_updated",
+  OFFLINE_INVENTORY_COST_CORRECTED:      "offline_inventory.unit_cost_corrected",
   TECHNICIAN_JOB_UPDATED:      "technician_job.updated",
   NOTIFICATION_CREATED:        "notification.created",
   ASSET_UPDATED:               "asset.updated",

@@ -209,6 +209,7 @@ export type PermissionKey =
   | "material_prices.edit_issue"
   | "material_prices.edit_request"
   | "material_prices.edit_receipt"
+  | "material_prices.edit_inventory_cost"
   | "parts.view"
   | "parts.manage"
   | "work_orders.view"

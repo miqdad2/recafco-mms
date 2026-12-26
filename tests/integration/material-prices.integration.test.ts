@@ -68,8 +68,8 @@ async function signInAs(slug: string): Promise<Ctx> {
   g.__TEST_SESSION_TOKEN = tokens.get(slug);
   return requireUser();
 }
-// The starting switches: Data Entry has no issue / receipt price right.
-const startsOn = (role: string, r: string) => !(role === "maintenance_data_entry" && (r === "issue" || r === "receipt"));
+// The starting switches: Data Entry has no issue / receipt / inventory cost right.
+const startsOn = (role: string, r: string) => !(role === "maintenance_data_entry" && (r === "issue" || r === "receipt" || r === "inventory_cost"));
 const right = (role: string, r: string, enabled: boolean) => setMaterialPriceRight(admin, { role, right: r, enabled });
 const DE = "maintenance_data_entry";
 const MM = "maintenance_manager";
@@ -207,8 +207,8 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
   it("starting state: both roles edit defaults and Job Card prices, only the Manager edits at closure, no default is filled in", async () => {
     const { settings } = await getMaterialPriceSettings(admin);
     assert.deepEqual(settings, {
-      [DE]: { default: true, job_card: true, closure: false, issue: false, request: true, receipt: false },
-      [MM]: { default: true, job_card: true, closure: true, issue: true, request: true, receipt: true },
+      [DE]: { default: true, job_card: true, closure: false, issue: false, request: true, receipt: false, inventory_cost: false },
+      [MM]: { default: true, job_card: true, closure: true, issue: true, request: true, receipt: true, inventory_cost: true },
     });
     assert.equal(await defaultOf(name("Belt")), null, "a receipt cost is never copied into the default");
   });
@@ -436,7 +436,7 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
     assert.deepEqual(await right(DE, "default", true), { changed: false });
     for (const role of MATERIAL_PRICE_ROLES) for (const r of MATERIAL_PRICE_RIGHTS) if (!(role === DE && r === "closure")) await right(role, r, false);
     const { history } = await getMaterialPriceSettings(admin);
-    assert.deepEqual([history[0].role, history[0].right, history[0].from, history[0].to, history[0].by], [MM, "receipt", true, false, admin.profile.full_name]);
+    assert.deepEqual([history[0].role, history[0].right, history[0].from, history[0].to, history[0].by], [MM, MATERIAL_PRICE_RIGHTS.at(-1), true, false, admin.profile.full_name]);
     await signInAs("super_admin");
     assert.deepEqual(await inventoryActions.getMaterialPriceFlagsAction(), { canView: true, canEditJobCard: true, canEditDefault: true });
     const n = name("Lamp");

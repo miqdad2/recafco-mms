@@ -29,6 +29,7 @@ import {
   upsertInventoryMaterialSettings,
   getOfflineInventoryMaterialByKey,
   type OfflineInventorySearchMatch,
+  getUnitCostCorrectionsFor,
 } from "@/lib/store/offline-inventory-data";
 import { pickInventoryPage, type InventoryPickerItem, type InventoryPickerPage, type InventoryPickerQuery } from "@/lib/store/inventory-picker";
 import { emitOfflineInventoryRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
@@ -862,6 +863,8 @@ export type MaterialMovementRow = {
   // before this ever reaches the client), not just hidden in the UI.
   unit_cost: number | null;
   total_cost: number | null;
+  // Correct Unit Cost: the cost before its first correction (value null = it was missing).
+  original_unit_cost: { value: number | null } | null;
 };
 
 // `key` is the same BalanceItem.key produced by buildBalanceKey() in
@@ -901,6 +904,7 @@ export async function getMaterialRecentMovementsAction(key: string): Promise<Mat
     orderBy: [{ movement_date: "desc" }, { created_at: "desc" }],
     take: 5,
   });
+  const corrections = showCosts ? await getUnitCostCorrectionsFor(rows.map((r) => r.id)) : null;
 
   return rows.map((r) => ({
     id: r.id,
@@ -914,6 +918,7 @@ export async function getMaterialRecentMovementsAction(key: string): Promise<Mat
     created_by_name: r.profiles.full_name,
     unit_cost: showCosts && r.unit_cost !== null ? Number(r.unit_cost) : null,
     total_cost: showCosts && r.total_cost !== null ? Number(r.total_cost) : null,
+    original_unit_cost: corrections?.get(r.id)?.[0] ? { value: corrections.get(r.id)![0].previousUnitCost } : null,
   }));
 }
 

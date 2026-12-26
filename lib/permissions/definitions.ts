@@ -23,6 +23,7 @@ export const permissions: Record<PermissionKey, string> = {
   "material_prices.edit_issue": "Enter a material price when issuing stock",
   "material_prices.edit_request": "Enter material prices on standalone Materials Requests",
   "material_prices.edit_receipt": "Enter or replace a material price when receiving stock",
+  "material_prices.edit_inventory_cost": "Correct or add the unit cost of a stock receipt or opening stock",
   "parts.view": "View spare parts inventory",
   "parts.manage": "Create and update spare parts inventory",
   "work_orders.view": "View maintenance work orders",

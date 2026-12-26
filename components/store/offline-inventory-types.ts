@@ -65,6 +65,8 @@ export type MovementRow = {
   // entirely for a viewer without cost permission (see canViewCosts).
   unit_cost: number | null;
   total_cost: number | null;
+  // Correct Unit Cost: the cost before its first correction (value null = it was missing).
+  original_unit_cost?: { value: number | null } | null;
 };
 
 export type RecentMovementRow = {

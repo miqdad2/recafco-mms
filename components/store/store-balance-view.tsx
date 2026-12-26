@@ -71,6 +71,8 @@ export interface StoreBalanceViewProps {
   canViewCosts: boolean;
   // Default Job Card Price: who sees and who edits it (separate from costs).
   priceFlags: MaterialPriceFlags;
+  // Correct Unit Cost / Add Missing Cost in Material Details.
+  canCorrectUnitCost: boolean;
   /** Typing a price in the Issue Material form. */
   issuePriceFlags: { canSetPrice: boolean; canSetJobCardPrice: boolean };
   totalStockValue: number;
@@ -311,6 +313,7 @@ export function StoreBalanceView({
   canEditMaterial,
   canViewCosts,
   priceFlags,
+  canCorrectUnitCost,
   issuePriceFlags,
   totalStockValue,
   recentSince,
@@ -1417,6 +1420,7 @@ export function StoreBalanceView({
           onClose={() => setViewKey(null)}
           canViewCosts={canViewCosts}
           priceFlags={priceFlags}
+          canCorrectUnitCost={canCorrectUnitCost && viewItem.archived_at === null}
           canManage={canManage}
           isSuperAdmin={isSuperAdmin}
           onRequestDelete={isSuperAdmin ? () => setRemovalKeys([viewItem.key]) : undefined}

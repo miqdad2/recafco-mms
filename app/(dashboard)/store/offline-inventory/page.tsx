@@ -4,7 +4,7 @@ import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
 import { StoreBalanceView } from "@/components/store/store-balance-view";
 import { prisma } from "@/lib/db/prisma";
 import { getAllDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
-import { canEditIssuePrices, canEditJobCardIssuePrices, canViewCosts as canViewCostsPermission, materialPriceFlags } from "@/lib/security/permissions";
+import { canCorrectInventoryCosts, canEditIssuePrices, canEditJobCardIssuePrices, canViewCosts as canViewCostsPermission, materialPriceFlags } from "@/lib/security/permissions";
 import { canEditMaterialMaster } from "@/lib/backend/store/material-master";
 import { countPendingVerification } from "@/lib/backend/store/opening-stock-verification";
 import {
@@ -141,6 +141,7 @@ export default async function StoreBalancePage({
         canEditMaterial={canEditMaterialMaster(context)}
         canViewCosts={canViewCosts}
         priceFlags={priceFlags}
+        canCorrectUnitCost={canCorrectInventoryCosts(context)}
         issuePriceFlags={{ canSetPrice: canEditIssuePrices(context), canSetJobCardPrice: canEditJobCardIssuePrices(context) }}
         totalStockValue={canViewCosts ? totalStockValue : 0}
         recentSince={recentSince}

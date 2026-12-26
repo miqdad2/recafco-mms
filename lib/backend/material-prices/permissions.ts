@@ -16,6 +16,7 @@ import {
   type MaterialPriceRole,
 } from "@/lib/permissions/material-prices";
 import {
+  canCorrectInventoryCosts,
   canEditDefaultMaterialPrices,
   canEditIssuePrices,
   canEditJobCardMaterialCosts,
@@ -41,7 +42,13 @@ const CHECK: Record<MaterialPriceRight, (context: CurrentUserContext) => boolean
   issue: canEditIssuePrices,
   request: canEditRequestPrices,
   receipt: canEditReceiptPrices,
+  inventory_cost: canCorrectInventoryCosts,
 };
+
+/** Taken (shared) before any material lock by every price write and by closure approval. */
+export async function lockPricePermissions(tx: BackendTransaction): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${LOCK_KEY}, 0))`;
+}
 
 /** The caller's context with role, cost visibility and permissions as they are now; null for an inactive user. */
 async function currentContext(tx: BackendTransaction, context: CurrentUserContext): Promise<CurrentUserContext | null> {
@@ -84,7 +91,7 @@ export async function hasPriceRightNow(
   check: (context: CurrentUserContext) => boolean = CHECK[right]
 ): Promise<boolean> {
   if (!check(context)) return false;
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${LOCK_KEY}, 0))`;
+  await lockPricePermissions(tx);
   const now = await currentContext(tx, context);
   return now !== null && check(now);
 }
