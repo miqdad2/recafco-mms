@@ -2,6 +2,38 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Release review: material pricing and Verify Price (2026-12-26, uncommitted, nothing deployed)
+
+- Upgrade from the `0618d53` schema through 20261227000000 / 20261228000000 / 20261229000000 tested on disposable databases with a priced pending request, a completed receipt and a closed Job Card: Manager verifies, Data Entry then receives, historical costs unchanged. The 15 migrations after `20261127000000` (last recorded production version) also apply in order on a restored backup.
+- The 3 known Material Master failures are missing demo materials in the current data: 13/13 pass on the pre-cleanup backup of 2026-10-31. Still never run locally: the Register as Different Material scenario (needs production-like held rows).
+- New read-only `scripts/sql/verify-price-manager-access.sql` (who can use Verify Price; works before and after the migrations).
+- Found, not changed (already so in `0618d53`): a personal `costs.view` deny has no effect while `profiles.can_view_costs` is on (`canViewCosts`), contrary to "deny overrides win".
+
+## Verify Price on standalone Materials Requests (2026-12-26, uncommitted, migration 20261229000000 applied to the local dev DB 2026-12-26 10:02 after a verified backup, NOT to production)
+- **Manager / Super Admin:** Verify Price on a pending request with an unverified price: material, quantity, original price and unit, price per stock unit; keep or correct, then Confirm Price. Receives nothing; request stays Pending.
+- **Data Entry:** cannot receive until then ("Ask the Maintenance Manager to verify the price before receiving."), afterwards receives at the confirmed price, read-only. Requests without a price and Job Card requests unchanged.
+- **Safety:** stale and simultaneous confirmations refused; a later price / unit / conversion change needs verification again; two receipts of one request at once add the stock once.
+- **Verified:** new integration suite 15/15; full integration 289 passed, 3 known Material Master fixture failures, 2 skipped; unit 453/453; typecheck, lint, build; browser checks passed (8.888, 5.555, 25.000 per 200 L = 0.125). Screenshots in `playwright/.cache/material-prices-20261226/verify-price`.
+- **Open decision:** a standalone request completes on its first receipt even when less arrived; the rest cannot be received on it. Query 3 in `scripts/sql/priced-requests-awaiting-receipt.sql` lists these.
+
+## Price switches for issue, standalone request and receipt (2026-12-26, uncommitted, migration 20261228000000 applied to the local dev DB, NOT to production)
+- **Switches:** Edit prices when issuing stock (Data Entry off, Manager on), Edit standalone request prices (both on), Edit prices when receiving stock (Data Entry off, Manager on). Existing cost and workflow permissions stay prerequisites.
+- **Issue / Process Materials:** a price for a Job Card needs the issue and the Job Card right; quantities always go through. The older Job Card material rows are now covered by the Job Card right too.
+- **Request / receipt:** the authorized request price carries through unchanged; an override needs the receipt right and is audited (`general_inventory_request.receipt_price_entered`); an unverified price blocks the receipt until it is verified (section above).
+- **Verified:** unit 452/452; new integration suite 12/12, `material-prices` 16/16, asset documents 15/15, full integration otherwise unchanged (3 known Material Master fixture failures on a fresh copy, skips as before); typecheck, lint, production build; browser checks (25 new, 36 earlier) on `recafco_matprice_test`.
+- **Local dev DB (2026-12-26 09:12):** applied after a backup verified by a full restore; request prices, balances, movements, default prices, Job Card prices and card totals identical before and after. Port 3000 restarted; screens checked with temporary accounts, since removed.
+- **Resolved by Verify Price (section above):** a priced request from before the migration could only be confirmed by the Manager while receiving it.
+
+## Material price permissions and Default Job Card Price (2026-12-26, uncommitted, migration 20261227000000 applied to the local dev DB, NOT to production)
+- **Admin:** Admin → Settings → Material Prices (Super Admin only) switches Edit default material prices, Edit Job Card prices and Edit prices at closure for Data Entry and Manager. Data Entry has no closure switch. Changes are audited (`settings.material_price_permission.update`).
+- **Inventory Control:** optional Default Job Card Price per stock unit (list + Material Details), with its own change history; no stock record, receipt cost or stock value changes.
+- **Job Cards:** choosing an inventory material copies the default into Unit Price; the Last Unit Cost is no longer pre-filled for cost viewers. "Use this price for future Job Cards" is off by default and asks again if another user changed the default. Rights off = read-only prices; an open form or restored draft is refused with the exact message and keeps its other entries.
+- **Closure Review:** read-only prices without the right; approval stays available and saves no prices.
+- **Verified:** unit 449/449; integration 30 files (3 known Material Master fixture failures on a restored database, 2 skipped; the asset-document suite passes 15/15 on its own test database); new `material-prices` suite 16/16; typecheck, lint, production build; browser checks for the three roles on a disposable database.
+- **Local dev DB (2026-12-26):** applied after a verified backup; all existing materials, balances, movements, Job Card prices and card totals identical before and after; no default prices created. Screens and switches checked on port 3000 with temporary accounts, since removed.
+- **Resolved by the section above:** with every switch off, a Manager can still type a price on a stock issue (saved, takes priority on the Job Card) and when receiving; Data Entry and Manager can still price a standalone Materials Request, and that price becomes the stock cost on receipt. Not changed.
+- **Known, not changed:** React error #310 is logged when a refused admin page redirects to the dashboard (also on untouched pages such as Users and Roles).
+
 ## Closed Job Card historical material pricing (2026-12-24, no migration)
 - **Fix:** a closed Job Card prices an issue without a saved price at the stock price as of its closure approval (receipts recorded after closure, even backdated ones, are ignored; no price at closure = unknown). Open cards unchanged. Saved issue prices, Job Card prices and Manager-confirmed costs unchanged. One shared helper (`getStockPriceMapsForWorkOrders`) feeds reports / Finance / Excel / lists (bulk), Job Card page and A4 print, and Closure Review.
 - **Verified:** regression tests S3 (was 1.000 → 16.000) and S4 (no-cost closer, was 9.000 → 23.000) fail without the fix and pass with it; open-card behaviour kept; unit `closed-card-stock-price` 4/4.
