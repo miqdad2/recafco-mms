@@ -778,6 +778,9 @@ export type OfflineInventorySearchMatch = {
   purchase_unit: string | null;
   conversion_quantity: number | null;
   item_code: string | null;
+  // Default Job Card Price (KWD per `unit`), added by the Job Card actions
+  // only for viewers of Job Card prices; null = none saved.
+  default_job_card_price?: number | null;
 };
 
 // Settings-row identity → the same Prisma where-clause shape every

@@ -1,7 +1,11 @@
 import "server-only";
 
+import type { CurrentUserContext } from "@/lib/auth/context";
+import { saveDefaultsFromJobCard } from "@/lib/backend/material-prices/default-prices";
+import { decideLinePrices, defaultRequests } from "@/lib/backend/material-prices/job-card-prices";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
+import { parseExpectedDefault } from "@/lib/store/default-price";
 import { getMaterialUnitSetupByKey, getOfflineInventoryMaterialByKey, resolveMaterialMatchByKey } from "@/lib/store/offline-inventory-data";
 import { RequiredPartRowError } from "@/lib/work-orders/job-card-form";
 import {
@@ -31,15 +35,17 @@ export type ParsedInventoryEdits = {
   pricePosted: boolean;
   rows: PostedInventoryLine[];
   newMaterials: Map<string, NewMaterial>;
+  // Lines ticked "Use this price for future Job Cards", with the default the form was showing.
+  defaultTicks: Array<{ id: string | null; key: string | null; name: string; expected: number | null }>;
 };
 
-export async function parsePostedInventoryLines(formData: FormData, canEnterPrices: boolean): Promise<ParsedInventoryEdits> {
-  const empty: ParsedInventoryEdits = { posted: false, pricePosted: false, rows: [], newMaterials: new Map() };
+export async function parsePostedInventoryLines(formData: FormData): Promise<ParsedInventoryEdits> {
+  const empty: ParsedInventoryEdits = { posted: false, pricePosted: false, rows: [], newMaterials: new Map(), defaultTicks: [] };
   if (formData.get("inv_req_present") !== "1") return empty;
   const pricePosted = formData.get("inv_req_price_present") === "1";
-  if (pricePosted && !canEnterPrices) throw new RequiredPartRowError("You do not have permission to enter material prices.");
   const rows: PostedInventoryLine[] = [];
   const newMaterials = new Map<string, NewMaterial>();
+  const defaultTicks: ParsedInventoryEdits["defaultTicks"] = [];
   for (let index = 0; index < MAX_INVENTORY_EDIT_ROWS; index++) {
     const id = value(formData, "inv_req_id", index);
     const key = value(formData, "inv_req_key", index);
@@ -64,8 +70,11 @@ export async function parsePostedInventoryLines(formData: FormData, canEnterPric
       price = parsed.value;
     }
     rows.push({ id: id || null, materialKey: id ? null : key, description, unit, quantity, notes: value(formData, "inv_req_notes", index) || null, price });
+    if (value(formData, "inv_req_use_default", index) === "1") {
+      defaultTicks.push({ id: id || null, key: id ? null : key, name: description, expected: parseExpectedDefault(value(formData, "inv_req_default_seen", index)) });
+    }
   }
-  return { posted: true, pricePosted, rows, newMaterials };
+  return { posted: true, pricePosted, rows, newMaterials, defaultTicks };
 }
 
 async function availabilityFor(key: string | null, stockQty: number): Promise<string> {
@@ -82,7 +91,7 @@ export type AppliedInventoryEdits =
 /** Applies posted Inventory line edits inside the caller's transaction (Job Card already locked). */
 export async function applyInventoryLineEdits(
   tx: BackendTransaction,
-  actorId: string,
+  context: CurrentUserContext,
   workOrderId: string,
   parsed: ParsedInventoryEdits
 ): Promise<AppliedInventoryEdits> {
@@ -113,9 +122,31 @@ export async function applyInventoryLineEdits(
     issued: issuedById.get(l.id) ?? 0,
     materialKey: l.inventory_material_key,
   }));
-  const result = planInventoryLineEdits(existing, parsed.rows, { openRequestNumber: openRequest ? openRequest.parts_request_number ?? "" : null });
+  // The server decides every line's price: posted (when allowed), the saved
+  // one, or the default of a newly added material. A line the plan refuses as
+  // unknown is passed through unchanged.
+  const savedPrice = new Map(existing.map((e) => [e.id, e.estimatedUnitCost]));
+  const prices = await decideLinePrices(
+    tx,
+    context,
+    parsed.rows.map((r) => ({ newMaterialKey: r.id ? null : r.materialKey, saved: r.id ? savedPrice.get(r.id) ?? null : undefined, posted: r.price }))
+  );
+  const rows = parsed.rows.map((r, i) => ({ ...r, price: r.id && r.price === undefined ? undefined : prices[i] }));
+  const result = planInventoryLineEdits(existing, rows, { openRequestNumber: openRequest ? openRequest.parts_request_number ?? "" : null });
   if (!result.ok) return result;
   const { plan } = result;
+  const materialKeyOf = new Map(existing.map((e) => [e.id, e.materialKey]));
+  await saveDefaultsFromJobCard(
+    tx,
+    context,
+    workOrderId,
+    defaultRequests(
+      parsed.defaultTicks.map((t) => {
+        const index = parsed.rows.findIndex((r) => (t.id ? r.id === t.id : r.id === null && r.materialKey === t.key));
+        return { key: t.id ? materialKeyOf.get(t.id) : t.key, name: t.name, price: prices[index] ?? null, useAsDefault: true, expected: t.expected };
+      })
+    )
+  );
   if (!plan.changed) return none;
 
   const now = new Date();
@@ -165,7 +196,7 @@ export async function applyInventoryLineEdits(
         notes: a.notes,
         availability_status: await availabilityFor(material.key, a.quantity),
         estimated_unit_cost: a.price ?? null,
-        created_by: actorId,
+        created_by: context.userId,
       },
     });
   }

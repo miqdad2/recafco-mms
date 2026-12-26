@@ -6,7 +6,8 @@ import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/s
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import { lockJobCardActivity } from "@/lib/backend/work-orders/repository";
 import { AppError } from "@/lib/errors/app-error";
-import { canEditJobCardMaterialCosts } from "@/lib/security/permissions";
+import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { canEditJobCardMaterialCosts, canViewCosts, isManagerRole } from "@/lib/security/permissions";
 import { getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
 import { issueTotalCost, MAX_ISSUE_UNIT_PRICE } from "@/lib/store/issue-price";
 import { priceJobCardMaterials, type IssuedMovementPrice, type ManualRequirementCost } from "@/lib/work-orders/job-card-cost-summary";
@@ -261,6 +262,9 @@ export async function saveJobCardMaterialPrices(
   input: { edits: MaterialPriceEdit[]; reason: string | null; expectedFingerprint: string | null }
 ): Promise<SaveMaterialPricesResult> {
   if (!canEditJobCardMaterialCosts(context)) {
+    // A Manager whose right was switched off (possibly after opening the
+    // page) is told so; anyone else never had it.
+    if (isManagerRole(context) && canViewCosts(context)) throw new PricePermissionChangedError();
     throw new AppError("Only the Maintenance Manager can change material costs.", { code: "FORBIDDEN" });
   }
   assertValidPriceEdits(input.edits);
@@ -281,6 +285,7 @@ export async function saveJobCardMaterialPrices(
     if (!input.expectedFingerprint || input.expectedFingerprint !== (await getWorkTimeFingerprint(tx, workOrderId))) {
       throw new AppError(PRICES_CHANGED_MESSAGE, { code: "CONFLICT" });
     }
+    if (!(await hasPriceRightNow(tx, context, "closure"))) throw new PricePermissionChangedError();
     const changes = await applyMaterialPricesInTx(tx, context, workOrderId, { edits: input.edits, reason: input.reason, confirmShown: false });
     return { workOrderNumber: wo.work_order_number, changes, fingerprint: await getWorkTimeFingerprint(tx, workOrderId) };
   });

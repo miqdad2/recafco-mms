@@ -3,7 +3,8 @@ import { AutoRefresh } from "@/components/auto-refresh";
 import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
 import { StoreBalanceView } from "@/components/store/store-balance-view";
 import { prisma } from "@/lib/db/prisma";
-import { canViewCosts as canViewCostsPermission } from "@/lib/security/permissions";
+import { getAllDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
+import { canEditIssuePrices, canEditJobCardIssuePrices, canViewCosts as canViewCostsPermission, materialPriceFlags } from "@/lib/security/permissions";
 import { canEditMaterialMaster } from "@/lib/backend/store/material-master";
 import { countPendingVerification } from "@/lib/backend/store/opening-stock-verification";
 import {
@@ -74,7 +75,7 @@ export default async function StoreBalancePage({
   // browser. balanceItemsForClient is the exact BalanceItem[] shape
   // StoreBalanceView expects either way — just with the four cost fields
   // zeroed out when they must not leave the server.
-  const balanceItemsForClient = canViewCosts
+  const visibleItems = canViewCosts
     ? balanceItems
     : balanceItems.map((item) => ({
         ...item,
@@ -83,6 +84,12 @@ export default async function StoreBalancePage({
         received_value: 0,
         issued_value: 0,
       }));
+  // Default Job Card Price: sent only to viewers of Job Card prices.
+  const priceFlags = materialPriceFlags(context);
+  const defaultPrices = priceFlags.canView ? await getAllDefaultJobCardPrices() : null;
+  const balanceItemsForClient = defaultPrices
+    ? visibleItems.map((item) => ({ ...item, default_job_card_price: defaultPrices.get(item.key) ?? null }))
+    : visibleItems;
 
   // Task 11 — same stripping principle as balanceItemsForClient: every
   // field in spendingSummary is cost data (the category cost table and top
@@ -133,6 +140,8 @@ export default async function StoreBalancePage({
         verificationPending={verificationPending}
         canEditMaterial={canEditMaterialMaster(context)}
         canViewCosts={canViewCosts}
+        priceFlags={priceFlags}
+        issuePriceFlags={{ canSetPrice: canEditIssuePrices(context), canSetJobCardPrice: canEditJobCardIssuePrices(context) }}
         totalStockValue={canViewCosts ? totalStockValue : 0}
         recentSince={recentSince}
         spendingSummary={spendingSummaryForClient}

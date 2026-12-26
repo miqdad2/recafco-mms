@@ -4,6 +4,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { requireUser } from "@/lib/auth/context";
+import { getDefaultPriceHistory, setDefaultJobCardPrice } from "@/lib/backend/material-prices/default-prices";
+import { setMaterialPriceRight } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
 import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
 import {
@@ -49,6 +51,34 @@ function revalidateInventory() {
   revalidatePath("/store/offline-inventory/movements");
   revalidatePath("/store/offline-inventory/archived");
   revalidatePath("/store/offline-inventory/import-materials");
+}
+
+// ── Default Job Card Price and its permissions ──────────────────────────────
+
+/** Add / Edit / clear a material's Default Job Card Price (Inventory Control). */
+export async function saveDefaultJobCardPriceAction(input: { key: string; price: string; expected: number | null }) {
+  const result = await run("saveDefaultJobCardPriceAction", (context) =>
+    setDefaultJobCardPrice(context, {
+      key: String(input?.key ?? ""),
+      price: String(input?.price ?? ""),
+      expected: typeof input?.expected === "number" ? input.expected : null,
+    })
+  );
+  if (result.ok && result.data.status === "saved") revalidatePath("/store/offline-inventory");
+  return result;
+}
+
+export async function getDefaultPriceHistoryAction(key: string) {
+  return run("getDefaultPriceHistoryAction", (context) => getDefaultPriceHistory(context, String(key ?? "")));
+}
+
+/** Admin Settings > Material Prices — one switch (System Administrator only). */
+export async function setMaterialPriceRightAction(input: { role: string; right: string; enabled: boolean }) {
+  const result = await run("setMaterialPriceRightAction", (context) =>
+    setMaterialPriceRight(context, { role: String(input?.role ?? ""), right: String(input?.right ?? ""), enabled: input?.enabled })
+  );
+  if (result.ok) revalidatePath("/admin/settings");
+  return result;
 }
 
 const columnSchema = z.number().int().min(1).max(50).nullable();

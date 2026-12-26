@@ -37,7 +37,7 @@ import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
 import { prisma } from "@/lib/db/prisma";
 import { OPEN_PR_STATUSES } from "@/lib/display/parts-request-labels";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
-import { canEnterMaterialRequestPrice, isManagerRole } from "@/lib/security/permissions";
+import { isManagerRole } from "@/lib/security/permissions";
 import { getMaterialUnitSetupByKey, getOfflineInventoryMaterialByKey } from "@/lib/store/offline-inventory-data";
 import { computeRequestLine, isPriceBasis, pricePerStockUnit, type PriceBasis } from "@/lib/materials/request-pricing";
 import { normalizeCategory } from "@/components/store/offline-inventory-types";
@@ -70,13 +70,16 @@ function num(value: unknown) {
 // Purchase Unit and conversion from Inventory — the posted unit fields are
 // ignored. A row not in Inventory is refused unless a Manager / Super Admin
 // chose the override (mayRequestUnlinked), and is then one plain unit.
-async function parseItems(formData: FormData, mayEnterPrices: boolean, mayRequestUnlinked: boolean) {
+//
+// A posted price is always read: createPartsRequest refuses the request when
+// the user may not (or may no longer) edit Job Card prices.
+async function parseItems(formData: FormData, mayRequestUnlinked: boolean) {
   const items = [];
   for (const index of [0, 1, 2, 3, 4, 5, 6, 7]) {
     const description = field(formData, "description", index);
     if (!description) continue;
     const purchaseQty = num(field(formData, "purchase_quantity", index));
-    const priceRaw = mayEnterPrices ? field(formData, "unit_price", index) : "";
+    const priceRaw = field(formData, "unit_price", index);
     const basisRaw = field(formData, "price_basis", index);
 
     const partId = field(formData, "part_id", index);
@@ -177,7 +180,7 @@ export async function saveMaterialsWizard(formData: FormData, submissionId: stri
   const workOrderId = idFrom(formData, "work_order_id");
   if (!z.string().uuid().safeParse(submissionId).success) return { error: "Reopen the request form." };
   try {
-    const parsed = await parseItems(formData, canEnterMaterialRequestPrice(context), isManagerRole(context));
+    const parsed = await parseItems(formData, isManagerRole(context));
     if ("error" in parsed) return { validation: true, error: parsed.error ?? "Check the requested materials." };
     if (!parsed.items.length) return { validation: true, error: "Add at least one material." };
     const request = await createPartsRequest(context, {
@@ -197,12 +200,11 @@ export async function saveMaterialsWizard(formData: FormData, submissionId: stri
 export async function createPartsRequestAction(formData: FormData) {
   const context = await requirePartsRequestCreator();
   const workOrderId = idFrom(formData, "work_order_id");
-  // The wizard only renders Estimated Unit Price for a viewer allowed to
-  // price material requests (canEnterMaterialRequestPrice); parseItems
-  // ignores a posted price for anyone else so a hand-built request can't
-  // save one. The wizard validates the same rules client-side first; these
+  // The wizard only renders Estimated Unit Price for a user allowed to edit
+  // Job Card prices, and createPartsRequest checks that right again when it
+  // saves. The wizard validates the same rules client-side first; these
   // are the server-side backstop.
-  const parsed = await parseItems(formData, canEnterMaterialRequestPrice(context), isManagerRole(context));
+  const parsed = await parseItems(formData, isManagerRole(context));
   if ("error" in parsed) {
     redirect(`/maintenance/work-orders/${workOrderId}?error=${encodeURIComponent(parsed.error ?? "Check the requested materials.")}`);
   }

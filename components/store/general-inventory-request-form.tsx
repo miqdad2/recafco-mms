@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useRef, useState, useTransition } from "react";
 import { Plus, X } from "lucide-react";
 
 import {
@@ -47,8 +47,8 @@ import { PriceBasisField, PriceBasisWarnings } from "@/components/store/price-ba
 // Submitting only saves the request — it never
 // creates stock, a movement, or a new inventory material. The Estimated
 // Unit Price / Estimated Total columns exist only when the server says the
-// viewer may price material requests (canEnterPrices prop — Manager, Super
-// Admin, Data Entry); the server drops a posted price otherwise.
+// viewer may price standalone requests (canEnterPrices prop — switched per
+// role in Admin Settings); the server refuses a posted price otherwise.
 
 const MAX_ITEM_ROWS = 8;
 const SEARCH_DEBOUNCE_MS = 300;
@@ -145,7 +145,7 @@ function rowUnits(row: RowUi): { purchaseUnit: string; stockUnit: string; conver
 export function GeneralInventoryRequestForm({
   requesterName,
   requestedDateLabel,
-  canEnterPrices,
+  canEnterPrices: mayEnterPrices,
   canRequestUnlinked = false,
   modalMode = false,
   errorMessage
@@ -167,6 +167,11 @@ export function GeneralInventoryRequestForm({
   const [rowSlots, setRowSlots] = useState<number[]>([0]);
   const [rows, setRows] = useState<Record<number, RowUi>>({ 0: emptyRow() });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, startSubmit] = useTransition();
+  // Set when the price right was switched off while the form was open: the
+  // price columns go, every other entry stays.
+  const [priceRefused, setPriceRefused] = useState<string | null>(null);
+  const canEnterPrices = mayEnterPrices && priceRefused === null;
   const searchTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const searchSeq = useRef<Record<number, number>>({});
   const blurTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
@@ -319,7 +324,14 @@ export function GeneralInventoryRequestForm({
   }
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
-    if (!validate()) e.preventDefault();
+    // Sent by hand so a refused save does not reset the other fields.
+    e.preventDefault();
+    if (submitting || !validate()) return;
+    const formData = new FormData(e.currentTarget);
+    startSubmit(async () => {
+      const result = await createGeneralInventoryRequestAction(formData);
+      if (result?.error) setPriceRefused(result.error);
+    });
   }
 
   return (
@@ -330,7 +342,7 @@ export function GeneralInventoryRequestForm({
         </div>
       )}
 
-      <form ref={formRef} action={createGeneralInventoryRequestAction} onSubmit={handleSubmit}>
+      <form ref={formRef} onSubmit={handleSubmit}>
         <div className="rounded-lg border border-[#E5E7EB] bg-white p-5 shadow-sm">
           <div className="mb-5 border-b border-[#E5E7EB] pb-4">
             <h2 className="text-base font-bold text-[#111827]">Request details</h2>
@@ -816,6 +828,12 @@ export function GeneralInventoryRequestForm({
           )}
         </div>
 
+        {priceRefused && (
+          <p role="alert" className="mt-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+            {priceRefused} The request was not saved. You can still submit it without prices.
+          </p>
+        )}
+
         <div className="mt-4 flex items-center justify-between gap-3">
           {modalMode ? (
             <button
@@ -830,9 +848,10 @@ export function GeneralInventoryRequestForm({
           )}
           <button
             type="submit"
-            className="focus-ring inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#c8181e]"
+            disabled={submitting}
+            className="focus-ring inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#c8181e] disabled:opacity-60"
           >
-            Submit Materials Request
+            {submitting ? "Submitting…" : "Submit Materials Request"}
           </button>
         </div>
       </form>

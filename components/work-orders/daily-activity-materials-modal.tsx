@@ -8,10 +8,11 @@ import { getJobCardMaterialsModalDataAction, processJobCardMaterialsAction, type
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { dispatchActionToast } from "@/lib/action-messages";
 import type { MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
+import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
 import { ISSUE_UNIT_PRICE_LABEL, parseIssueUnitPrice } from "@/lib/store/issue-price";
 
-// Optional issue price per line (lib/store/issue-price.ts) — only rendered
-// for a viewer with cost permission (data.canSetPrices).
+// Issue price per line (lib/store/issue-price.ts) — shown to a viewer with
+// cost permission, typed only with both price-editing rights (data.canSetPrices).
 type PriceProps = {
   canSetPrices: boolean;
   suggested: number | null;
@@ -132,6 +133,18 @@ function MaterialRow({ row, price }: { row: MaterialFulfillment; price?: PricePr
           </span>
         </label>
       ) : null}
+      {price && !price.canSetPrices && row.remaining_qty > 1e-9 ? (
+        <p data-readonly-issue-price className="mt-2 text-xs text-[#4B5563]">
+          Unit Price:{" "}
+          <strong className="text-[#111827]">
+            {price.suggested !== null
+              ? `${price.suggested.toFixed(3)} KWD (last known price)`
+              : price.estimate !== null
+                ? `${price.estimate.toFixed(3)} KWD (Job Card price)`
+                : "No price known yet"}
+          </strong>
+        </p>
+      ) : null}
       {showPrice && price && price.suggested === null && price.estimate !== null && price.value.trim() === "" ? (
         <button
           type="button"
@@ -213,6 +226,12 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
       if (!state) return;
       if (!state.ok) {
         setError(state.error);
+        // The price right was switched off: show the prices read-only.
+        if (state.error === PRICE_PERMISSION_CHANGED_MESSAGE) {
+          setPrices({});
+          const latest = await getJobCardMaterialsModalDataAction(workOrderId).catch(() => null);
+          if (latest) setData(latest);
+        }
         return;
       }
       dispatchActionToast({ tone: "success", title: "Materials Processed", description: state.result.message });
@@ -242,9 +261,9 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
   const completed = data.fulfillment.filter((f) => f.status === "fulfilled");
   const hasWorkToDo = readyToIssue.length + needReceiving.length > 0;
   const priceFor = (row: MaterialFulfillment): PriceProps | undefined =>
-    data.canSetPrices
+    data.canSeePrices
       ? {
-          canSetPrices: true,
+          canSetPrices: data.canSetPrices,
           suggested: data.suggestedUnitCostByLineId[row.id] ?? null,
           estimate: data.estimatedUnitCostByLineId[row.id] ?? null,
           value: prices[row.id] ?? "",

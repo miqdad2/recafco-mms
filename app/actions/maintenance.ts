@@ -7,7 +7,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 
 import { requireAssetManage, requirePermission, requireUser } from "@/lib/auth/context";
-import { ASSET_MANAGE_DENIED_MESSAGE, canEnterMaterialRequestPrice, canManageAssets } from "@/lib/security/permissions";
+import { DefaultPriceConflictError } from "@/lib/backend/material-prices/default-prices";
+import { assertMayPriceMaterialRows, decideLinePrices } from "@/lib/backend/material-prices/job-card-prices";
+import { PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { AppError } from "@/lib/errors/app-error";
+import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
+import { defaultPriceConflictMessage, samePrice, type DefaultPriceConflict } from "@/lib/store/default-price";
+import { ASSET_MANAGE_DENIED_MESSAGE, canManageAssets } from "@/lib/security/permissions";
 import { writeAuditLog } from "@/lib/audit/log";
 import { logSystemError } from "@/lib/errors/logging";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
@@ -516,10 +522,11 @@ export async function upsertWorkOrderAction(formData: FormData) {
 
 type JobCardEditOutcome =
   | { ok: true; href: string }
-  | { ok: false; redirectTo: string; problem?: never; field?: never }
-  | { ok: false; redirectTo?: undefined; problem: string; field: string | null };
+  | { ok: false; redirectTo: string; problem?: never; field?: never; defaultPriceConflicts?: never }
+  | EditProblem;
+type EditProblem = { ok: false; redirectTo?: undefined; problem: string; field: string | null; defaultPriceConflicts?: DefaultPriceConflict[] };
 
-function editProblem(problem: string, field: string | null): JobCardEditOutcome {
+function editProblem(problem: string, field: string | null): EditProblem {
   return { ok: false, problem, field };
 }
 
@@ -582,15 +589,11 @@ async function saveJobCardEdit(
   // when the form has that section).
   let manualEdits: { posted: boolean; rows: ManualRequirementEdit[] };
   // Edit Job Card Materials tab: Inventory lines edited in place (ids kept)
-  // and Job Card prices (estimated_unit_cost) — only for users allowed to
-  // enter material prices, checked again here.
-  const canEnterPrices = canEnterMaterialRequestPrice(context);
+  // and Job Card prices (estimated_unit_cost). Who may change a price is
+  // decided in the transaction below (decideLinePrices).
   let inventoryEdits: ParsedInventoryEdits;
   try {
-    if (formData.get("manual_req_price_present") === "1" && !canEnterPrices) {
-      return editProblem("You do not have permission to enter material prices.", "materials");
-    }
-    inventoryEdits = await parsePostedInventoryLines(formData, canEnterPrices);
+    inventoryEdits = await parsePostedInventoryLines(formData);
     requiredPartRows = await parseRequiredPartRows(formData);
     // The older required-materials fields carry Inventory lines only; manual
     // lines are edited through their own list (manual_req_*), never here.
@@ -712,14 +715,17 @@ async function saveJobCardEdit(
       const manualPriceUpdates = manualEdits.posted
         ? manualEdits.rows
             .filter((r): r is typeof r & { id: string } => r.id !== null && r.estimated_unit_cost !== undefined && oldManualPrice.has(r.id))
-            .filter((r) => {
-              const before = oldManualPrice.get(r.id) ?? null;
-              const next = r.estimated_unit_cost ?? null;
-              return !(before === next || (before !== null && next !== null && Math.abs(before - next) < 0.0005));
-            })
+            .filter((r) => !samePrice(oldManualPrice.get(r.id) ?? null, r.estimated_unit_cost ?? null))
             .map((r) => ({ id: r.id, description: r.description, previous: oldManualPrice.get(r.id) ?? null, next: r.estimated_unit_cost ?? null }))
         : [];
-      const inventoryApplied = await applyInventoryLineEdits(tx, context.userId, id, inventoryEdits);
+      // Manual lines: a changed price, or a price on a new line, needs the
+      // live right to edit Job Card prices. Throws before anything is written.
+      await decideLinePrices(
+        tx,
+        context,
+        manualEdits.rows.map((r) => ({ newMaterialKey: null, saved: r.id ? oldManualPrice.get(r.id) ?? null : undefined, posted: r.estimated_unit_cost }))
+      );
+      const inventoryApplied = await applyInventoryLineEdits(tx, context, id, inventoryEdits);
       if (!inventoryApplied.ok) {
         refused = "materials";
         refusedMessage = inventoryApplied.problem;
@@ -729,6 +735,7 @@ async function saveJobCardEdit(
         refused = "invalid-quantity";
         return null;
       }
+      if (replaceMaterials) await assertMayPriceMaterialRows(tx, context, materialRows.map((r) => r!), oldMaterials);
       const keptLabor = replaceLabor ? laborRows.map((r) => ({ hours: r!.hours, rate: r!.rate })) : oldLabor;
       const keptMaterials = replaceMaterials ? materialRows.map((r) => ({ quantity: r!.quantity, unit_price: r!.unit_price })) : oldMaterials;
       const totalLabor = keptLabor.reduce((sum, row) => sum + Number(row.hours) * Number(row.rate), 0);
@@ -813,21 +820,28 @@ async function saveJobCardEdit(
       if (replaceRequired) {
         await tx.workOrderRequiredPart.deleteMany({ where: { work_order_id: id, entry_type: { not: MANUAL_ENTRY_TYPE } } });
         if (requiredPartRows.length) {
-          // Estimated unit costs survive the replace: a line keeps the
-          // estimate of the old line for the same material (name + unit),
-          // unless a user allowed to enter prices posted a new one.
-          const canEnterPrices = canEnterMaterialRequestPrice(context);
-          const oldEstimate = (row: { description: string; unit_of_measure: string }) =>
-            oldInventoryRequired.find(
-              (o) => o.estimated_unit_cost !== null && o.description.toLowerCase() === row.description.toLowerCase() && o.unit_of_measure.toLowerCase() === row.unit_of_measure.toLowerCase()
-            )?.estimated_unit_cost ?? null;
+          // Job Card prices survive the replace: a line keeps the price of the
+          // old line for the same material (name + unit), unless a user allowed
+          // to edit prices posted a new one; a new material gets its default.
+          const oldLine = (row: { description: string; unit_of_measure: string }) =>
+            oldInventoryRequired.find((o) => o.description.toLowerCase() === row.description.toLowerCase() && o.unit_of_measure.toLowerCase() === row.unit_of_measure.toLowerCase());
+          const prices = await decideLinePrices(
+            tx,
+            context,
+            requiredPartRows.map((row) => {
+              const old = oldLine(row);
+              return {
+                newMaterialKey: row.inventory_material_key ?? null,
+                saved: old ? (old.estimated_unit_cost !== null ? Number(old.estimated_unit_cost) : null) : undefined,
+                posted: row.estimated_unit_cost ?? undefined,
+              };
+            })
+          );
           await tx.workOrderRequiredPart.createMany({
-            data: requiredPartRows.map((row) => ({
-              ...row!,
-              estimated_unit_cost: canEnterPrices && row.estimated_unit_cost != null ? row.estimated_unit_cost : oldEstimate(row),
-              work_order_id: id,
-              created_by: context.userId,
-            })),
+            data: requiredPartRows.map(({ form_index: _formIndex, ...row }, index) => {
+              void _formIndex;
+              return { ...row, estimated_unit_cost: prices[index], work_order_id: id, created_by: context.userId };
+            }),
           });
         }
       }
@@ -892,6 +906,13 @@ async function saveJobCardEdit(
       return { id: wo.id, work_order_number: wo.work_order_number };
     });
   } catch (saveError) {
+    // Refused prices: the transaction rolled back, so nothing was saved.
+    if (saveError instanceof DefaultPriceConflictError) {
+      return { ...editProblem(defaultPriceConflictMessage(saveError.conflicts), "materials"), defaultPriceConflicts: saveError.conflicts };
+    }
+    if (saveError instanceof PricePermissionChangedError || (saveError instanceof AppError && saveError.code === "VALIDATION_ERROR")) {
+      return editProblem(saveError.message, "materials");
+    }
     const rawMessage = saveError instanceof Error ? saveError.message : "save failed";
     console.error("[maintenance.upsertWorkOrderAction] Save failed:", {
       source: "maintenance.upsertWorkOrderAction",
@@ -986,7 +1007,7 @@ async function saveJobCardEdit(
   };
 }
 
-export type JobCardEditState = { error: string; field: string | null } | null;
+export type JobCardEditState = { error: string; field: string | null; pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[] } | null;
 
 /** Edit Job Card form: same save as upsertWorkOrderAction, problems shown in the form. */
 export async function saveJobCardEditAction(_prev: JobCardEditState, formData: FormData): Promise<JobCardEditState> {
@@ -999,8 +1020,9 @@ export async function saveJobCardEditAction(_prev: JobCardEditState, formData: F
   if (outcome.ok) redirect(outcome.href);
   if (outcome.redirectTo) redirect(outcome.redirectTo);
   const problem = outcome.problem ?? "save-failed";
+  if (problem === PRICE_PERMISSION_CHANGED_MESSAGE) return { error: problem, field: "materials", pricePermissionChanged: true };
   const message = resolveToastMessage({ error: problem });
-  return { error: message ? [message.title, message.description].filter(Boolean).join(". ") : problem, field: outcome.field ?? null };
+  return { error: message ? [message.title, message.description].filter(Boolean).join(". ") : problem, field: outcome.field ?? null, ...(outcome.defaultPriceConflicts ? { defaultPriceConflicts: outcome.defaultPriceConflicts } : {}) };
 }
 
 // ── Record a material / part used on an existing work order ───────────────────

@@ -231,10 +231,10 @@ describe("Job Card material pricing (disposable DB)", () => {
       const r = await create(dataEntry, `bad ${bad}`, [{ kind: "inventory", name: name("Filter"), qty: "1", cost: bad }]);
       assert.equal(r.ok, false, bad);
     }
-    const storeLike = { ...dataEntry, role: { ...dataEntry.role!, slug: "store_keeper" } } as Ctx;
+    const storeLike = { ...dataEntry, permissions: [], role: { ...dataEntry.role!, slug: "store_keeper" } } as Ctx;
     const r = await create(storeLike, "no permission", [{ kind: "inventory", name: name("Filter"), qty: "1", cost: "1.000" }]);
     assert.equal(r.ok, false);
-    assert.match(!r.ok ? r.message : "", /permission to enter material prices/);
+    assert.match(!r.ok ? r.message : "", /price editing permission has changed/);
     assert.equal(await prisma.work_orders.count({ where: { ordered_by: { in: [`${RUN} no permission`, `${RUN} bad -2`] } } }), 0);
   });
 

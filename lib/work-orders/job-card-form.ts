@@ -3,6 +3,7 @@ import "server-only";
 import { z } from "zod";
 
 import { parseKuwaitInputValue } from "@/lib/format/kuwait-time";
+import { parseExpectedDefault } from "@/lib/store/default-price";
 import { parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
 import { checkSupervisorTime, parseSupervisorInvolvement, type SupervisorInvolvement } from "@/lib/work-orders/supervisor-involvement";
 import { checkJobCardDateRange, isIsoDate, JOB_CARD_DATE_MESSAGES, jobCardOpenedAt, toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
@@ -136,7 +137,7 @@ function rowValue(formData: FormData, name: string, index: number) {
 // Optional estimated Unit Cost (KWD per unit) typed on the New Job Card:
 // blank → null (not entered); 0 is a deliberate zero. Planning only — never
 // an actual cost (lib/work-orders/material-cost-rules.ts). Who may post it is
-// checked by the caller (canEnterMaterialRequestPrice).
+// checked when it is saved (decideLinePrices).
 function estimatedUnitCostValue(formData: FormData, index: number, materialName: string): number | null {
   const parsed = parseMaterialUnitCost(rowValue(formData, "req_part_unit_cost", index));
   if (!parsed.ok) throw new RequiredPartRowError(`"${materialName}": ${parsed.error.replace(/^Unit cost/, "Unit price")}`);
@@ -221,7 +222,21 @@ export type ParsedRequiredPartRow = {
   // New Job Card estimated unit cost (KWD per unit_of_measure); omitted /
   // null = not entered.
   estimated_unit_cost?: number | null;
+  // Position in the posted form (New Job Card rows only) — not a column;
+  // readLinePriceFields reads the row's other price fields with it.
+  form_index?: number;
 };
+
+// The New Job Card row's price fields besides the price itself: whether the
+// price was posted at all, and "Use this price for future Job Cards" with the
+// default the form was showing.
+export function readLinePriceFields(formData: FormData, index: number) {
+  return {
+    pricePosted: formData.has(`req_part_unit_cost_${index}`),
+    useAsDefault: rowValue(formData, "req_part_use_default", index) === "1",
+    expectedDefault: parseExpectedDefault(rowValue(formData, "req_part_default_seen", index)),
+  };
+}
 
 export class RequiredPartRowError extends Error {}
 
@@ -239,6 +254,7 @@ function parseManualRequiredPartRow(formData: FormData, index: number): ParsedRe
   if (problem) throw new RequiredPartRowError(problem);
   const estimated_unit_cost = estimatedUnitCostValue(formData, index, description);
   return {
+    form_index: index,
     estimated_unit_cost,
     description,
     part_number: null,
@@ -307,6 +323,7 @@ async function parseInventoryFirstRequiredPartRow(formData: FormData, index: num
     conversion_quantity: setup.conversion_quantity,
     entry_type: INVENTORY_ENTRY_TYPE,
     estimated_unit_cost,
+    form_index: index,
   };
 }
 

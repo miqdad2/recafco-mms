@@ -10,6 +10,8 @@ import { setMaterialItemCodeAction } from "@/app/actions/material-master";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { MaterialUnitSetupEditor } from "@/components/store/material-unit-setup-editor";
 import { MaterialEditDialog } from "@/components/store/material-edit-dialog";
+import { DefaultPriceEditor } from "@/components/store/default-price-editor";
+import { NO_MATERIAL_PRICE_FLAGS, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import {
   getMaterialRecentMovementsAction,
   getMaterialCostSummaryAction,
@@ -162,6 +164,7 @@ export function MaterialDetailModal({
   item,
   onClose,
   canViewCosts = false,
+  priceFlags = NO_MATERIAL_PRICE_FLAGS,
   canManage = false,
   isSuperAdmin = false,
   onRequestDelete,
@@ -173,6 +176,7 @@ export function MaterialDetailModal({
   // Inventory-First Material Request Workflow — may edit the Unit Setup.
   canManage?: boolean;
   canViewCosts?: boolean;
+  priceFlags?: MaterialPriceFlags;
   // Super Admin: may edit the Item Code and open the delete review.
   isSuperAdmin?: boolean;
   onRequestDelete?: () => void;
@@ -268,6 +272,7 @@ export function MaterialDetailModal({
 
           {/* Body — the only scrolling region */}
           <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+            {priceFlags.canView && <DefaultPriceEditor key={item.key} item={item} canEdit={priceFlags.canEditDefault} />}
             <div className="grid gap-6 md:grid-cols-2">
               {/* Left column — Material Information */}
               <section>

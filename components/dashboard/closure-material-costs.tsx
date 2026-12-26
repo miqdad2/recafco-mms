@@ -407,7 +407,7 @@ export function ClosureMaterialCosts({
         </p>
       ) : null}
 
-      {editable && (computed.needsReason || computed.edits.length > 0 || notice || error) ? (
+      {editable && (computed.needsReason || computed.edits.length > 0 || notice?.tone === "ok") ? (
         <div className="mt-2 space-y-2">
           {computed.needsReason ? (
             <label className="block">
@@ -441,13 +441,13 @@ export function ClosureMaterialCosts({
               </span>
             ) : null}
           </div>
-          {(error ?? (notice?.tone === "error" ? notice.text : null)) ? (
-            <p role="alert" className="flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {error ?? notice?.text}
-            </p>
-          ) : null}
         </div>
+      ) : null}
+      {(error ?? (notice?.tone === "error" ? notice.text : null)) ? (
+        <p role="alert" className="mt-2 flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {error ?? notice?.text}
+        </p>
       ) : null}
     </div>
   );

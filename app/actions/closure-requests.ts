@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db/prisma";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { canEditJobCardMaterialCosts, canViewCosts as canViewCostsForContext } from "@/lib/security/permissions";
 import { revalidatePath } from "next/cache";
+import { PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
 import { saveJobCardMaterialPrices } from "@/lib/backend/work-orders/material-cost-review";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
@@ -504,7 +505,8 @@ export async function saveJobCardMaterialPricesAction(
     }
     return { ok: true, changed: result.changed, fingerprint: result.fingerprint };
   } catch (error) {
-    if (error instanceof AppError) return { ok: false, error: error.message, conflict: error.code === "CONFLICT" };
+    // conflict = reload the review: newer figures, or prices now read-only.
+    if (error instanceof AppError) return { ok: false, error: error.message, conflict: error.code === "CONFLICT" || error instanceof PricePermissionChangedError };
     console.error("[closure-requests.saveJobCardMaterialPricesAction] failed", error);
     return { ok: false, error: "Could not save the material prices. Nothing was changed.", conflict: false };
   }

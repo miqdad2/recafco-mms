@@ -13,6 +13,7 @@ import { normalizeCategory } from "@/components/store/offline-inventory-types";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { canViewCosts } from "@/lib/security/permissions";
 import { writeAuditLog } from "@/lib/audit/log";
+import { assertMayTypeIssuePrice } from "@/lib/backend/material-prices/permissions";
 import { resolveIssuePriceInTx } from "@/lib/backend/store/issue-pricing";
 
 // Unified Material Processing Flow Unit 10G.23.
@@ -100,9 +101,9 @@ export async function processJobCardMaterials(
   context: CurrentUserContext,
   workOrderId: string,
   // Optional typed unit price per Required Materials line id (KWD, already
-  // parsed by parseIssueUnitPrice). Only a user with cost permission may
-  // send one; a line without one takes the automatic price (see
-  // lib/store/issue-price.ts).
+  // parsed by parseIssueUnitPrice). Needs cost permission and the rights to
+  // edit issue prices AND Job Card prices, checked in the transaction; a line
+  // without one takes the automatic price (see lib/store/issue-price.ts).
   options: { unitPriceByLineId?: Record<string, number> } = {}
 ): Promise<ProcessJobCardMaterialsResult> {
   assertCanProcessMaterials(context);
@@ -122,6 +123,8 @@ export async function processJobCardMaterials(
     if (wo.status === "Closed") {
       throw new AppError("This Job Card is closed. Materials can no longer be processed.", { code: "WORKFLOW_ERROR" });
     }
+
+    if (Object.keys(unitPriceByLineId).length > 0) await assertMayTypeIssuePrice(tx, context, true);
 
     // Task 1/2/3 — a first, un-locked read decides which lines even need a
     // trip through the lock below; Task 6 re-derives the real remaining/

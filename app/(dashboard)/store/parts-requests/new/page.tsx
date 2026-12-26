@@ -6,7 +6,7 @@ import { PageBreadcrumb } from "@/components/ui/page-breadcrumb";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireUser } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
-import { canEnterMaterialRequestPrice, isManagerRole } from "@/lib/security/permissions";
+import { canEditRequestPrices, isManagerRole } from "@/lib/security/permissions";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { formatDate } from "@/lib/utils";
 
@@ -67,7 +67,7 @@ export default async function NewPartsRequestPage({
           <GeneralInventoryRequestForm
             requesterName={requester?.full_name ?? null}
             requestedDateLabel={formatDate(new Date())}
-            canEnterPrices={canEnterMaterialRequestPrice(context)}
+            canEnterPrices={canEditRequestPrices(context)}
             canRequestUnlinked={isManagerRole(context)}
             errorMessage={formError}
           />

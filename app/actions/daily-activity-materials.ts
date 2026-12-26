@@ -11,7 +11,7 @@ import type { StoreSendMaterialsData } from "@/components/store/store-send-mater
 import { processJobCardMaterials, type ProcessJobCardMaterialsResult } from "@/lib/backend/work-orders/material-processing";
 import { AppError } from "@/lib/errors/app-error";
 import { emitJobCardRealtimeEvent, emitOfflineInventoryRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
-import { canViewCosts } from "@/lib/security/permissions";
+import { canEditJobCardIssuePrices, canViewCosts } from "@/lib/security/permissions";
 import { buildBalanceKey, getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
 import { parseIssueUnitPrice } from "@/lib/store/issue-price";
 
@@ -43,9 +43,10 @@ export type JobCardMaterialsModalData = {
   // request" definition Daily Activity's own page.tsx already uses. null
   // means there is nothing open to receive against right now.
   activeRequest: StoreSendMaterialsData | null;
-  // Optional issue price (lib/store/issue-price.ts): only for a viewer with
-  // cost permission — everyone else gets false and an empty map, so no price
-  // ever reaches their browser.
+  // Optional issue price (lib/store/issue-price.ts). canSeePrices = cost
+  // permission — everyone else gets false and empty maps, so no price ever
+  // reaches their browser. canSetPrices also needs both price-editing rights.
+  canSeePrices: boolean;
   canSetPrices: boolean;
   /** Suggested price per Required Materials line id: the last known unit cost (null = none). */
   suggestedUnitCostByLineId: Record<string, number | null>;
@@ -91,10 +92,11 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
 
   const fulfillment = await getMaterialFulfillmentForWorkOrder(prisma, workOrderId);
   const activeRequestRow = wo.parts_requests[0] ?? null;
-  const canSetPrices = canViewCosts(context);
+  const canSeePrices = canViewCosts(context);
+  const canSetPrices = canEditJobCardIssuePrices(context);
   const suggestedUnitCostByLineId: Record<string, number | null> = {};
   const estimatedUnitCostByLineId: Record<string, number | null> = {};
-  if (canSetPrices && fulfillment.length > 0) {
+  if (canSeePrices && fulfillment.length > 0) {
     const keyOf = (f: MaterialFulfillment) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit });
     const [lastCost, estimates] = await Promise.all([
       getLastUnitCostsForIdentities(fulfillment.map(keyOf)),
@@ -141,6 +143,7 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
     canIssue: canManageOfflineInventory(context),
     canReceive: canReceiveIssueMaterials(context),
     fulfillment,
+    canSeePrices,
     canSetPrices,
     suggestedUnitCostByLineId,
     estimatedUnitCostByLineId,
@@ -190,7 +193,7 @@ export type ProcessMaterialsActionState = { ok: true; result: ProcessJobCardMate
 export async function processJobCardMaterialsAction(
   workOrderId: string,
   // Optional typed unit price per Required Materials line id; blank / absent
-  // = automatic price. Checked again (cost permission) in the backend.
+  // = automatic price. The rights are checked again in the backend.
   unitPriceTextByLineId: Record<string, string> = {}
 ): Promise<ProcessMaterialsActionState> {
   const context = await requireUser();

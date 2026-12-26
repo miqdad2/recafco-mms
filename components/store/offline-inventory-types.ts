@@ -85,6 +85,10 @@ export type RecentMovementRow = {
 };
 
 export type BalanceItem = {
+  // Default Job Card Price (KWD per stock unit). Added by the Inventory
+  // Control page only for viewers of Job Card prices, never by
+  // getOfflineInventoryBalance(); null = none saved.
+  default_job_card_price?: number | null;
   key: string;
   part_id: string | null;
   display_name: string;

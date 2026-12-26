@@ -6,7 +6,7 @@ import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } fr
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 
-import { browseInventoryForJobCardAction, searchOfflineInventoryMaterialsAction, getCostViewPermissionAction, getMaterialPriceEntryPermissionAction } from "@/app/actions/offline-inventory";
+import { browseInventoryForJobCardAction, searchOfflineInventoryMaterialsAction, getDefaultJobCardPricesAction, getMaterialPriceFlagsAction } from "@/app/actions/offline-inventory";
 import { ESTIMATED_UNIT_COST_LABEL, materialLineTotal, parseMaterialUnitCost, PRICE_NOT_ENTERED, TOTAL_AMOUNT_LABEL } from "@/lib/work-orders/material-cost-rules";
 import {
   newSubmissionId,
@@ -27,6 +27,9 @@ import { checkJobCardDateRange, formatJobCardDate, JOB_CARD_DATE_MESSAGES, NOT_E
 import type { WorkerProfileRow } from "@/lib/backend/workers/service";
 import { stockStatusLabel, stockStatusTone } from "@/components/store/offline-inventory-types";
 import { InventoryPickerModal } from "@/components/store/inventory-picker-modal";
+import { NO_DEFAULT_CHOICE, UseAsDefaultPrice, type DefaultChoice } from "@/components/work-orders/use-as-default-price";
+import { NO_MATERIAL_PRICE_FLAGS, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
+import { priceInputText, samePrice } from "@/lib/store/default-price";
 import { isInventoryPickerShortcut } from "@/lib/store/inventory-picker";
 import { MANUAL_DESCRIPTION_MAX, MANUAL_REQUIREMENT_UNITS, manualRequirementProblem } from "@/lib/work-orders/manual-requirements";
 import { SupervisorInvolvementChoice } from "@/components/work-orders/supervisor-involvement-choice";
@@ -63,17 +66,18 @@ type RequiredMaterialRowState = {
   searched: boolean;
   // The selected material's Stock Unit and Inventory unit setup (purchase
   // unit + stock units inside 1 of it; both null = bought in the stock
-  // unit). lastUnitCost is its last known cost per stock unit (Unit
-  // 10G.61), read-only — never editable from this step.
+  // unit).
   inventoryUnit: string | null;
   purchaseUnit: string | null;
   conversion: number | null;
   stockStatus: OfflineInventorySearchMatch["stock_status"] | null;
-  lastUnitCost: number | null;
-  // Estimated Unit Cost (KWD per Stock Unit, or per the manual line's unit)
-  // exactly as typed; "" = not entered. Planning only — saved with the Job
-  // Card as estimated_unit_cost, never as an actual cost.
+  // Job Card price (KWD per Stock Unit, or per the manual line's unit)
+  // exactly as typed; "" = not entered. Choosing an Inventory material copies
+  // its Default Job Card Price in here once; after that it is this line's own.
   unitCost: string;
+  // The material's default as this form knows it, and "Use this price for
+  // future Job Cards". The tick is never kept in the local draft.
+  defaultChoice: DefaultChoice;
 };
 
 function emptyMaterialRow(): RequiredMaterialRowState {
@@ -98,8 +102,8 @@ function emptyMaterialRow(): RequiredMaterialRowState {
     purchaseUnit: null,
     conversion: null,
     stockStatus: null,
-    lastUnitCost: null,
     unitCost: "",
+    defaultChoice: NO_DEFAULT_CHOICE,
   };
 }
 
@@ -173,6 +177,12 @@ function rowEstimatedTotal(row: RequiredMaterialRowState): number | null {
 // The unit the estimated cost is per: the Stock Unit for an Inventory material.
 function costUnitOf(row: RequiredMaterialRowState): string {
   return (row.entryType === "manual" ? row.unit : row.inventoryUnit ?? row.unit) || "unit";
+}
+
+// An Inventory line whose price could be saved as the material's default.
+function offersDefaultChoice(row: RequiredMaterialRowState): boolean {
+  const price = rowUnitCost(row);
+  return row.entryType === "inventory" && row.materialKey !== null && price !== null && !samePrice(price, row.defaultChoice.seen);
 }
 
 function ReviewUnitCost({ row }: { row: RequiredMaterialRowState }) {
@@ -557,7 +567,6 @@ type StoredMaterialRow = Pick<
   | "purchaseUnit"
   | "conversion"
   | "stockStatus"
-  | "lastUnitCost"
   | "unitCost"
 >;
 
@@ -851,29 +860,48 @@ function WizardBody({
   // (second unit of this name), Task 5 — fetched once on mount; defaults to
   // false (no cost UI) until resolved, so a non-cost-permitted viewer never
   // sees so much as a flash of cost fields.
-  const [canViewCosts, setCanViewCosts] = useState(false);
-  // Estimated Unit Cost entry (canEnterMaterialRequestPrice: Data Entry,
-  // Maintenance Manager, Super Admin, cost viewers). Separate from
-  // canViewCosts: Data Entry types an estimate but never sees stock prices.
-  const [canEnterPrices, setCanEnterPrices] = useState(false);
+  // Seeing and editing are separate: without the right to edit, the suggested
+  // price is shown read-only and not posted (the server supplies it).
+  const [priceFlags, setPriceFlags] = useState<MaterialPriceFlags>(NO_MATERIAL_PRICE_FLAGS);
+  const showPrices = priceFlags.canView;
+  const canEditPrices = priceFlags.canEditJobCard;
   // No., Name, Part, Quantity, Unit, Stock, [Unit Price, Total Amount], Notes, Remove.
-  const materialColumns = canEnterPrices ? 10 : 8;
+  const materialColumns = showPrices ? 10 : 8;
   useEffect(() => {
     let cancelled = false;
-    getCostViewPermissionAction()
+    getMaterialPriceFlagsAction()
       .then((v) => {
-        if (!cancelled) setCanViewCosts(v);
-      })
-      .catch(() => {});
-    getMaterialPriceEntryPermissionAction()
-      .then((v) => {
-        if (!cancelled) setCanEnterPrices(v);
+        if (!cancelled) setPriceFlags(v);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // After restoring a draft, or when a price permission changed: read the
+  // rights and defaults again. Everything but prices stays as entered. Without
+  // the right to edit, a line shows what the server will save: the material's
+  // current default, and no price on a manual line.
+  async function refreshPrices(rows: RequiredMaterialRowState[]) {
+    try {
+      const keys = rows.flatMap((r) => (r.materialKey ? [r.materialKey] : []));
+      const [flags, defaults] = await Promise.all([getMaterialPriceFlagsAction(), keys.length ? getDefaultJobCardPricesAction(keys) : Promise.resolve({} as Record<string, number | null>)]);
+      setPriceFlags(flags);
+      setPartRows((prev) =>
+        prev.map((r) => {
+          const seen = r.materialKey ? defaults[r.materialKey] ?? null : null;
+          return {
+            ...r,
+            ...(flags.canEditJobCard ? {} : { unitCost: priceInputText(seen) }),
+            defaultChoice: { ...NO_DEFAULT_CHOICE, seen },
+          };
+        })
+      );
+    } catch {
+      // Still safe: the server checks every price when the Job Card is saved.
+    }
+  }
 
   useEffect(() => {
     const timers = searchTimers.current;
@@ -885,7 +913,7 @@ function WizardBody({
   function updateRow(index: number, patch: Partial<RequiredMaterialRowState>) {
     setPartRows((prev) => prev.map((r, i) => (i === index ? { ...r, ...patch } : r)));
     // Editing a line clears the message shown under it.
-    if ("qty" in patch || "unit" in patch || "description" in patch || "materialKey" in patch) {
+    if ("qty" in patch || "unit" in patch || "description" in patch || "materialKey" in patch || "unitCost" in patch || "defaultChoice" in patch) {
       const key = `req_row_${index}`;
       setErrors((prev) => {
         if (!prev[key]) return prev;
@@ -1009,7 +1037,7 @@ function WizardBody({
     const shouldDefaultQty = value.trim() !== "" && currentQty.trim() === "";
     // Task 5: editing the name after a suggestion was selected clears the
     // link — the row goes back to "New Material" until re-matched. Unit
-    // 10G.73 (second unit of this name): inventoryUnit/lastUnitCost are
+    // 10G.73 (second unit of this name): inventoryUnit and the price are
     // cleared alongside materialKey/balance — they describe THAT match, not
     // whatever gets typed next.
     // Typing unlinks the row: it is "not in Inventory" until a suggestion
@@ -1026,7 +1054,8 @@ function WizardBody({
       purchaseUnit: null,
       conversion: null,
       stockStatus: null,
-      lastUnitCost: null,
+      unitCost: "",
+      defaultChoice: NO_DEFAULT_CHOICE,
       showSuggestions: true,
       ...(shouldDefaultQty ? { qty: "1" } : {}),
     });
@@ -1074,12 +1103,15 @@ function WizardBody({
       purchaseUnit: match.purchase_unit,
       conversion: match.conversion_quantity,
       stockStatus: match.stock_status,
-      lastUnitCost: match.last_unit_cost,
-      // A cost viewer starts from the material's latest stock price; anyone
-      // else (no stock price reaches them) types their own estimate.
-      ...(canViewCosts && match.last_unit_cost !== null && !(partRows[index]?.unitCost ?? "").trim()
-        ? { unitCost: match.last_unit_cost.toFixed(3) }
-        : {}),
+      // A copy of the material's Default Job Card Price (blank when it has
+      // none), never a stock cost. Choosing the same material again keeps the
+      // price already on the line.
+      ...(partRows[index]?.materialKey === match.key
+        ? {}
+        : {
+            unitCost: priceInputText(match.default_job_card_price),
+            defaultChoice: { ...NO_DEFAULT_CHOICE, seen: match.default_job_card_price ?? null },
+          }),
       suggestions: [],
       showSuggestions: false,
       searched: false,
@@ -1201,7 +1233,6 @@ function WizardBody({
           purchaseUnit: r.purchaseUnit,
           conversion: r.conversion,
           stockStatus: r.stockStatus,
-          lastUnitCost: r.lastUnitCost,
           unitCost: r.unitCost,
         })),
       });
@@ -1229,9 +1260,9 @@ function WizardBody({
     setWorkerTeam(d.workerTeam);
     setAssignment({ ...EMPTY_ASSIGNMENT, ...d.assignment });
     setNumPartRows(Math.min(Math.max(d.numPartRows, 1), MAX_PART_ROWS));
-    setPartRows(
-      Array.from({ length: MAX_PART_ROWS }, (_, i) => ({ ...emptyMaterialRow(), ...(d.partRows[i] ?? {}) }))
-    );
+    const restoredRows = Array.from({ length: MAX_PART_ROWS }, (_, i) => ({ ...emptyMaterialRow(), ...(d.partRows[i] ?? {}), defaultChoice: NO_DEFAULT_CHOICE }));
+    setPartRows(restoredRows);
+    void refreshPrices(restoredRows);
     setStep(Math.min(Math.max(d.step, 1), 6));
     setErrors({});
     setDirty(true);
@@ -1330,7 +1361,7 @@ function WizardBody({
         const row = partRows[i];
         if (!row || !row.description.trim()) continue;
         const name = row.description.trim();
-        const costCheck = canEnterPrices ? parseMaterialUnitCost(row.unitCost) : null;
+        const costCheck = canEditPrices ? parseMaterialUnitCost(row.unitCost) : null;
         if (row.entryType === "manual") {
           const problem = manualRequirementProblem({ description: row.description, quantity: row.qty, unit: row.unit, notes: row.notes });
           if (problem) errs[`req_row_${i}`] = problem;
@@ -1357,6 +1388,8 @@ function WizardBody({
           errs[`req_row_${i}`] = `Please check the quantity for "${name}": it must come to a whole number of ${row.inventoryUnit} (now ${fmtQty(required)} ${row.inventoryUnit}).`;
         } else if (costCheck && !costCheck.ok) {
           errs[`req_row_${i}`] = `"${name}": ${costCheck.error.replace(/^Unit cost/, "Unit price")}`;
+        } else if (offersDefaultChoice(row) && row.defaultChoice.conflict) {
+          errs[`req_row_${i}`] = `Choose which default price to keep for "${name}".`;
         }
       }
     }
@@ -1563,6 +1596,13 @@ function WizardBody({
         rememberBatch(owner, { ...pendingBatch.current, files: [] });
         // An answer that says "not saved" is definite.
         outcomeUnknownRef.current = false;
+        if (body.pricePermissionChanged) await refreshPrices(partRows);
+        if (body.defaultPriceConflicts) {
+          const latest = new Map(body.defaultPriceConflicts.map((c) => [c.key, c.latest]));
+          setPartRows((prev) =>
+            prev.map((r) => (r.materialKey && r.defaultChoice.use && latest.has(r.materialKey) ? { ...r, defaultChoice: { seen: latest.get(r.materialKey) ?? null, use: false, conflict: true } } : r))
+          );
+        }
         if (body.category === "validation" && body.step) {
           showErrorsOn(body.step, { [body.field ?? "form"]: body.message });
           setPhase({ kind: "failed", tone: "validation", step: body.step, message: body.message, reference: body.reference, canRetry: false });
@@ -2265,13 +2305,13 @@ function WizardBody({
               <colgroup className="max-xl:hidden">
                 {/* No. and Remove: fixed; the rest share the width, Material Name the most. */}
                 <col className="w-12" />
-                <col className={canEnterPrices ? "w-[24%]" : "w-[31%]"} />
-                <col className={canEnterPrices ? "w-[9.5%]" : "w-[13%]"} />
-                <col className={canEnterPrices ? "w-[7%]" : "w-[9%]"} />
-                <col className={canEnterPrices ? "w-[8.5%]" : "w-[10%]"} />
-                <col className={canEnterPrices ? "w-[11%]" : "w-[13%]"} />
-                {canEnterPrices && <col className="w-[10.5%]" />}
-                {canEnterPrices && <col className="w-[9.5%]" />}
+                <col className={showPrices ? "w-[24%]" : "w-[31%]"} />
+                <col className={showPrices ? "w-[9.5%]" : "w-[13%]"} />
+                <col className={showPrices ? "w-[7%]" : "w-[9%]"} />
+                <col className={showPrices ? "w-[8.5%]" : "w-[10%]"} />
+                <col className={showPrices ? "w-[11%]" : "w-[13%]"} />
+                {showPrices && <col className="w-[10.5%]" />}
+                {showPrices && <col className="w-[9.5%]" />}
                 <col />
                 <col className="w-14" />
               </colgroup>
@@ -2283,12 +2323,12 @@ function WizardBody({
                   <th scope="col" className={`${MATERIAL_TH} text-right`}>Quantity</th>
                   <th scope="col" className={MATERIAL_TH}>Unit</th>
                   <th scope="col" className={MATERIAL_TH}>Available Stock</th>
-                  {canEnterPrices && (
+                  {showPrices && (
                     <th scope="col" className={`${MATERIAL_TH} text-right`}>
                       {ESTIMATED_UNIT_COST_LABEL}
                     </th>
                   )}
-                  {canEnterPrices && (
+                  {showPrices && (
                     <th scope="col" className={`${MATERIAL_TH} text-right`}>
                       {TOTAL_AMOUNT_LABEL}
                     </th>
@@ -2606,8 +2646,9 @@ function WizardBody({
                           </div>
                         </td>
 
-                        {canEnterPrices && (
+                        {showPrices && (
                           <td className={`${cell} sm:max-xl:col-span-2`}>
+                            {canEditPrices ? (
                             <label className="block">
                               <span className={mobileLabel}>{ESTIMATED_UNIT_COST_LABEL}</span>
                               <input
@@ -2625,6 +2666,14 @@ function WizardBody({
                                 } ${DISABLED_INPUT}`}
                               />
                             </label>
+                            ) : (
+                              <>
+                                <span className={mobileLabel}>{ESTIMATED_UNIT_COST_LABEL}</span>
+                                <div data-readonly-price className="flex min-h-11 items-center text-right font-semibold tabular-nums text-[#111827] xl:justify-end max-xl:min-h-0">
+                                  {active && rowUnitCost(row) !== null ? priceInputText(rowUnitCost(row)) : <span className="font-normal text-[#6B7280]">—</span>}
+                                </div>
+                              </>
+                            )}
                             {active && (
                               <span className={`mt-1 block text-sm leading-snug ${!priceCheck.ok ? "font-semibold text-[#DC2626]" : priceMissing ? "text-amber-700" : "text-[#6B7280]"}`}>
                                 {!priceCheck.ok ? "Check the price" : priceMissing ? PRICE_NOT_ENTERED : `for 1 ${costUnitOf(row)}`}
@@ -2633,7 +2682,7 @@ function WizardBody({
                           </td>
                         )}
 
-                        {canEnterPrices && (
+                        {showPrices && (
                           <td className={`${cell} sm:max-xl:col-span-2`}>
                             <span className={mobileLabel}>{TOTAL_AMOUNT_LABEL}</span>
                             <div className="flex min-h-11 items-center text-right font-bold tabular-nums text-[#111827] xl:justify-end max-xl:min-h-0">
@@ -2661,6 +2710,25 @@ function WizardBody({
                           {canRemove && confirmRemoveRow !== i ? removeButton : null}
                         </td>
                       </tr>
+
+                      {/* Save this line's price as the material's default too. */}
+                      {canEditPrices && priceFlags.canEditDefault && offersDefaultChoice(row) && (
+                        <tr className="max-xl:block">
+                          <td colSpan={materialColumns} className="border-x border-b border-[#D1D5DB] bg-[#F9FAFB] px-3 py-1 max-xl:block max-xl:rounded-lg max-xl:border">
+                            <UseAsDefaultPrice
+                              names={{ use: `req_part_use_default_${i}`, seen: `req_part_default_seen_${i}` }}
+                              choice={row.defaultChoice}
+                              price={rowUnitCost(row)}
+                              unit={costUnitOf(row)}
+                              material={row.description}
+                              onChange={(defaultChoice) => {
+                                updateRow(i, { defaultChoice });
+                                setDirty(true);
+                              }}
+                            />
+                          </td>
+                        </tr>
+                      )}
 
                       {/* Confirm removing a line that already has a material. */}
                       {confirmRemoveRow === i && (
@@ -2741,7 +2809,7 @@ function WizardBody({
 
             {/* Estimated Material Cost — users who may enter prices; the sum of
                 the lines with a price. Never an actual cost. */}
-            {canEnterPrices && (() => {
+            {showPrices && (() => {
               const describedRows = partRows
                 .slice(0, numPartRows)
                 .filter((r) => r.description.trim() && (r.materialKey !== null || r.entryType === "manual"));
@@ -2957,7 +3025,7 @@ function WizardBody({
                               {p.qty} {p.unit}
                               {p.notes.trim() ? <> · {p.notes.trim()}</> : null}
                             </p>
-                            {canEnterPrices && <ReviewUnitCost row={p} />}
+                            {showPrices && <ReviewUnitCost row={p} />}
                           </li>
                         );
                       }
@@ -2980,7 +3048,7 @@ function WizardBody({
                             )}
                             {availability?.kind === "available" && <span className="font-semibold text-green-700"> · Enough in store</span>}
                           </p>
-                          {canEnterPrices && <ReviewUnitCost row={p} />}
+                          {showPrices && <ReviewUnitCost row={p} />}
                         </li>
                       );
                     })}

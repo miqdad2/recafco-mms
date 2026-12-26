@@ -8,7 +8,10 @@ import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { assertActiveUser } from "@/lib/backend/security/guards";
 import { AppError } from "@/lib/errors/app-error";
-import { canEnterMaterialRequestPrice, canViewCosts, isManagerRole } from "@/lib/security/permissions";
+import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { lockGeneralInventoryRequest } from "@/lib/backend/general-inventory-requests/price-verification";
+import { decideReceiptPrice, requestPriceState, VERIFY_PRICE_FIRST_MESSAGE } from "@/lib/materials/receipt-price";
+import { canEnterMaterialRequestPrice, isManagerRole } from "@/lib/security/permissions";
 import { pricePerPurchaseUnit } from "@/lib/materials/request-pricing";
 import {
   buildBalanceKey,
@@ -209,11 +212,10 @@ export async function createGeneralInventoryRequest(
     select: { full_name: true }
   });
 
-  // A price is only ever saved for a requester allowed to price material
-  // requests (Manager, Super Admin, Data Entry — see
-  // canEnterMaterialRequestPrice) — the form does not render the field
-  // otherwise, and a posted value is dropped here rather than trusted.
-  const showCosts = canEnterMaterialRequestPrice(context);
+  // A posted price is never dropped quietly: the whole request is refused
+  // unless the requester may price requests at the moment it is saved
+  // (checked in the transaction below).
+  const hasPrices = input.items.some((item) => item.unitPrice !== undefined);
 
   // Existing-vs-new is decided here, not by the form: a posted material key
   // counts only if it still resolves to an Offline Inventory material, and
@@ -249,7 +251,7 @@ export async function createGeneralInventoryRequest(
         );
       }
       const unitsDiffer = conversion !== null && !sameUnit(purchaseUnit, stockUnit);
-      const priced = showCosts && item.unitPrice !== undefined && item.priceBasis !== undefined;
+      const priced = item.unitPrice !== undefined && item.priceBasis !== undefined;
       // One unit: the two bases are the same thing.
       const basis = priced ? (unitsDiffer ? item.priceBasis! : "purchase_unit") : null;
       // quantity_requested/unit = the purchase side (what Receive expects,
@@ -279,6 +281,8 @@ export async function createGeneralInventoryRequest(
   );
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
+    if (hasPrices && !(await hasPriceRightNow(tx, context, "request"))) throw new PricePermissionChangedError();
+    const authorizedAt = new Date();
     const requestNumber = await nextGeneralInventoryRequestNumber(tx);
 
     const request = await tx.general_inventory_requests.create({
@@ -296,7 +300,13 @@ export async function createGeneralInventoryRequest(
     });
 
     await tx.general_inventory_request_items.createMany({
-      data: itemRows.map((row) => ({ request_id: request.id, ...row }))
+      data: itemRows.map((row) => ({
+        request_id: request.id,
+        ...row,
+        ...(row.unit_price !== null
+          ? { authorized_unit_price: row.unit_price, price_authorized_by: context.userId, price_authorized_at: authorizedAt }
+          : {})
+      }))
     });
 
     return request;
@@ -325,10 +335,10 @@ export async function receiveGeneralInventoryRequest(
     throw new AppError("Received quantity must be greater than 0 for every item.", { code: "BAD_REQUEST" });
   }
 
-  // The receive form only shows a unit price to a cost-permitted viewer; a
-  // posted price from anyone else is ignored, and the request's own saved
-  // price (if a cost-permitted requester entered one) is used instead.
-  const showCosts = canViewCosts(context);
+  // Which price becomes stock cost: lib/materials/receipt-price.ts. A posted
+  // price the receiver may not enter refuses the whole receipt.
+  const hasPostedPrice = input.items.some((item) => item.receivedUnitPrice !== undefined);
+  const maySee = canEnterMaterialRequestPrice(context);
 
   // Rows linked to an existing Offline Inventory material receive against
   // that exact identity. Resolved up front (read-only) from the keys saved
@@ -345,6 +355,7 @@ export async function receiveGeneralInventoryRequest(
   );
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
+    await lockGeneralInventoryRequest(tx, input.requestId);
     const request = await tx.general_inventory_requests.findUnique({
       where: { id: input.requestId },
       include: { items: true }
@@ -361,6 +372,7 @@ export async function receiveGeneralInventoryRequest(
       throw new AppError("All items on this request must be received together.", { code: "BAD_REQUEST" });
     }
 
+    const mayEdit = hasPostedPrice && (await hasPriceRightNow(tx, context, "receipt"));
     const now = new Date();
     for (const row of input.items) {
       const item = itemById.get(row.itemId)!;
@@ -382,15 +394,29 @@ export async function receiveGeneralInventoryRequest(
         : request.request_number;
 
       // Inventory Cost and Stock Value Foundation Unit 10G.61, Task 4 — the
-      // actual received unit price (defaulting to the request's own item
-      // price, same fallback already used for received_unit_price below),
-      // converted into the INVENTORY unit's cost when conversion is
+      // received unit price (typed by a receiver with the right, else the
+      // request's verified price, else unknown), converted into the INVENTORY unit's cost when conversion is
       // enabled (25.000 KWD/BARREL ÷ 200 LITER/BARREL = 0.125 KWD/LITER),
       // left as-is otherwise. total_cost always = movementQuantity (already
       // in the inventory unit) * movementUnitCost, so it's consistent with
       // whatever unit the movement itself is recorded in.
-      const receivedUnitPrice = showCosts ? row.receivedUnitPrice : undefined;
-      const actualUnitPrice = receivedUnitPrice ?? (item.unit_price !== null ? Number(item.unit_price) : null);
+      const requestPrice = item.unit_price !== null ? Number(item.unit_price) : null;
+      const authorizedPrice = item.authorized_unit_price != null ? Number(item.authorized_unit_price) : null;
+      const priceState = requestPriceState(requestPrice, authorizedPrice);
+      const decision = decideReceiptPrice({
+        requestPrice,
+        state: priceState,
+        posted: row.receivedUnitPrice,
+        mayEdit,
+        maySee
+      });
+      if (!decision.ok) {
+        // A priced request nobody confirmed waits for Verify Price; the
+        // whole receipt rolls back.
+        if (decision.reason === "verify_first") throw new AppError(VERIFY_PRICE_FIRST_MESSAGE, { code: "CONFLICT" });
+        throw new PricePermissionChangedError();
+      }
+      const actualUnitPrice = decision.price;
       const movementUnitCost = actualUnitPrice !== null ? (conversionQty ? actualUnitPrice / conversionQty : actualUnitPrice) : null;
       const totalCost = movementUnitCost !== null ? movementQuantity * movementUnitCost : null;
 
@@ -424,9 +450,23 @@ export async function receiveGeneralInventoryRequest(
         where: { id: item.id },
         data: {
           received_quantity: row.receivedQuantity,
-          received_unit_price: receivedUnitPrice ?? item.unit_price
+          received_unit_price: actualUnitPrice
         }
       });
+
+      // Who entered a price at receipt, instead of the request's own.
+      if (decision.source === "receiver") {
+        await tx.audit_logs.create({
+          data: {
+            actor_id: context.userId,
+            action: "general_inventory_request.receipt_price_entered",
+            entity_type: "general_inventory_request",
+            entity_id: request.id,
+            summary: `Unit price ${actualUnitPrice!.toFixed(3)} KWD entered when receiving ${item.material_name} (${request.request_number ?? request.id})`,
+            metadata: { item_id: item.id, material: item.material_name, request_unit_price: requestPrice, request_price_state: priceState, received_unit_price: actualUnitPrice }
+          }
+        });
+      }
     }
 
     const updated = await tx.general_inventory_requests.update({

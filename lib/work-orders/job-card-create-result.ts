@@ -2,6 +2,8 @@
 // Card wizard and POST /api/job-cards (and GET /api/job-cards/submissions/
 // [submissionId]). No server imports: the wizard imports these types too.
 
+import type { DefaultPriceConflict } from "@/lib/store/default-price";
+
 // Wizard steps, in order: 1 Select Asset, 2 Request Details, 3 Work Team &
 // Assignment, 4 Required Materials, 5 Attachments, 6 Review & Save.
 export type JobCardWizardStep = 1 | 2 | 3 | 4 | 5 | 6;
@@ -81,6 +83,11 @@ export type JobCardCreateResponse =
       step?: JobCardWizardStep;
       field?: string;
       retryable: boolean;
+      // The user may no longer edit prices: the wizard re-reads its price
+      // permissions and the latest defaults, keeping every other entry.
+      pricePermissionChanged?: true;
+      // Another user changed these defaults meanwhile: ask before replacing.
+      defaultPriceConflicts?: DefaultPriceConflict[];
       // Short id printed in the server log line for this attempt.
       reference: string;
     };

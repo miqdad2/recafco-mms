@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, X } from "lucide-react";
 
 import { StatusBadge } from "@/components/ui/status-badge";
 import { receiveGeneralInventoryRequestAction } from "@/app/actions/general-inventory-requests";
+import { VerifyRequestPriceForm, type VerifyPriceLine } from "@/components/store/verify-request-price-form";
+import { VERIFY_PRICE_FIRST_MESSAGE, type RequestPriceState } from "@/lib/materials/receipt-price";
 import { formatKwd, round3, type PriceBasis } from "@/lib/materials/request-pricing";
 
 export type GeneralInventoryRequestQuickViewItem = {
@@ -22,6 +24,12 @@ export type GeneralInventoryRequestQuickViewItem = {
   // above is then shown per purchase unit).
   enteredUnitPrice: number | null;
   priceBasis: PriceBasis | null;
+  // Whether the saved price may become stock cost as it is
+  // (lib/materials/receipt-price.ts). "none" for a viewer who may not see it.
+  priceState: RequestPriceState;
+  // Latest Verify Price record of a verified line; null when it was priced by
+  // its requester, is not verified, or the viewer may not see prices.
+  verification: { by: string; atLabel: string; original: number } | null;
   supplier: string | null;
   receivedQuantity: number;
   // General Inventory Request Unit, Price, and Conversion Polish Unit
@@ -123,11 +131,16 @@ export type GeneralInventoryRequestQuickViewData = {
   // Both decided server-side; when false the matching item fields above
   // are already null. canViewPrices covers the request's own Estimated Unit
   // Price / Estimated Total (Manager, Super Admin, Data Entry).
-  // canViewCosts is full cost visibility and covers the receive-side unit
-  // price input and the inventory unit cost.
+  // canViewCosts is full cost visibility and covers the inventory unit cost.
+  // canEditReceiptPrices: may type a price while receiving.
   canViewPrices: boolean;
   canViewCosts: boolean;
+  canEditReceiptPrices: boolean;
   canReceive: boolean;
+  // needsPriceVerification: pending, and a priced line nobody confirmed yet.
+  // Told to every viewer (no price in it); receiving waits for it.
+  needsPriceVerification: boolean;
+  canVerifyPrices: boolean;
   inventoryReference: string | null;
   errorMessage?: string | null;
 };
@@ -150,7 +163,17 @@ function statusTone(status: string): "green" | "amber" | "gray" {
 export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInventoryRequestQuickViewData }) {
   const router = useRouter();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const [receiving, setReceiving] = useState(false);
+  const [receivingOpen, setReceiving] = useState(false);
+  const receiving = receivingOpen && !data.needsPriceVerification;
+  const [verifyingOpen, setVerifying] = useState(false);
+  const verifying = verifyingOpen && data.needsPriceVerification && data.canVerifyPrices;
+  const [verifyResult, setVerifyResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [submitting, startSubmit] = useTransition();
+  // Set when the receiving-price right was switched off while the form was
+  // open: prices become read-only, the quantities stay.
+  const [priceRefused, setPriceRefused] = useState<string | null>(null);
+  const mayEditPrices = data.canEditReceiptPrices && priceRefused === null;
+  const showReceivePrices = mayEditPrices || data.canViewPrices;
   // Task 8 — live-recalculated Inventory Quantity/Unit Cost as the user
   // edits Received Qty / Unit Price in the receive form below; keyed by
   // item id, seeded from the requested values.
@@ -195,7 +218,23 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
     };
   }, []);
 
-  const canStartReceive = data.canReceive && data.status === "Pending" && !receiving;
+  const canStartReceive = data.canReceive && data.status === "Pending" && !receiving && !data.needsPriceVerification;
+  const canStartVerify = data.needsPriceVerification && data.canVerifyPrices && !verifying;
+  const verifyLines: VerifyPriceLine[] = data.items.flatMap((item) => {
+    if (item.priceState !== "unverified" || item.unitPrice === null) return [];
+    const q = itemQuantities(item);
+    return [
+      {
+        id: item.id,
+        materialName: item.materialName,
+        quantityLabel: `${fmtQty(q.purchaseQty)} ${q.purchaseUnit}${q.conversion ? ` (${fmtQty(q.requestedQty)} ${q.requestedUnit})` : ""}`,
+        unitPrice: item.unitPrice,
+        unit: item.unit,
+        inventoryUnit: item.inventoryUnit,
+        conversionQuantity: item.conversionQuantity
+      }
+    ];
+  });
   const secondaryButton =
     "inline-flex min-h-[44px] items-center rounded-md border border-[#E5E7EB] bg-white px-4 py-2.5 text-sm font-bold text-[#4B5563] hover:bg-gray-50 sm:min-h-0";
 
@@ -245,6 +284,23 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
             {data.errorMessage && (
               <div className="mx-5 mt-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
                 {data.errorMessage}
+              </div>
+            )}
+
+            {verifyResult && (
+              <div
+                role={verifyResult.ok ? "status" : "alert"}
+                className={`mx-5 my-4 rounded-md border px-4 py-3 text-sm font-semibold ${
+                  verifyResult.ok ? "border-green-200 bg-green-50 text-green-800" : "border-red-200 bg-red-50 text-red-700"
+                }`}
+              >
+                {verifyResult.message}
+              </div>
+            )}
+
+            {data.needsPriceVerification && !verifying && (
+              <div role="status" className="mx-5 my-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
+                {data.canVerifyPrices ? "The price on this request is not verified. Verify it before the materials are received." : VERIFY_PRICE_FIRST_MESSAGE}
               </div>
             )}
 
@@ -299,8 +355,25 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
             </section>
 
             <section className="px-5 py-4">
-              <p className="mb-2 text-xs font-bold uppercase tracking-wide text-[#4B5563]">Material Items</p>
-              {!receiving ? (
+              <p className="mb-2 text-xs font-bold uppercase tracking-wide text-[#4B5563]">{verifying ? "Verify Price" : "Material Items"}</p>
+              {verifying ? (
+                <VerifyRequestPriceForm
+                  // New values from the server start a new form.
+                  key={verifyLines.map((l) => [l.id, l.unitPrice, l.unit, l.inventoryUnit, l.conversionQuantity].join("|")).join(";")}
+                  requestId={data.id}
+                  lines={verifyLines}
+                  onDone={() => {
+                    setVerifying(false);
+                    setVerifyResult({ ok: true, message: "Price verified. The materials can now be received at this price." });
+                    router.refresh();
+                  }}
+                  onRefused={(message) => {
+                    setVerifyResult({ ok: false, message });
+                    router.refresh();
+                  }}
+                  onCancel={() => setVerifying(false)}
+                />
+              ) : !receiving ? (
                 <div className="overflow-x-auto rounded-md border border-[#E5E7EB]">
                   <table className="w-full min-w-[560px] text-sm">
                     <thead className="bg-gray-50 text-xs uppercase text-[#4B5563]">
@@ -309,7 +382,7 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                         <th className="px-3 py-2 text-right">Requested Purchase Qty</th>
                         <th className="px-3 py-2 text-right">Expected Stock After Receiving</th>
                         {data.canViewPrices && <th className="px-3 py-2 text-right">Estimated Price</th>}
-                        {data.canViewPrices && <th className="px-3 py-2 text-right">Estimated Total</th>}
+                        {data.canViewPrices && <th className="min-w-[104px] px-3 py-2 text-right">Estimated Total</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E5E7EB]">
@@ -360,6 +433,17 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                                   <>
                                     {/* Always states the unit the price is for. */}
                                     {formatKwd(pricing.price)} KWD for 1 {pricing.unitLabel}
+                                    {data.status === "Pending" && item.priceState === "unverified" && (
+                                      <p className="text-xs font-semibold text-amber-800">Not verified</p>
+                                    )}
+                                    {item.verification && (
+                                      <p className="ml-auto max-w-[150px] text-xs">
+                                        Verified by {item.verification.by}, {item.verification.atLabel}
+                                        {item.verification.original !== item.unitPrice && (
+                                          <> · Original price {item.verification.original.toFixed(3)} KWD per {item.unit}</>
+                                        )}
+                                      </p>
+                                    )}
                                   </>
                                 ) : (
                                   "Not priced yet"
@@ -391,7 +475,21 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                   </table>
                 </div>
               ) : (
-                <form action={receiveGeneralInventoryRequestAction}>
+                <form
+                  // Sent by hand so a refused save keeps the quantities.
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (submitting) return;
+                    const formData = new FormData(e.currentTarget);
+                    startSubmit(async () => {
+                      const result = await receiveGeneralInventoryRequestAction(formData);
+                      if (result?.error) {
+                        setPriceRefused(result.error);
+                        router.refresh();
+                      }
+                    });
+                  }}
+                >
                   <input type="hidden" name="request_id" value={data.id} />
                   <div className="overflow-x-auto rounded-md border border-[#E5E7EB]">
                     <table className="w-full min-w-[720px] text-sm">
@@ -400,7 +498,7 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                           <th className="px-3 py-2 text-left">Material</th>
                           <th className="px-3 py-2 text-right">Requested</th>
                           <th className="w-32 px-3 py-2 text-right">Received Qty</th>
-                          {data.canViewCosts && <th className="w-28 px-3 py-2 text-right">Unit Price</th>}
+                          {showReceivePrices && <th className="w-32 px-3 py-2 text-right">Unit Price (KWD)</th>}
                           <th className="px-3 py-2 text-right">Added to Inventory</th>
                         </tr>
                       </thead>
@@ -409,7 +507,7 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                           const q = itemQuantities(item);
                           const draft = receiveDraft(item);
                           const qty = Number(draft.qty) || 0;
-                          const price = draft.price ? Number(draft.price) : null;
+                          const price = !mayEditPrices ? item.unitPrice : draft.price ? Number(draft.price) : null;
                           const conversion = q.conversion ?? 1;
                           const invQty = qty * conversion;
                           const unitCost = price !== null ? price / conversion : null;
@@ -450,7 +548,19 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                                 />
                                 <p className="mt-0.5 text-right text-xs text-[#4B5563]">{q.purchaseUnit}</p>
                               </td>
-                              {data.canViewCosts && (
+                              {showReceivePrices && !mayEditPrices && (
+                                <td data-readonly-receipt-price className="px-3 py-2 text-right tabular-nums text-[#111827]">
+                                  {item.unitPrice !== null ? (
+                                    <>
+                                      <span className="font-semibold">{formatKwd(item.unitPrice)}</span>
+                                      <p className="text-xs text-[#4B5563]">per {q.purchaseUnit}</p>
+                                    </>
+                                  ) : (
+                                    "—"
+                                  )}
+                                </td>
+                              )}
+                              {mayEditPrices && (
                                 <td className="px-1.5 py-1">
                                   <input
                                     name={`received_unit_price_${i}`}
@@ -484,12 +594,18 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                     under each field; where an item is purchased in a different unit, it is converted to the request unit
                     shown under Added to Inventory.
                   </p>
+                  {priceRefused && (
+                    <p role="alert" className="mt-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+                      {priceRefused} Nothing was received yet. Check the prices shown, then add to inventory.
+                    </p>
+                  )}
                   <div className="mt-4 flex items-center gap-2">
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#111827] px-4 py-2 text-sm font-bold text-white hover:bg-[#2b2b2b]"
+                      disabled={submitting}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#111827] px-4 py-2 text-sm font-bold text-white hover:bg-[#2b2b2b] disabled:opacity-60"
                     >
-                      Add to Inventory
+                      {submitting ? "Saving…" : "Add to Inventory"}
                     </button>
                     <button
                       type="button"
@@ -506,6 +622,18 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
 
           <div className="shrink-0 border-t border-[#E5E7EB] px-5 py-4">
             <div className="flex flex-wrap items-center gap-2">
+              {canStartVerify && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerifyResult(null);
+                    setVerifying(true);
+                  }}
+                  className="inline-flex min-h-[44px] items-center rounded-md bg-[#ED1C24] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#c8141b] sm:min-h-0"
+                >
+                  Verify Price
+                </button>
+              )}
               {canStartReceive && (
                 <button
                   type="button"

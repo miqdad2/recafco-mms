@@ -29,6 +29,7 @@ import { JobCardTimeDetails, WorkerHoursSummary } from "@/components/work-orders
 import { formatDecimalHours, formatDurationMinutes, formatKuwaitDateTime, formatKuwaitMoment } from "@/lib/format/kuwait-time";
 import { HoursReviewNotice, NeedsReviewBadge } from "@/components/work-orders/hours-review";
 import { enteredReasonText } from "@/lib/work-orders/hours-review";
+import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
 import { ClosureMaterialCosts, type MaterialPriceDraft } from "@/components/dashboard/closure-material-costs";
 
 // Closure Requests Review Popup Unit 10G.2.
@@ -504,7 +505,8 @@ export function ClosureReviewModal({
       if (!result?.ok) {
         setApproveError(result?.error ?? "Failed to approve closure.");
         // Hours changed since this review was opened: show the latest now.
-        if (/have changed since you opened|changed since you opened it/i.test(result?.error ?? "")) refetch();
+        // Price right switched off meanwhile: the review becomes read-only.
+        if (result?.error === PRICE_PERMISSION_CHANGED_MESSAGE || /have changed since you opened|changed since you opened it/i.test(result?.error ?? "")) refetch();
         return;
       }
       dispatchActionToast({ tone: "success", title: "Job Card Closed", description: `${detail.workOrderNumber ?? "Job Card"} has been closed.` });
@@ -775,7 +777,7 @@ export function ClosureReviewModal({
             // Mounted again on every reload (new fingerprint) so it always
             // starts from the saved prices.
             <ClosureMaterialCosts
-              key={detail.timeFingerprint}
+              key={`${detail.timeFingerprint}:${detail.canEditMaterialCosts}`}
               detail={detail}
               notice={materialNotice}
               onChange={setMaterialDraft}

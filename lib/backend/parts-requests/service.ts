@@ -24,6 +24,7 @@ import type {
   IssueMaterialsInput,
   RejectPartsRequestInput
 } from "@/lib/backend/parts-requests/validators";
+import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { canTransition, transitionError } from "@/lib/workflows/status-rules";
@@ -87,6 +88,10 @@ export async function createPartsRequest(
       }
     }
     await assertNoActiveDuplicateMaterialsRequest(tx, input.workOrderId);
+    // A price typed on a Job Card's Materials Request is a Job Card price.
+    if (input.items.some((item) => item.entered_unit_price != null) && !(await hasPriceRightNow(tx, context, "job_card"))) {
+      throw new PricePermissionChangedError();
+    }
 
     // Job Card Materials Request UX and Existing Inventory Selection Fix,
     // Task 8 — an unpriced line (unit_price null) contributes 0 to this
@@ -330,6 +335,10 @@ export async function editMaterialsRequest(context: CurrentUserContext, input: E
         where: { id: input.partsRequestId },
         data: { remarks: input.remarks, updated_by: context.userId }
       });
+    }
+
+    if (existing.work_order_id && input.items?.some((item) => item.unit_price !== undefined) && !(await hasPriceRightNow(tx, context, "job_card"))) {
+      throw new PricePermissionChangedError();
     }
 
     if (input.items?.length) {

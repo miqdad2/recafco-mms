@@ -23,6 +23,8 @@ import type { EditTab } from "@/lib/work-orders/job-card-edit-tabs";
 const WORKER_TYPES = ["Auto", "Mechanical", "Electrical", "Other"];
 const PRIORITIES = ["Low", "Normal", "High", "Urgent"];
 
+import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
+
 type FormRecord = Record<string, string | number | null | undefined>;
 type Option = { id: string; name: string };
 type AssetOption = { id: string; asset_code: string; asset_name: string };
@@ -35,7 +37,7 @@ export type JobCardEditRelated = {
   teamCount: number;
   inventoryLines: EditInventoryLine[];
   manualLines: EditManualLine[];
-  canEnterPrices: boolean;
+  priceFlags: MaterialPriceFlags;
 };
 
 const TABS: Array<{ id: EditTab; label: string; icon: typeof FileText; savedSeparately?: boolean }> = [
@@ -225,7 +227,7 @@ export function JobCardEditForm({
       {state ? (
         <div ref={errorRef} role="alert" className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{state.error} Nothing was saved. Your changes are still in the form.</span>
+          <span>{state.pricePermissionChanged ? state.error : `${state.error} Nothing was saved. Your changes are still in the form.`}</span>
         </div>
       ) : null}
 
@@ -343,7 +345,8 @@ export function JobCardEditForm({
             <JobCardMaterialsEditor
               inventoryLines={related.inventoryLines}
               manualLines={related.manualLines}
-              canEnterPrices={related.canEnterPrices}
+              initialPriceFlags={related.priceFlags}
+              saveProblem={state}
               openRequest={related.materialsRequest && related.materialsRequest.status !== "Issued" ? related.materialsRequest : null}
               detailHref={related.detailHref}
               onDirty={markDirty}

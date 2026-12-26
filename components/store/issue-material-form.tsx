@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { startTransition, useActionState, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, Loader2, Package } from "lucide-react";
@@ -14,6 +14,7 @@ import {
   type WorkOrderOption,
 } from "@/components/store/offline-inventory-types";
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
+import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
 import { ISSUE_UNIT_PRICE_LABEL } from "@/lib/store/issue-price";
 import { cn } from "@/lib/utils";
 
@@ -30,10 +31,12 @@ export interface IssueMaterialFormProps {
   // is correctly attributed to the Job Card's fulfillment calculation
   // without the Store Keeper having to find it again in the list.
   presetWorkOrderId?: string | null;
-  // Optional issue price (lib/store/issue-price.ts): only for a viewer with
-  // cost permission. Its suggestion is the selected material's
-  // last_unit_cost, which the page already strips for everyone else.
+  // Issue price (lib/store/issue-price.ts). Seeing it needs cost permission
+  // (the page strips last_unit_cost for everyone else); typing one needs the
+  // issue-price right, and for a Job Card the Job Card price right too.
+  canSeePrice?: boolean;
   canSetPrice?: boolean;
+  canSetJobCardPrice?: boolean;
 }
 
 export function IssueMaterialForm({
@@ -42,7 +45,9 @@ export function IssueMaterialForm({
   modalMode = false,
   presetMaterialKey = null,
   presetWorkOrderId = null,
+  canSeePrice = false,
   canSetPrice = false,
+  canSetJobCardPrice = false,
 }: IssueMaterialFormProps) {
   const router = useRouter();
   const modal = useLargeFormModal();
@@ -63,6 +68,14 @@ export function IssueMaterialForm({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.ok]);
+
+  // The right was switched off while the form was open: reload the page data
+  // (the other entries stay) and show the price read-only.
+  const priceRefused = state?.ok === false && state.error === PRICE_PERMISSION_CHANGED_MESSAGE;
+  useEffect(() => {
+    if (priceRefused) router.refresh();
+  }, [priceRefused, router]);
+  const mayTypePrice = !priceRefused && canSetPrice && (relatedWoId === "" || canSetJobCardPrice);
 
   const selectedItem = availableItems.find((b) => b.key === selectedKey) ?? null;
 
@@ -104,7 +117,16 @@ export function IssueMaterialForm({
   }
 
   const formEl = (
-      <form action={formAction} className="space-y-4">
+      <form
+        action={formAction}
+        // Sent by hand so a refused save does not reset the other fields.
+        onSubmit={(e) => {
+          e.preventDefault();
+          const formData = new FormData(e.currentTarget);
+          startTransition(() => formAction(formData));
+        }}
+        className="space-y-4"
+      >
         {state?.ok === false && (
           <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -215,9 +237,19 @@ export function IssueMaterialForm({
           </div>
         </div>
 
-        {/* Optional unit price — cost-permitted users only. Empty = the
-            last known price is used automatically (if there is one). */}
-        {canSetPrice && (
+        {/* Price seen but not editable. */}
+        {canSeePrice && !mayTypePrice && selectedItem && (
+          <div data-readonly-issue-price>
+            <p className={lbl}>Unit Price</p>
+            <p className="text-sm font-semibold text-[#111827]">
+              {selectedItem.last_unit_cost != null ? `${selectedItem.last_unit_cost.toFixed(3)} KWD (last known price)` : "No price known yet"}
+            </p>
+          </div>
+        )}
+
+        {/* Optional unit price. Empty = the last known price is used
+            automatically (if there is one). */}
+        {mayTypePrice && (
           <div>
             <label htmlFor="i-price" className={lbl}>{ISSUE_UNIT_PRICE_LABEL}</label>
             <input
