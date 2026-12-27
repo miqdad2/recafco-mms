@@ -1833,7 +1833,8 @@ model inventory_unit_cost_corrections {
   previous_total_cost  Decimal? @db.Decimal(14, 3)
   new_unit_cost        Decimal  @db.Decimal(14, 6)
   new_total_cost       Decimal  @db.Decimal(14, 3)
-  reason               String
+  // NULL since 20270101000000: staff no longer enter one. Older rows keep theirs.
+  reason               String?
   corrected_by         String   @db.Uuid
   corrected_at         DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
 

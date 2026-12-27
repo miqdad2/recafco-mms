@@ -9,7 +9,7 @@
 import { parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
 
 export const DEFAULT_PRICE_LABEL = "Default Job Card Price";
-export const DEFAULT_PRICE_HELP = "This price is suggested for new Job Cards. It does not change existing jobs or stock value.";
+export const DEFAULT_PRICE_HELP = "Suggested for new Job Cards only.";
 export const USE_AS_DEFAULT_LABEL = "Use this price for future Job Cards";
 
 /** Another user changed a default while this form was open; the newest value has to be confirmed. */

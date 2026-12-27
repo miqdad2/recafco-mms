@@ -177,9 +177,9 @@ async function inventoryFigures(n: string) {
 const diff = (a: number, b: number) => Math.round((b - a) * 1000) / 1000;
 
 const preview = (ctx: Ctx, n: string, recordId: string, unitCost: string) => costs.previewUnitCostCorrection(ctx, { key: keyOf(n), recordId, unitCost });
-async function correct(ctx: Ctx, n: string, recordId: string, unitCost: string, reason = "supplier invoice") {
+async function correct(ctx: Ctx, n: string, recordId: string, unitCost: string) {
   const p = await preview(ctx, n, recordId, unitCost);
-  const r = await costs.confirmUnitCostCorrection(ctx, { key: keyOf(n), recordId, unitCost, reason, token: p.token, submissionId: randomUUID() });
+  const r = await costs.confirmUnitCostCorrection(ctx, { key: keyOf(n), recordId, unitCost, token: p.token, submissionId: randomUUID() });
   assert.deepEqual(r, { status: "saved", unitCost: Number(unitCost) });
   return p;
 }
@@ -276,7 +276,7 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     assert.deepEqual([num((await issuesOf(automatic))[0].unit_cost), (await issuesOf(automatic))[0].unit_cost_source], [1, "automatic"]);
 
     const manager = await signInAs(MM);
-    const p = await correct(manager, n, rec.id, "16", "Invoice shows 16.000");
+    const p = await correct(manager, n, rec.id, "16");
     const now = await inventoryFigures(n);
     assert.deepEqual([p.unitCost, p.recordTotal, p.lastUnitCost], [{ before: 1, after: 16 }, { before: 10, after: 160 }, { before: 1, after: 16 }]);
     assert.deepEqual([p.stockValue.before, p.stockValue.after, now.last, now.balance], [was.value, now.value, 16, was.balance], "the preview matched the result");
@@ -289,8 +289,10 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     assert.deepEqual(after.map((s) => [s.totals, s.exports]), cards.map((s) => [s.totals, s.exports]));
 
     const [h] = await history(n);
-    assert.deepEqual([num(h.previous_unit_cost), num(h.previous_total_cost), num(h.new_unit_cost), num(h.new_total_cost), num(h.quantity), h.reason, h.corrected_by], [1, 10, 16, 160, 10, "Invoice shows 16.000", manager.userId]);
-    assert.equal(await prisma.audit_logs.count({ where: { entity_id: rec.id, action: "offline_inventory.unit_cost_corrected" } }), 1);
+    assert.deepEqual([num(h.previous_unit_cost), num(h.previous_total_cost), num(h.new_unit_cost), num(h.new_total_cost), num(h.quantity), h.reason, h.corrected_by, h.movement_id], [1, 10, 16, 160, 10, null, manager.userId, rec.id]);
+    assert.ok(Math.abs(Date.now() - h.corrected_at.getTime()) < 600_000);
+    const [log, ...more] = await prisma.audit_logs.findMany({ where: { entity_id: rec.id, action: "offline_inventory.unit_cost_corrected" } });
+    assert.deepEqual([more.length, log.actor_id, log.metadata], [0, manager.userId, { correctionId: h.id, materialKey: keyOf(n), previousUnitCost: 1, newUnitCost: 16 }]);
     const shown = (await getMaterialRecentMovementsAction(keyOf(n))).find((m) => m.id === rec.id)!;
     assert.deepEqual([shown.unit_cost, shown.original_unit_cost], [16, { value: 1 }], "Movement History keeps the original cost");
   });
@@ -314,8 +316,6 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     await assert.rejects(preview(admin, never, rec.id, "5"), /not found/, "another material's record");
     for (const bad of ["", "-1", "abc", "1e3"]) await assert.rejects(preview(admin, n, rec.id, bad), Error, bad);
     await assert.rejects(preview(admin, n, rec.id, "0"), /already the recorded/);
-    const p = await preview(admin, n, rec.id, "7");
-    await assert.rejects(costs.confirmUnitCostCorrection(admin, { key: keyOf(n), recordId: rec.id, unitCost: "7", reason: " ", token: p.token, submissionId: randomUUID() }), /reason/i);
     assert.equal(num((await prisma.offline_inventory_movements.findUniqueOrThrow({ where: { id: rec.id } })).unit_cost), 0);
   });
 
@@ -463,7 +463,7 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     const de = await signInAs(DE);
     const p = await preview(de, n, rec.id, "2");
     assert.deepEqual([p.changingJobs.length + p.hiddenChanging, p.changingJobs.every((j) => j.before === null && j.after === null)], [1, true]);
-    const submission = { key: keyOf(n), recordId: rec.id, unitCost: "2", reason: "invoice", token: p.token, submissionId: randomUUID() };
+    const submission = { key: keyOf(n), recordId: rec.id, unitCost: "2", token: p.token, submissionId: randomUUID() };
     await right(DE, false);
     await assert.rejects(costs.confirmUnitCostCorrection(de, submission), isForbidden, "the session's own copy still has the right");
     assert.deepEqual(await materialActions.confirmUnitCostCorrectionAction(submission).then((r) => [r.ok, !r.ok && r.error]), [false, PRICE_PERMISSION_CHANGED_MESSAGE]);
@@ -479,7 +479,7 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     assert.equal((await history(n)).length, 1);
   });
 
-  it("9b. Manager and Data Entry each correct and add costs on a receipt and on opening stock; reason required; default, Job Card prices, quantities and closed totals stay", async () => {
+  it("9b. Manager and Data Entry each correct and add costs on a receipt and on opening stock; no reason asked; default, Job Card prices, quantities and closed totals stay", async () => {
     for (const slug of [MM, DE]) for (const type of ["RECEIVED", "OPENING_STOCK"]) {
       const n = name(`${slug} ${type}`);
       const rec = await receive(n, 20, null, { type });
@@ -491,11 +491,9 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
       const was = [await surfaces(closed), await surfaces(priced)];
       assert.deepEqual(was[0].unknown, [1, true, true], "closed with an unknown price");
       const user = await signInAs(slug);
-      const p = await preview(user, n, rec.id, "1");
-      await assert.rejects(costs.confirmUnitCostCorrection(user, { key: keyOf(n), recordId: rec.id, unitCost: "1", reason: "", token: p.token, submissionId: randomUUID() }), /reason/i);
-      await correct(user, n, rec.id, "1", "cost was missing");
-      await correct(user, n, rec.id, "16", "supplier invoice");
-      assert.deepEqual((await history(n)).map((h) => [num(h.previous_unit_cost), num(h.new_unit_cost), h.reason, h.corrected_by]), [[null, 1, "cost was missing", user.userId], [1, 16, "supplier invoice", user.userId]]);
+      await correct(user, n, rec.id, "1");
+      await correct(user, n, rec.id, "16");
+      assert.deepEqual((await history(n)).map((h) => [num(h.previous_unit_cost), num(h.new_unit_cost), h.reason, h.corrected_by]), [[null, 1, null, user.userId], [1, 16, null, user.userId]]);
       assert.equal(await prisma.audit_logs.count({ where: { entity_id: rec.id, actor_id: user.userId, action: "offline_inventory.unit_cost_corrected" } }), 2);
       const movement = await prisma.offline_inventory_movements.findUniqueOrThrow({ where: { id: rec.id } });
       const setting = await prisma.inventory_material_settings.findFirstOrThrow({ where: { manual_material_name: n } });
@@ -510,7 +508,7 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     const rec = await receive(n, 50, 1);
     const manager = await signInAs(MM);
     const [p1, p2] = [await preview(manager, n, rec.id, "2"), await preview(admin, n, rec.id, "3")];
-    const body = { key: keyOf(n), recordId: rec.id, reason: "invoice" };
+    const body = { key: keyOf(n), recordId: rec.id };
     const results = await Promise.all([
       costs.confirmUnitCostCorrection(manager, { ...body, unitCost: "2", token: p1.token, submissionId: randomUUID() }),
       costs.confirmUnitCostCorrection(admin, { ...body, unitCost: "3", token: p2.token, submissionId: randomUUID() }),
@@ -531,7 +529,7 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     const both = await Promise.all([costs.confirmUnitCostCorrection(admin, twice), costs.confirmUnitCostCorrection(admin, twice)]);
     assert.deepEqual([both, await costs.confirmUnitCostCorrection(admin, twice)], [[{ status: "saved", unitCost: 5 }, { status: "saved", unitCost: 5 }], { status: "saved", unitCost: 5 }]);
     assert.equal((await history(n)).length, 2, "saved once");
-    await assert.rejects(costs.confirmUnitCostCorrection(admin, { ...twice, unitCost: "6" }), /Check the changes/, "a used submission cannot carry another cost");
+    await assert.rejects(costs.confirmUnitCostCorrection(admin, { ...twice, unitCost: "6" }), /Review the changes/, "a used submission cannot carry another cost");
   });
 
   it("11. closure approved at the same moment as a correction: the closed card has exactly one of the two costs, and keeps it", async () => {
@@ -545,7 +543,7 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     const p = await preview(admin, n, rec.id, "16");
     const [closed, saved] = await Promise.allSettled([
       service.approveJobCardClosure(manager, id, undefined, { expectedTimeFingerprint: fp }),
-      costs.confirmUnitCostCorrection(admin, { key: keyOf(n), recordId: rec.id, unitCost: "16", reason: "invoice", token: p.token, submissionId: randomUUID() }),
+      costs.confirmUnitCostCorrection(admin, { key: keyOf(n), recordId: rec.id, unitCost: "16", token: p.token, submissionId: randomUUID() }),
     ]);
     if (closed.status === "fulfilled") {
       const at = (await surfaces(id)).totals;
@@ -567,5 +565,12 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     await assert.rejects(prisma.inventory_unit_cost_corrections.delete({ where: { id: h.id } }));
     await assert.rejects(prisma.offline_inventory_movements.delete({ where: { id: rec.id } }), Error, "nor can its stock record be hard deleted");
     assert.deepEqual(await history(n), [h]);
+
+    // A reason written before 20270101000000 stays and is still shown; a placeholder is still refused.
+    const { id: _, ...row } = h;
+    const older = (reason: string) => prisma.inventory_unit_cost_corrections.create({ data: { ...row, client_submission_id: randomUUID(), reason } });
+    await assert.rejects(older("-"));
+    await older("supplier invoice");
+    assert.deepEqual((await costs.getUnitCostReview(admin, keyOf(n))).history.map((x) => x.reason).sort(), ["supplier invoice", null].sort());
   });
 });

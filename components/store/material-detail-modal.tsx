@@ -292,8 +292,10 @@ export function MaterialDetailModal({
 
           {/* Body — the only scrolling region */}
           <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
-            {/* What stock cost, and what new Job Cards start with: two separate prices. */}
-            <div className={`grid items-start gap-4 ${canCorrectUnitCost && priceFlags.canView ? "lg:grid-cols-2" : ""}`}>
+            {/* What stock cost, and what new Job Cards start with: two separate prices.
+                Each card takes the same four rows (amount, note, action, history), so
+                heights and buttons line up side by side. */}
+            <div className={`grid gap-4 ${canCorrectUnitCost && priceFlags.canView ? "lg:grid-cols-2" : ""}`}>
               {canCorrectUnitCost && <UnitCostPanel materialKey={item.key} onOpen={setCorrecting} />}
               {priceFlags.canView && <DefaultPriceEditor key={item.key} item={item} canEdit={priceFlags.canEditDefault} />}
             </div>

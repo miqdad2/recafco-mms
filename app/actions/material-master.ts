@@ -89,13 +89,12 @@ export async function previewUnitCostCorrectionAction(input: { key: string; reco
   );
 }
 
-export async function confirmUnitCostCorrectionAction(input: { key: string; recordId: string; unitCost: string; reason: string; token: string; submissionId: string }) {
+export async function confirmUnitCostCorrectionAction(input: { key: string; recordId: string; unitCost: string; token: string; submissionId: string }) {
   const result = await run("confirmUnitCostCorrectionAction", (context) =>
     confirmUnitCostCorrection(context, {
       key: String(input?.key ?? ""),
       recordId: String(input?.recordId ?? ""),
       unitCost: input?.unitCost,
-      reason: input?.reason,
       token: String(input?.token ?? ""),
       submissionId: String(input?.submissionId ?? ""),
     })

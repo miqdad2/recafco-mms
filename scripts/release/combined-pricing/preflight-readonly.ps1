@@ -22,7 +22,8 @@ $ExpectedPending = @(
   '20261228000000_material_price_issue_request_receipt',
   '20261229000000_request_price_verification_guard',
   '20261230000000_inventory_unit_cost_corrections',
-  '20261231000000_data_entry_inventory_cost_default')
+  '20261231000000_data_entry_inventory_cost_default',
+  '20270101000000_unit_cost_correction_reason_optional')
 $SqlDir = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\sql")
 $SqlFiles = 'priced-requests-awaiting-receipt.sql', 'verify-price-manager-access.sql', 'unit-cost-corrections-preflight.sql'
 function Stop-Check([string]$Why) { throw "STOPPED: $Why" }

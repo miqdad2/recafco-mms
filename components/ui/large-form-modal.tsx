@@ -56,7 +56,8 @@ export function LargeFormModal({
   // "wide" is for forms built around a multi-column item table (New
   // Materials Request); "review" is a little wider than default (Closure
   // Review's material table); every other caller keeps the default width.
-  // "compact" is a short single-purpose form (Correct Unit Cost).
+  // "compact" is a short form with one main field (Correct Unit Cost). Its form
+  // brings its own scrolling area and fixed action bar, and Tab stays inside.
   size?: "default" | "review" | "wide" | "compact";
   // Client callers (already-client parent components, e.g. StoreBalanceView)
   // pass onClose. Server-component parents (e.g. the Materials Requests
@@ -101,6 +102,15 @@ export function LargeFormModal({
     };
   }, []);
 
+  function keepTabInside(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "Tab") return;
+    const stops = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')];
+    const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+    if (document.activeElement !== edge) return;
+    e.preventDefault();
+    (e.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
+  }
+
   return (
     <>
       <div className="fixed inset-0 z-40 bg-black/50" aria-hidden="true" onClick={requestClose} />
@@ -109,8 +119,9 @@ export function LargeFormModal({
           role="dialog"
           aria-modal="true"
           aria-labelledby="large-form-modal-heading"
+          onKeyDown={size === "compact" ? keepTabInside : undefined}
           className={`flex max-h-[90vh] flex-col rounded-xl bg-white shadow-2xl ${
-            size === "compact" ? "w-[min(94vw,860px)]" : size === "wide" ? "w-[min(96vw,1500px)]" : size === "review" ? "w-[min(92vw,1360px)]" : "w-[min(85vw,1250px)]"
+            size === "compact" ? "max-h-[90dvh] w-[min(94vw,540px)]" : size === "wide" ? "w-[min(96vw,1500px)]" : size === "review" ? "w-[min(92vw,1360px)]" : "w-[min(85vw,1250px)]"
           }`}
         >
           {/* Header — non-scrolling */}
@@ -133,7 +144,7 @@ export function LargeFormModal({
 
           {/* Body — the only scrolling region; also owns dirty-detection */}
           <div
-            className="flex-1 overflow-y-auto px-6 py-5"
+            className={size === "compact" ? "flex min-h-0 flex-1 flex-col" : "flex-1 overflow-y-auto px-6 py-5"}
             onChangeCapture={(e) => {
               // data-no-dirty: a search box or a tab, not entered information.
               if (!(e.target as HTMLElement).hasAttribute("data-no-dirty")) setDirty(true);

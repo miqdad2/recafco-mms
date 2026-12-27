@@ -3,7 +3,8 @@ import { describe, it } from "node:test";
 
 import { MATERIAL_PRICE_PERMISSIONS } from "@/lib/permissions/material-prices";
 import { canCorrectInventoryCosts } from "@/lib/security/permissions";
-import { formatUnitCost, isCorrectableStockRecord, parseCorrectedUnitCost, parseCorrectionReason } from "@/lib/store/unit-cost-correction";
+import { formatUnitCost, isCorrectableStockRecord, parseCorrectedUnitCost } from "@/lib/store/unit-cost-correction";
+import { priceUnitLabel, stockQuantityLabel } from "@/lib/store/stock-unit-label";
 
 describe("Correct Unit Cost rules", () => {
   it("cost: zero and up to six decimals accepted; blank, negative and non-numbers refused", () => {
@@ -12,9 +13,9 @@ describe("Correct Unit Cost rules", () => {
     assert.equal(formatUnitCost(16), "16.000");
   });
 
-  it("reason: required, trimmed, 3 to 500 characters", () => {
-    assert.deepEqual(parseCorrectionReason("  invoice "), { ok: true, value: "invoice" });
-    for (const bad of ["", "  a ", "x".repeat(501), null]) assert.equal(parseCorrectionReason(bad).ok, false);
+  it("Nos and Pcs read as pieces; every other unit keeps its own name", () => {
+    assert.deepEqual(["Nos", "PCS", " nos. ", "Set", "Mtr"].map(priceUnitLabel), ["piece", "piece", "piece", "Set", "Mtr"]);
+    assert.deepEqual([stockQuantityLabel(1, "Nos"), stockQuantityLabel(0, "Nos"), stockQuantityLabel(1250.5, "Mtr")], ["1 piece", "0 pieces", "1,250.5 Mtr"]);
   });
 
   it("only stock that was received or opened can be corrected", () => {

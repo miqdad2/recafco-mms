@@ -13,7 +13,7 @@ import { emitRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { canCorrectInventoryCosts, canViewCosts } from "@/lib/security/permissions";
 import { issueTotalCost } from "@/lib/store/issue-price";
 import { buildBalanceKey } from "@/lib/store/offline-inventory-data";
-import { COST_CHANGED_MESSAGE, isCorrectableStockRecord, parseCorrectedUnitCost, parseCorrectionReason } from "@/lib/store/unit-cost-correction";
+import { COST_CHANGED_MESSAGE, isCorrectableStockRecord, parseCorrectedUnitCost } from "@/lib/store/unit-cost-correction";
 import { getIssuedMovementsForWorkOrders, getJobCardPricesForWorkOrders, priceJobCardMaterials } from "@/lib/work-orders/job-card-cost-summary";
 import { getMaterialFulfillmentForWorkOrders } from "@/lib/work-orders/material-fulfillment";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
@@ -46,7 +46,7 @@ export type StockCostRecord = {
   /** The record Last Unit Cost comes from now. */
   isSource: boolean;
 };
-export type UnitCostHistoryRow = { id: string; date: string; movementType: string; previous: number | null; next: number; reason: string; by: string; at: string };
+export type UnitCostHistoryRow = { id: string; date: string; movementType: string; previous: number | null; next: number; reason: string | null; by: string; at: string };
 export type UnitCostReview = {
   key: string;
   name: string;
@@ -258,13 +258,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export async function confirmUnitCostCorrection(
   context: CurrentUserContext,
-  input: { key: string; recordId: string; unitCost: unknown; reason: unknown; token: string; submissionId: string }
+  input: { key: string; recordId: string; unitCost: unknown; token: string; submissionId: string }
 ): Promise<UnitCostCorrectionResult> {
   assertMayCorrect(context);
   const cost = parseCost(input.unitCost);
-  const reason = parseCorrectionReason(input.reason);
-  if (!reason.ok) throw new AppError(reason.error, { code: "VALIDATION_ERROR" });
-  if (!UUID_RE.test(input.submissionId) || !input.token) throw new AppError("Check the changes before confirming.", { code: "VALIDATION_ERROR" });
+  if (!UUID_RE.test(input.submissionId) || !input.token) throw new AppError("Review the changes before saving.", { code: "VALIDATION_ERROR" });
   const identity = parseMaterialKey(input.key);
   if (!identity) throw new AppError("Material not found in Inventory.", { code: "NOT_FOUND" });
 
@@ -274,7 +272,7 @@ export async function confirmUnitCostCorrection(
     // The same confirmation sent twice (double click, retry): already saved.
     const repeated = await tx.inventory_unit_cost_corrections.findUnique({ where: { client_submission_id: input.submissionId } });
     if (repeated) {
-      if (repeated.movement_id !== input.recordId || repeated.corrected_by !== context.userId || Number(repeated.new_unit_cost) !== cost) throw new AppError("Check the changes before confirming.", { code: "CONFLICT" });
+      if (repeated.movement_id !== input.recordId || repeated.corrected_by !== context.userId || Number(repeated.new_unit_cost) !== cost) throw new AppError("Review the changes before saving.", { code: "CONFLICT" });
       return { status: "saved", unitCost: cost };
     }
 
@@ -303,7 +301,6 @@ export async function confirmUnitCostCorrection(
         previous_total_cost: record.total_cost,
         new_unit_cost: cost,
         new_total_cost: preview.recordTotal.after,
-        reason: reason.value,
         corrected_by: context.userId,
       },
       select: { id: true },
@@ -315,7 +312,7 @@ export async function confirmUnitCostCorrection(
         entity_type: "offline_inventory_movement",
         entity_id: record.id,
         summary: `Unit cost ${record.unit_cost === null ? "added" : "corrected"} for ${m.name}`.slice(0, 500),
-        metadata: { correctionId: saved.id, materialKey: m.canonicalKey, previousUnitCost: num(record.unit_cost), newUnitCost: cost, reason: reason.value },
+        metadata: { correctionId: saved.id, materialKey: m.canonicalKey, previousUnitCost: num(record.unit_cost), newUnitCost: cost },
       },
     });
     return { status: "saved", unitCost: cost, movementId: record.id };
