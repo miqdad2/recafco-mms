@@ -556,6 +556,25 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     }
   });
 
+  it("11b. two receipts of one material on the same day: every history entry names its own receipt", async () => {
+    const n = name("Same day");
+    const ids: string[] = [];
+    for (const ref of ["REC/SAME/A", "REC/SAME/B", null, "REC/SAME/TWICE", "REC/SAME/TWICE"]) {
+      const r = await receive(n, 1, 1);
+      ids.push(r.id);
+      await prisma.offline_inventory_movements.update({ where: { id: r.id }, data: { reference_number: ref } });
+    }
+    const id8 = (i: number) => `Movement ${ids[i].slice(0, 8)}`;
+    const shown = ["REC/SAME/A", "REC/SAME/B", id8(2), `REC/SAME/TWICE (${id8(3)})`, `REC/SAME/TWICE (${id8(4)})`];
+    for (const slug of [MM, DE]) {
+      const user = await signInAs(slug);
+      for (const i of [1, 0, 2, 4, 3]) await correct(user, n, ids[i], String((slug === MM ? 10 : 20) + i));
+      const r = await costs.getUnitCostReview(user, keyOf(n));
+      assert.deepEqual(r.history.slice(0, 5).map((h) => [h.movementId, h.next, h.shownReference]), [3, 4, 2, 0, 1].map((i) => [ids[i], (slug === MM ? 10 : 20) + i, shown[i]]));
+      assert.deepEqual(new Map(r.records.map((x) => [x.id, x.shownReference])), new Map(r.records.map((x) => [x.id, shown[ids.indexOf(x.id)]])));
+    }
+  });
+
   it("12. the correction history cannot be changed or deleted", async () => {
     const n = name("Append only");
     const rec = await receive(n, 5, 1);

@@ -8,7 +8,7 @@
 
 **Not suitable for routine recovery:** plain `0618d53` (or `cf457ef`), and the SQL rollback. The plain builds do not read the correction history: once a unit cost has been corrected, closed Job Card totals change.
 
-Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values and correction history were identical to the release.
+Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-27 on `0693e78` with all six migrations; neither patch needed a change).
 
 ## Prepare before the release
 
@@ -24,9 +24,16 @@ To go back, switch MMS to that folder. Keep the database as it is: do not undo m
 
 This release with `fallback-corrections-off.patch`.
 
-- Nobody can correct or add a unit cost, Super Admin included. A form that is already open cannot save.
+- Nobody can correct or add a unit cost, Super Admin included. A form that is already open cannot save (see the staff instruction below).
 - Everything else stays: price switches, Default Job Card Price, Verify Price, and corrections already made.
+- Material Details does not show the Inventory Unit Cost card, so the cost history is temporarily hidden, not deleted. Every correction stays in the database and in effect, and the history shows again when the release is back.
 - Admin Settings still shows the "Correct inventory unit costs" switch, but it has no effect.
+
+### Staff instruction: open cost forms
+
+Give this to the Manager, Data Entry and Super Admin right after switching to this build:
+
+> **Refresh any page that was open.** If a Correct Unit Cost or Add Missing Cost form says "The connection was lost. Press Save Cost again", do not press Save Cost again: it cannot save in this version. Write down the material, receipt and amount, then refresh the page. Enter the cost after the normal version is back; check the cost history first.
 
 ## 2. Patched `0618d53` build (wider fallback)
 

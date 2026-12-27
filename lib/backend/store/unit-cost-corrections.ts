@@ -13,7 +13,7 @@ import { emitRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { canCorrectInventoryCosts, canViewCosts } from "@/lib/security/permissions";
 import { issueTotalCost } from "@/lib/store/issue-price";
 import { buildBalanceKey } from "@/lib/store/offline-inventory-data";
-import { COST_CHANGED_MESSAGE, isCorrectableStockRecord, parseCorrectedUnitCost } from "@/lib/store/unit-cost-correction";
+import { COST_CHANGED_MESSAGE, isCorrectableStockRecord, parseCorrectedUnitCost, stockRecordReference } from "@/lib/store/unit-cost-correction";
 import { getIssuedMovementsForWorkOrders, getJobCardPricesForWorkOrders, priceJobCardMaterials } from "@/lib/work-orders/job-card-cost-summary";
 import { getMaterialFulfillmentForWorkOrders } from "@/lib/work-orders/material-fulfillment";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
@@ -39,6 +39,8 @@ export type StockCostRecord = {
   movementType: string;
   date: string;
   reference: string | null;
+  /** Reference as shown: the movement ID when there is none or it is shared (stockRecordReference). */
+  shownReference: string;
   quantity: number;
   unit: string;
   unitCost: number | null;
@@ -46,7 +48,7 @@ export type StockCostRecord = {
   /** The record Last Unit Cost comes from now. */
   isSource: boolean;
 };
-export type UnitCostHistoryRow = { id: string; date: string; movementType: string; previous: number | null; next: number; reason: string | null; by: string; at: string };
+export type UnitCostHistoryRow = { id: string; movementId: string; date: string; movementType: string; reference: string | null; shownReference: string; previous: number | null; next: number; reason: string | null; by: string; at: string };
 export type UnitCostReview = {
   key: string;
   name: string;
@@ -124,8 +126,10 @@ const valueOf = (r: Pick<Row, "quantity" | "unit_cost" | "total_cost">) => (r.to
 export async function getUnitCostReview(context: CurrentUserContext, key: string): Promise<UnitCostReview> {
   assertMayCorrect(context);
   const m = await loadMaterial(prisma, key);
+  const stock = new Map(m.rows.filter((r) => r.movement_type !== "ISSUED").map((r) => [r.id, r]));
+  const shownReference = (id: string) => stockRecordReference(stock.get(id)!, [...stock.values()]);
   const history = await prisma.inventory_unit_cost_corrections.findMany({
-    where: { movement_id: { in: m.rows.filter((r) => r.movement_type !== "ISSUED").map((r) => r.id) } },
+    where: { movement_id: { in: [...stock.keys()] } },
     orderBy: { corrected_at: "desc" },
     take: 20,
   });
@@ -143,6 +147,7 @@ export async function getUnitCostReview(context: CurrentUserContext, key: string
       movementType: r.movement_type,
       date: r.movement_date.toISOString().slice(0, 10),
       reference: r.reference_number,
+      shownReference: shownReference(r.id),
       quantity: Number(r.quantity),
       unit: r.unit,
       unitCost: num(r.unit_cost),
@@ -151,6 +156,9 @@ export async function getUnitCostReview(context: CurrentUserContext, key: string
     })),
     history: history.map((h) => ({
       id: h.id,
+      movementId: h.movement_id,
+      reference: stock.get(h.movement_id)!.reference_number,
+      shownReference: shownReference(h.movement_id),
       date: h.movement_date.toISOString().slice(0, 10),
       movementType: h.movement_type,
       previous: num(h.previous_unit_cost),

@@ -24,11 +24,11 @@ const money = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 
 const costText = (v: number | null) => (v === null ? "Not recorded" : formatUnitCost(v));
 const monthLabel = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 const change = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${money(Math.abs(v))}`;
-const recordLabel = (r: StockCostRecord) => `${movementTypeLabel(r.movementType, r.reference, r.quantity)} · ${fmtDate(r.date)} · ${stockQuantityLabel(r.quantity, r.unit)}${r.reference ? ` · ${r.reference}` : ""}`;
+const recordLabel = (r: StockCostRecord) => `${movementTypeLabel(r.movementType, r.reference, r.quantity)} · ${fmtDate(r.date)} · ${stockQuantityLabel(r.quantity, r.unit)} · ${r.shownReference}`;
 const recordsFor = (review: UnitCostReview, mode: UnitCostRequest["mode"]) => review.records.filter((r) => (mode === "add" ? r.unitCost === null : r.unitCost !== null));
 
-/** "Received 31 Oct 2026 · Reference REC/MAT/GEN/0009" */
-const sourceText = (r: StockCostRecord) => `${movementTypeLabel(r.movementType, r.reference, r.quantity)} ${fmtDate(r.date)} · ${r.reference ? `Reference ${r.reference}` : "No reference"}`;
+/** "Received 31 Oct 2026 · Reference REC/MAT/GEN/0009", or "· No reference · Movement 1a2b3c4d" */
+const sourceText = (r: StockCostRecord) => `${movementTypeLabel(r.movementType, r.reference, r.quantity)} ${fmtDate(r.date)} · ${r.reference ? "Reference" : "No reference ·"} ${r.shownReference}`;
 
 // Blue = what stock cost; RECAFCO red stays for the Job Card price.
 const primary = "focus-ring inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md bg-[#2563EB] px-5 text-sm font-bold text-white hover:bg-[#1D4ED8] disabled:opacity-50";
@@ -117,7 +117,10 @@ export function UnitCostPanel({ materialKey, onOpen }: { materialKey: string; on
                 <span className="font-semibold tabular-nums text-[#111827]">
                   {costText(h.previous)} → {formatUnitCost(h.next)}
                 </span>{" "}
-                · {movementTypeLabel(h.movementType, null, 1)} {fmtDate(h.date)} · {h.by}, {formatKuwaitDateTime(h.at)}
+                · {h.by}, {formatKuwaitDateTime(h.at)}
+                <span className="block [overflow-wrap:anywhere]">
+                  {movementTypeLabel(h.movementType, h.reference, 1)} {fmtDate(h.date)} · {h.reference ? "Reference" : "No reference ·"} <strong className="text-[#111827]">{h.shownReference}</strong>
+                </span>
                 {h.reason && <span className="block [overflow-wrap:anywhere]">Reason: {h.reason}</span>}
               </li>
             ))}
@@ -288,7 +291,7 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
             <dl className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-md border border-[#D1D5DB] bg-[#F9FAFB] px-4 py-3">
               {[
                 [`${movementTypeLabel(record.movementType, record.reference, record.quantity)} on`, fmtDate(record.date)],
-                ["Reference", record.reference ?? "None"],
+                [record.reference ? "Reference" : "No reference", record.shownReference],
                 ["Quantity", stockQuantityLabel(record.quantity, record.unit)],
                 ["Current unit cost", record.unitCost === null ? "Not recorded" : `${formatUnitCost(record.unitCost)} KWD per ${unit}`],
               ].map(([label, value]) => (

@@ -21,6 +21,20 @@ export function isCorrectableStockRecord(m: { movementType: string; quantity: nu
   return (m.movementType === "RECEIVED" || m.movementType === "OPENING_STOCK") && (m.quantity > 0 || m.unitCost !== null);
 }
 
+type Referenced = { id: string; reference_number: string | null };
+
+/**
+ * Which stock record this is, in words: its reference, or the first part of its
+ * permanent movement ID when it has none. The ID is added to a reference that
+ * another record of the same material shares, so two are never shown alike.
+ */
+export function stockRecordReference(record: Referenced, records: Referenced[]): string {
+  const reference = record.reference_number?.trim();
+  const movement = `Movement ${record.id.slice(0, 8)}`;
+  if (!reference) return movement;
+  return records.some((r) => r.id !== record.id && r.reference_number?.trim() === reference) ? `${reference} (${movement})` : reference;
+}
+
 /** 3 decimals, or more when the stored cost has them (0.125000 → 0.125, 33.333333 → 33.333333). */
 export function formatUnitCost(value: number): string {
   const [whole, decimals = ""] = value.toFixed(6).split(".");
