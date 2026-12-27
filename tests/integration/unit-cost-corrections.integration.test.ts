@@ -193,8 +193,9 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     assetId = (await prisma.assets.findFirstOrThrow({ where: { deleted_at: null }, select: { id: true } })).id;
   });
   beforeEach(async () => {
+    // The starting switches.
     await right(MM, true);
-    await right(DE, false);
+    await right(DE, true);
     await signInAs("super_admin");
   });
   after(async () => {
@@ -226,9 +227,12 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     await prisma.$disconnect();
   });
 
-  it("1. switches: on for the Manager, off for Data Entry, always available to Super Admin; other roles never", async () => {
+  it("1. switches: both roles start on and are switched separately; Super Admin always; other roles never", async () => {
     const { settings } = await getMaterialPriceSettings(admin);
-    assert.deepEqual([settings[MM].inventory_cost, settings[DE].inventory_cost], [true, false]);
+    assert.deepEqual([settings[MM].inventory_cost, settings[DE].inventory_cost], [true, true]);
+    await right(DE, false);
+    const apart = (await getMaterialPriceSettings(admin)).settings;
+    assert.deepEqual([apart[MM].inventory_cost, apart[DE].inventory_cost], [true, false], "Data Entry off leaves the Manager on");
     const n = name("Switch");
     const r = await receive(n, 10, 1);
     const manager = await signInAs(MM);
@@ -240,8 +244,10 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
       const other = { ...manager, role: { ...manager.role!, slug }, permissions: [...manager.permissions] } as Ctx;
       await assert.rejects(preview(other, n, r.id, "2"), /do not have permission/, slug);
     }
-    // Both switches off: Super Admin can still correct.
+    await right(DE, true);
     await right(MM, false);
+    assert.equal((await costs.getUnitCostReview(await signInAs(DE), keyOf(n))).lastUnitCost, 1, "the Manager off leaves Data Entry on");
+    await right(DE, false); // both off: Super Admin can still correct
     await assert.rejects(preview(await signInAs(MM), n, r.id, "2"), isForbidden);
     await correct(admin, n, r.id, "2");
   });
@@ -471,6 +477,32 @@ describe("Correct Unit Cost / Add Missing Cost (disposable DB)", () => {
     await right(MM, false);
     await assert.rejects(costs.confirmUnitCostCorrection(manager, { ...submission, unitCost: "3", token: mp.token, submissionId: randomUUID() }), isForbidden);
     assert.equal((await history(n)).length, 1);
+  });
+
+  it("9b. Manager and Data Entry each correct and add costs on a receipt and on opening stock; reason required; default, Job Card prices, quantities and closed totals stay", async () => {
+    for (const slug of [MM, DE]) for (const type of ["RECEIVED", "OPENING_STOCK"]) {
+      const n = name(`${slug} ${type}`);
+      const rec = await receive(n, 20, null, { type });
+      await setDefaultJobCardPrice(admin, { key: keyOf(n), price: "4.000", expected: null });
+      const closed = await jobCard(`${slug} ${type} closed`, [{ name: n, qty: 2, cost: "" }]);
+      const priced = await jobCard(`${slug} ${type} priced`, [{ name: n, qty: 1, cost: "5.000" }]);
+      await requestClosure(closed);
+      await close(closed, { costs: false });
+      const was = [await surfaces(closed), await surfaces(priced)];
+      assert.deepEqual(was[0].unknown, [1, true, true], "closed with an unknown price");
+      const user = await signInAs(slug);
+      const p = await preview(user, n, rec.id, "1");
+      await assert.rejects(costs.confirmUnitCostCorrection(user, { key: keyOf(n), recordId: rec.id, unitCost: "1", reason: "", token: p.token, submissionId: randomUUID() }), /reason/i);
+      await correct(user, n, rec.id, "1", "cost was missing");
+      await correct(user, n, rec.id, "16", "supplier invoice");
+      assert.deepEqual((await history(n)).map((h) => [num(h.previous_unit_cost), num(h.new_unit_cost), h.reason, h.corrected_by]), [[null, 1, "cost was missing", user.userId], [1, 16, "supplier invoice", user.userId]]);
+      assert.equal(await prisma.audit_logs.count({ where: { entity_id: rec.id, actor_id: user.userId, action: "offline_inventory.unit_cost_corrected" } }), 2);
+      const movement = await prisma.offline_inventory_movements.findUniqueOrThrow({ where: { id: rec.id } });
+      const setting = await prisma.inventory_material_settings.findFirstOrThrow({ where: { manual_material_name: n } });
+      const lines = await prisma.workOrderRequiredPart.findMany({ where: { work_order_id: { in: [closed, priced] } }, orderBy: { estimated_unit_cost: "asc" } });
+      assert.deepEqual([num(movement.quantity), num(movement.total_cost), num(setting.default_job_card_price), lines.map((l) => num(l.estimated_unit_cost)), (await inventoryFigures(n)).balance], [20, 320, 4, [5, null], 17]);
+      assert.deepEqual([await surfaces(closed), await surfaces(priced)], was, `${slug} ${type}: Job Card figures stay`);
+    }
   });
 
   it("10. concurrent work: two corrections, a receipt or an issue in between, a double click", async () => {

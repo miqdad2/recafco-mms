@@ -23,7 +23,7 @@ const RIGHT_LABEL: Record<MaterialPriceRight, { title: string; help: string }> =
   issue: { title: "Edit prices when issuing stock", help: "Type a price on a stock issue or in Process Materials. For a Job Card, Edit Job Card prices must also be on. Works only for users who may see costs." },
   request: { title: "Edit standalone request prices", help: "Enter prices on Materials Requests that are not for a Job Card." },
   receipt: { title: "Edit prices when receiving stock", help: "Enter or replace a price when receiving a standalone request. When off, the approved request price is still used. Works only for users who may see costs." },
-  inventory_cost: { title: "Correct inventory unit costs", help: "Correct or add the unit cost of a past receipt or opening stock in Inventory Control. A user without cost access sees only that material's stock costs." },
+  inventory_cost: { title: "Correct inventory unit costs", help: "Correct or add the unit cost of a past receipt or opening stock in Inventory Control. A user without cost access sees that material's stock cost and stock value, and no other costs." },
 };
 
 export function MaterialPricePermissions({ settings, history }: { settings: MaterialPriceSettings; history: MaterialPricePermissionChange[] }) {

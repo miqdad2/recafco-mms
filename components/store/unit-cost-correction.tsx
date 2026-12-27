@@ -30,8 +30,13 @@ const recordsFor = (review: UnitCostReview, mode: UnitCostRequest["mode"]) => re
 const primary = "focus-ring inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md bg-[#ED1C24] px-5 text-sm font-bold text-white hover:bg-[#c8181e] disabled:opacity-50";
 const secondary = "focus-ring inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-4 text-sm font-bold text-[#111827] hover:bg-gray-50 disabled:opacity-50";
 
-/** Where Last Unit Cost comes from, with the actions that apply to this material. */
-export function UnitCostPanel({ materialKey, showFigures, onOpen }: { materialKey: string; showFigures: boolean; onOpen: (request: UnitCostRequest) => void }) {
+/**
+ * Material Details > Inventory Unit Cost: Last Unit Cost, the stock record it
+ * comes from, any record without a cost, and the actions beside them. The same
+ * section for every user with the right; it shows this material's stock cost
+ * only, so a user without cost access needs no Cost Summary.
+ */
+export function UnitCostPanel({ materialKey, onOpen }: { materialKey: string; onOpen: (request: UnitCostRequest) => void }) {
   const [state, setState] = useState<{ review: UnitCostReview } | { error: string } | null>(null);
   useEffect(() => {
     let alive = true;
@@ -43,53 +48,63 @@ export function UnitCostPanel({ materialKey, showFigures, onOpen }: { materialKe
     };
   }, [materialKey]);
 
-  const box = "mb-3 rounded-md border border-[#D1D5DB] bg-white px-4 py-3 text-sm text-[#4B5563]";
+  const frame = (children: React.ReactNode) => (
+    <section aria-label="Inventory Unit Cost" data-unit-cost-panel className="rounded-md border border-[#D1D5DB] bg-white px-4 py-3 text-sm text-[#4B5563]">
+      <p className="font-bold">Inventory Unit Cost</p>
+      {children}
+    </section>
+  );
   if (state === null) {
-    return (
-      <p className={`${box} flex items-center gap-2`}>
+    return frame(
+      <p className="mt-1 flex items-center gap-2">
         <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> Loading unit cost…
       </p>
     );
   }
-  if ("error" in state) return <p role="alert" className={`${box} font-semibold text-[#B91C1C]`}>{state.error}</p>;
+  if ("error" in state) return frame(<p role="alert" className="mt-1 font-semibold text-[#B91C1C]">{state.error}</p>);
   const { review } = state;
+  if (review.records.length === 0) return frame(<p className="mt-1 font-semibold text-[#111827]">{NO_STOCK_YET_MESSAGE}</p>);
   const source = review.records.find((r) => r.isSource) ?? null;
   const missing = recordsFor(review, "add");
-  const newerMissing = source !== null && missing.some((r) => r.date >= source.date);
-  return (
-    <div className={box} data-unit-cost-panel>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          {showFigures && review.records.length > 0 && (
-            <p className="text-base font-bold tabular-nums text-[#111827]">
-              Last Unit Cost: {review.lastUnitCost === null ? "Not recorded" : `${formatUnitCost(review.lastUnitCost)} KWD per ${review.unit}`}
-              {review.lastUnitCost !== null && <span className="font-semibold text-[#4B5563]"> · Stock value: {money(review.stockValue)} KWD</span>}
-            </p>
-          )}
-          {review.records.length === 0 ? (
-            <p className="font-semibold text-[#111827]">{NO_STOCK_YET_MESSAGE}</p>
-          ) : source ? (
-            <p>
-              Last Unit Cost comes from: <strong className="text-[#111827]">{recordLabel(source)}</strong>
-            </p>
-          ) : review.lastUnitCost === null ? (
-            <p className="font-semibold text-[#111827]">Stock was received, but its cost was not recorded.</p>
-          ) : null}
-          {newerMissing && <p className="mt-1 font-semibold text-amber-800">A newer stock record has no cost.</p>}
+  return frame(
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div>
+          <p className="text-lg font-black tabular-nums text-[#111827]">
+            {review.lastUnitCost === null ? (
+              <span className="font-semibold text-amber-800">Not recorded</span>
+            ) : (
+              <>
+                {formatUnitCost(review.lastUnitCost)} <span className="text-sm font-semibold text-[#4B5563]">KWD per {review.unit}</span>
+              </>
+            )}
+          </p>
+          <p>Last Unit Cost{review.lastUnitCost !== null && <> · Stock value {money(review.stockValue)} KWD</>}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {recordsFor(review, "correct").length > 0 && (
-            <button type="button" className={secondary} onClick={() => onOpen({ mode: "correct", review })}>
-              <Pencil className="h-4 w-4" aria-hidden="true" /> Correct Unit Cost
-            </button>
-          )}
           {missing.length > 0 && (
             <button type="button" className={secondary} onClick={() => onOpen({ mode: "add", review })}>
               <Plus className="h-4 w-4" aria-hidden="true" /> Add Missing Cost
             </button>
           )}
+          {recordsFor(review, "correct").length > 0 && (
+            <button type="button" className={secondary} onClick={() => onOpen({ mode: "correct", review })}>
+              <Pencil className="h-4 w-4" aria-hidden="true" /> Correct Unit Cost
+            </button>
+          )}
         </div>
       </div>
+      {source && (
+        <p className="mt-1.5 [overflow-wrap:anywhere]">
+          From: <strong className="text-[#111827]">{recordLabel(source)}</strong>
+        </p>
+      )}
+      {missing.length > 0 && (
+        <p className="mt-1 font-semibold text-amber-800 [overflow-wrap:anywhere]">
+          No cost recorded: {recordLabel(missing[0])}
+          {missing.length > 1 && ` and ${missing.length - 1} more`}
+        </p>
+      )}
       {review.history.length > 0 && (
         <details className="mt-1">
           <summary className="focus-ring inline-flex min-h-11 cursor-pointer items-center rounded font-bold text-[#111827]">Cost corrections ({review.history.length})</summary>
@@ -106,7 +121,7 @@ export function UnitCostPanel({ materialKey, showFigures, onOpen }: { materialKe
           </ul>
         </details>
       )}
-    </div>
+    </>
   );
 }
 

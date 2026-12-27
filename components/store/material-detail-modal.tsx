@@ -292,7 +292,11 @@ export function MaterialDetailModal({
 
           {/* Body — the only scrolling region */}
           <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
-            {priceFlags.canView && <DefaultPriceEditor key={item.key} item={item} canEdit={priceFlags.canEditDefault} />}
+            {/* What stock cost, and what new Job Cards start with: two separate prices. */}
+            <div className={`grid items-start gap-4 ${canCorrectUnitCost && priceFlags.canView ? "lg:grid-cols-2" : ""}`}>
+              {canCorrectUnitCost && <UnitCostPanel materialKey={item.key} onOpen={setCorrecting} />}
+              {priceFlags.canView && <DefaultPriceEditor key={item.key} item={item} canEdit={priceFlags.canEditDefault} />}
+            </div>
             <div className="grid gap-6 md:grid-cols-2">
               {/* Left column — Material Information */}
               <section>
@@ -363,7 +367,6 @@ export function MaterialDetailModal({
             {canViewCosts && (
               <section>
                 <SectionTitle>Cost Summary</SectionTitle>
-                {canCorrectUnitCost && <UnitCostPanel materialKey={item.key} showFigures={false} onOpen={setCorrecting} />}
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <Stat label="Last Unit Cost (KWD)" value={item.last_unit_cost} money />
                   <Stat
@@ -388,13 +391,6 @@ export function MaterialDetailModal({
                   Current estimated stock value based on latest unit cost. Issued/Received values are estimated from
                   inventory issue and receive movements — not a final accounting expense.
                 </p>
-              </section>
-            )}
-
-            {!canViewCosts && canCorrectUnitCost && (
-              <section>
-                <SectionTitle>Unit Cost</SectionTitle>
-                <UnitCostPanel materialKey={item.key} showFigures onOpen={setCorrecting} />
               </section>
             )}
 

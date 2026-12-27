@@ -68,8 +68,8 @@ async function signInAs(slug: string): Promise<Ctx> {
   g.__TEST_SESSION_TOKEN = tokens.get(slug);
   return requireUser();
 }
-// The starting switches: Data Entry has no issue / receipt / inventory cost right.
-const startsOn = (role: string, r: string) => !(role === "maintenance_data_entry" && (r === "issue" || r === "receipt" || r === "inventory_cost"));
+// The starting switches: Data Entry has no issue / receipt price right.
+const startsOn = (role: string, r: string) => !(role === "maintenance_data_entry" && (r === "issue" || r === "receipt"));
 const right = (role: string, r: string, enabled: boolean) => setMaterialPriceRight(admin, { role, right: r, enabled });
 const DE = "maintenance_data_entry";
 const MM = "maintenance_manager";
@@ -207,7 +207,7 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
   it("starting state: both roles edit defaults and Job Card prices, only the Manager edits at closure, no default is filled in", async () => {
     const { settings } = await getMaterialPriceSettings(admin);
     assert.deepEqual(settings, {
-      [DE]: { default: true, job_card: true, closure: false, issue: false, request: true, receipt: false, inventory_cost: false },
+      [DE]: { default: true, job_card: true, closure: false, issue: false, request: true, receipt: false, inventory_cost: true },
       [MM]: { default: true, job_card: true, closure: true, issue: true, request: true, receipt: true, inventory_cost: true },
     });
     assert.equal(await defaultOf(name("Belt")), null, "a receipt cost is never copied into the default");

@@ -2,10 +2,12 @@
 
 Update this file after every meaningful implementation or database-state change.
 
-## Correct Unit Cost and Add Missing Cost (2026-12-26, branch `feature/correct-unit-cost`, not pushed or deployed, migration 20261230000000 on disposable test databases only)
-- **Inventory Control → Material Details:** the Manager (switch on), Data Entry (switch off by default) and Super Admin (always) correct or add the cost of an existing receipt or opening-stock record, with a reason. Before confirming: last cost, stock value, Received Value of the original month, FMP effect, open Job Cards that change and those keeping a saved price.
+## Correct Unit Cost and Add Missing Cost (2026-12-26, branch `feature/correct-unit-cost`, not pushed or deployed, migrations 20261230000000 and 20261231000000 on disposable test databases only)
+- **Inventory Control → Material Details:** the Manager and Data Entry (both switches on by default, separate) and Super Admin (always) correct or add the cost of an existing receipt or opening-stock record, with a reason. Before confirming: last cost, stock value, Received Value of the original month, FMP effect, open Job Cards that change and those keeping a saved price.
 - **Not changed:** quantities, saved issue prices, Issued Value, default and Job Card prices, request / import records, closed Job Cards (unknown stays unknown).
 - **Closure Review:** a price saved automatically from a record corrected later shows both amounts with Keep / Use. An open review must be refreshed when a cost it uses was corrected.
+- **Inventory Unit Cost** is now at the top of Material Details for both roles, beside Default Job Card Price: Last Unit Cost, its stock record, records without a cost, Correct Unit Cost / Add Missing Cost. Data Entry still has no Cost Summary.
+- **Combined release** (0618d53 → this branch, five migrations): preflight `scripts/release/combined-pricing/`. Upgrade and rollback tested with the real 0618d53 and cf457ef code: totals identical after the upgrade; after a correction a code-only rollback changes closed totals, so `scripts/sql/rollback-unit-cost-corrections.sql` must run first (then identical), `rollforward-…` restores the corrections.
 - **Known gaps:** an issue not linked to a Job Card keeps its old cost (no screen to correct it); FMP receives only the current month's Received Value, so a correction of an earlier month never reaches it; Cancelled / Rejected / Reopened cards without a saved price follow the corrected cost.
 
 ## Release review: material pricing and Verify Price (2026-12-26, uncommitted, nothing deployed)
