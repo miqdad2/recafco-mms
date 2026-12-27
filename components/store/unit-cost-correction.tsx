@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { AlertCircle, Loader2, Pencil, Plus } from "lucide-react";
+import { unstable_isUnrecognizedActionError as isUnrecognizedActionError, useRouter } from "next/navigation";
+import { AlertCircle, Loader2, Pencil, Plus, RefreshCw } from "lucide-react";
 
 import { confirmUnitCostCorrectionAction, getUnitCostReviewAction, previewUnitCostCorrectionAction } from "@/app/actions/material-master";
 import { fmtDate, inputCls, labelCls, movementTypeLabel } from "@/components/store/offline-inventory-types";
@@ -194,6 +194,9 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
   const [preview, setPreview] = useState<UnitCostPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The server runs another build and no longer knows this page's actions: no
+  // retry can work, only a refresh. Stays set until then.
+  const [outdated, setOutdated] = useState(false);
   const submission = useRef<string>("");
   const changesRef = useRef<HTMLHeadingElement>(null);
   const record = records.find((r) => r.id === recordId)!;
@@ -227,8 +230,9 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
         setPreview(null);
         setError(keepMessage ? `${keepMessage} ${r.error}` : r.error);
       }
-    } catch {
-      setError("Could not reach the server. Nothing was changed.");
+    } catch (e) {
+      if (isUnrecognizedActionError(e)) setOutdated(true);
+      else setError("Could not reach the server. Nothing was changed.");
     } finally {
       setBusy(false);
     }
@@ -251,8 +255,9 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
       dispatchActionToast({ tone: "success", title: mode === "add" ? "Unit cost added" : "Unit cost corrected", description: `${review.name}: ${formatUnitCost(r.data.unitCost)} KWD per ${priceUnitLabel(review.unit)}` });
       router.refresh();
       onSaved();
-    } catch {
-      setError("The connection was lost. Press Save Cost again: it will not be saved twice.");
+    } catch (e) {
+      if (isUnrecognizedActionError(e)) setOutdated(true);
+      else setError("The connection was lost. Press Save Cost again: it will not be saved twice.");
     } finally {
       setBusy(false);
     }
@@ -263,6 +268,7 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
       className="flex min-h-0 flex-1 flex-col text-sm text-[#4B5563]"
       onSubmit={(e) => {
         e.preventDefault();
+        if (outdated) return;
         void (preview ? confirm() : check());
       }}
     >
@@ -377,7 +383,19 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
       </div>
 
       <div className="shrink-0 space-y-3 border-t border-[#E5E7EB] px-6 py-4">
-        {error && (
+        {outdated && (
+          <div role="alert" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 [overflow-wrap:anywhere]">
+              <p className="font-semibold">Cost corrections are temporarily unavailable. Refresh this page.</p>
+              <p className="mt-0.5">
+                Note the amount before you refresh: <strong className="tabular-nums">{cost.trim() || "none entered"}</strong>
+                {cost.trim() && ` KWD per ${unit}`}
+              </p>
+            </div>
+          </div>
+        )}
+        {error && !outdated && (
           <p id="unit-cost-error" role="alert" className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 font-semibold text-[#B91C1C]">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             {error}
@@ -387,10 +405,16 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
           <button type="button" className={`${secondary} flex-1 sm:flex-none`} disabled={busy} onClick={() => (preview ? edited(() => {}) : modal?.requestClose())}>
             {preview ? "Back" : "Cancel"}
           </button>
-          <button type="submit" className={`${primary} flex-1 sm:flex-none`} disabled={busy}>
-            {busy && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-            {preview ? "Save Cost" : "Review Changes"}
-          </button>
+          {outdated ? (
+            <button type="button" className={`${primary} flex-1 sm:flex-none`} onClick={() => window.location.reload()}>
+              <RefreshCw className="h-4 w-4" aria-hidden="true" /> Refresh Page
+            </button>
+          ) : (
+            <button type="submit" className={`${primary} flex-1 sm:flex-none`} disabled={busy}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+              {preview ? "Save Cost" : "Review Changes"}
+            </button>
+          )}
         </div>
       </div>
     </form>

@@ -33,7 +33,13 @@ This release with `fallback-corrections-off.patch`.
 
 Give this to the Manager, Data Entry and Super Admin right after switching to this build:
 
-> **Refresh any page that was open.** If a Correct Unit Cost or Add Missing Cost form says "The connection was lost. Press Save Cost again", do not press Save Cost again: it cannot save in this version. Write down the material, receipt and amount, then refresh the page. Enter the cost after the normal version is back; check the cost history first.
+> **Refresh any page that was open.** If a Correct Unit Cost or Add Missing Cost form shows a message, do what that message needs:
+>
+> - **"Cost corrections are temporarily unavailable. Refresh this page."** Write down the material, receipt and typed amount, then select **Refresh Page**. Do not retry the old form. After refreshing, check whether corrections are available before entering the amount again. If Correct Unit Cost and Add Missing Cost are not shown, wait until the normal version is back.
+> - **"The connection was lost" after Save Cost.** The cost may already be saved. Write down the material, receipt and amount. Once connected, open the material in a new tab and check its current cost and cost history before retrying. If they are not shown, wait until the normal version is back and check then.
+> - **A message about your permission or a changed record.** Follow the message on the screen.
+
+Do not tell staff that nothing was saved unless the current cost and history confirm it. The "temporarily unavailable" message does not show whether an earlier Save Cost succeeded.
 
 ## 2. Patched `0618d53` build (wider fallback)
 
