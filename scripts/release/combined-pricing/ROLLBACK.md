@@ -1,0 +1,69 @@
+# Going back after the combined pricing release
+
+| Problem | Use |
+|---|---|
+| Only Correct Unit Cost / Add Missing Cost fails | 1. Corrections-off build |
+| The release as a whole fails | 2. Patched `0618d53` build |
+| Neither build can run | 3. SQL rollback, only with separate approval |
+
+**Not suitable for routine recovery:** plain `0618d53` (or `cf457ef`), and the SQL rollback. The plain builds do not read the correction history: once a unit cost has been corrected, closed Job Card totals change.
+
+Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values and correction history were identical to the release.
+
+## Prepare before the release
+
+Prepare builds 1 and 2, each in its own folder with its own `.env`:
+
+1. Start from a clean copy of the source: this release for build 1, `0618d53` for build 2.
+2. `git apply --check <patch>`, then `git apply <patch>`.
+3. `npm ci`, `npx prisma generate`, `npm run build`.
+
+To go back, switch MMS to that folder. Keep the database as it is: do not undo migrations or restore a backup. To return, switch MMS to the release folder.
+
+## 1. Corrections-off build (first choice for a correction-only failure)
+
+This release with `fallback-corrections-off.patch`.
+
+- Nobody can correct or add a unit cost, Super Admin included. A form that is already open cannot save.
+- Everything else stays: price switches, Default Job Card Price, Verify Price, and corrections already made.
+- Admin Settings still shows the "Correct inventory unit costs" switch, but it has no effect.
+
+## 2. Patched `0618d53` build (wider fallback)
+
+The previous version with `fallback-0618d53.patch`, so that it still reads the correction history. It needs the upgraded database.
+
+**It removes these features while it runs:**
+
+- **The new price switches.** The previous version's rules apply, whatever was set in Admin Settings. The settings are kept for the return.
+- **Default Job Card Price.** New Job Cards are not filled with it. Saved defaults are kept.
+- **Verify Price.** A pending request can be received at a price nobody has verified.
+- **Correct Unit Cost and Add Missing Cost.** Corrections already made stay in effect.
+
+### Staff instruction: pending priced requests
+
+Give this to everyone who receives stock before switching to this build. It is for Materials Requests that are not for a Job Card and already have a price.
+
+> **Verify Price is not available. Do not receive a pending request that has a price.** Keep the goods and the supplier invoice together and tell the Maintenance Manager. Receive it after the normal version is back and the price is verified.
+>
+> **If the goods cannot wait,** only the Maintenance Manager or a Super Admin who can see costs may receive it:
+> 1. Compare the Unit Price with the supplier invoice. It is the price for one purchase unit (for example one box), not one piece.
+> 2. Correct the Unit Price in the Receive form if it is different. Do not clear it: the request price is then used.
+> 3. Check every item. All items on the request are received together, and it cannot be received again.
+> 4. Write down the request number, price and invoice number.
+
+A user without cost access is not shown the price, but it is still used. `scripts/sql/priced-requests-awaiting-receipt.sql` (read only) lists the requests this applies to.
+
+After returning to the release:
+
+- Check the written list against the invoices. Correct a wrong cost with Correct Unit Cost.
+- Requests still pending need Verify Price before receipt, including priced requests created while this build was running.
+
+## 3. SQL rollback (not for routine recovery)
+
+`scripts/sql/rollback-unit-cost-corrections.sql`, and `rollforward-unit-cost-corrections.sql` to return. Only when a build that does not read the correction history must run. Both need `unit-cost-rollback-rules.sql` beside them and only list changes until run with `-v apply=yes`. Stop MMS, make a backup and get separate approval first.
+
+The scripts keep the totals of Job Cards that are already closed, or stop without changing anything. They do not protect the following:
+
+- **Historical reports change** while the older build runs. Received Value and stock value return to the uncorrected costs, past months included. Issued Value rises by the prices saved on closed Job Cards. The FMP dashboard receives the changed figures. Test example: December Received Value 4,415 became 155, Issued Value 82 became 314, stock value 4,760 became 230 KWD.
+- **Job Cards closed meanwhile can keep an incorrect cost for good.** Open cards, new issues and closures use the uncorrected cost, and the roll-forward does not repair them. Test example: a card that should close at 21 KWD closed at 2 KWD. The roll-forward lists new issues that saved an uncorrected cost and closed cards whose closing price it saves for good. Check both lists.
+- **An unknown price can block the return.** If a Job Card was closed meanwhile with an unknown material price, and returning the corrected cost would make that price known, the roll-forward stops and changes nothing. There is no automatic fix. Stay on a build that works with the rolled-back data and decide each listed card before trying again; do not edit the data to get past the check.

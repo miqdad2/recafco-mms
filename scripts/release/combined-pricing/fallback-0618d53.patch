@@ -1,0 +1,103 @@
+diff --git a/lib/store/offline-inventory-data.ts b/lib/store/offline-inventory-data.ts
+index 7a70c6f..463a5fe 100644
+--- a/lib/store/offline-inventory-data.ts
++++ b/lib/store/offline-inventory-data.ts
+@@ -2,6 +2,7 @@ import "server-only";
+ 
+ import { redirect } from "next/navigation";
+ import type { Prisma } from "@prisma/client";
++import type { StockCostCorrection } from "@/lib/work-orders/closed-card-stock-price";
+ 
+ import { prisma } from "@/lib/db/prisma";
+ import { requireUser, type CurrentUserContext } from "@/lib/auth/context";
+@@ -555,17 +556,38 @@ export async function getPricedStockHistoryForIdentities(
+       movement_type: { not: "ISSUED" },
+       created_at: { lte: newestCutoff },
+     },
+-    select: { part_id: true, manual_material_name: true, unit: true, unit_cost: true, movement_date: true, created_at: true, deleted_at: true },
++    select: { id: true, part_id: true, manual_material_name: true, unit: true, unit_cost: true, movement_date: true, created_at: true, deleted_at: true },
+   });
++  const corrections = await getUnitCostCorrectionsFor(rows.map((r) => r.id));
+   return rows.map((r) => ({
+     key: buildBalanceKey(r),
+     unitCost: Number(r.unit_cost),
+     movementDate: r.movement_date,
+     createdAt: r.created_at,
+     deletedAt: r.deleted_at,
++    corrections: corrections.get(r.id) ?? [],
+   }));
+ }
+ 
++// FALLBACK BUILD: cost corrections made by a newer release (read only). Raw SQL,
++// so the Prisma schema stays as it was. If the table cannot be read the page
++// fails: a wrong closed total must never be shown instead.
++async function getUnitCostCorrectionsFor(movementIds: string[]): Promise<Map<string, StockCostCorrection[]>> {
++  const result = new Map<string, StockCostCorrection[]>();
++  if (movementIds.length === 0) return result;
++  const rows = await prisma.$queryRaw<Array<{ movement_id: string; corrected_at: Date; previous_unit_cost: Prisma.Decimal | null }>>`
++    SELECT movement_id::text AS movement_id, corrected_at, previous_unit_cost
++    FROM inventory_unit_cost_corrections
++    WHERE movement_id = ANY(${movementIds}::uuid[])
++    ORDER BY corrected_at`;
++  for (const r of rows) {
++    const list = result.get(r.movement_id) ?? [];
++    list.push({ correctedAt: r.corrected_at, previousUnitCost: r.previous_unit_cost !== null ? Number(r.previous_unit_cost) : null });
++    result.set(r.movement_id, list);
++  }
++  return result;
++}
++
+ // Inventory Clarity, Low Stock, and Bulk Unit Balance Unit 10G.62, Task 2/3
+ // — called only from addNewMaterialAction, and only when the user actually
+ // entered a minimum stock and/or reorder quantity (never creates an empty
+diff --git a/lib/work-orders/closed-card-stock-price.ts b/lib/work-orders/closed-card-stock-price.ts
+index 035210f..82e8a7c 100644
+--- a/lib/work-orders/closed-card-stock-price.ts
++++ b/lib/work-orders/closed-card-stock-price.ts
+@@ -9,6 +9,13 @@
+ // such price existed at closure, the price stays unknown (null), never the
+ // current one. Saved issue prices, Job Card prices and Manager-confirmed costs
+ // come first in resolveIssuePrice and are not affected.
++//
++// FALLBACK BUILD: a newer release may have corrected the cost of a receipt
++// (inventory_unit_cost_corrections). The cost used is the one in force at the
++// closure, so a closed Job Card keeps its total. This build only reads the
++// corrections; it has no screen or action that makes one.
++
++export type StockCostCorrection = { correctedAt: Date; previousUnitCost: number | null };
+ 
+ export type PricedStockRow = {
+   key: string; // buildBalanceKey of the material
+@@ -16,8 +23,18 @@ export type PricedStockRow = {
+   movementDate: Date;
+   createdAt: Date;
+   deletedAt: Date | null;
++  corrections?: StockCostCorrection[];
+ };
+ 
++/** The row's unit cost at `at`: what the first correction made after `at` replaced, else the cost recorded now. */
++export function unitCostAt(row: Pick<PricedStockRow, "unitCost" | "corrections">, at: Date): number | null {
++  let next: StockCostCorrection | null = null;
++  for (const c of row.corrections ?? []) {
++    if (c.correctedAt.getTime() > at.getTime() && (next === null || c.correctedAt.getTime() < next.correctedAt.getTime())) next = c;
++  }
++  return next ? next.previousUnitCost : row.unitCost;
++}
++
+ /** Each key's stock price as of `cutoff`: latest by movement_date, then created_at (same order as the live price). */
+ export function stockPricesAsOf(rows: PricedStockRow[], keys: Iterable<string>, cutoff: Date): Map<string, number | null> {
+   const result = new Map<string, number | null>();
+@@ -27,11 +44,12 @@ export function stockPricesAsOf(rows: PricedStockRow[], keys: Iterable<string>,
+     if (!result.has(r.key)) continue;
+     if (r.createdAt.getTime() > cutoff.getTime()) continue;
+     if (r.deletedAt && r.deletedAt.getTime() <= cutoff.getTime()) continue;
++    if (unitCostAt(r, cutoff) === null) continue; // its cost was added after the closure
+     const b = best.get(r.key);
+     if (!b || r.movementDate.getTime() > b.movementDate.getTime() || (r.movementDate.getTime() === b.movementDate.getTime() && r.createdAt.getTime() > b.createdAt.getTime())) {
+       best.set(r.key, r);
+     }
+   }
+-  for (const [k, r] of best) result.set(k, r.unitCost);
++  for (const [k, r] of best) result.set(k, unitCostAt(r, cutoff));
+   return result;
+ }

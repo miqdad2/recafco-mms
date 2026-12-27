@@ -28,8 +28,8 @@ WHERE deleted_at IS NULL AND movement_type IN ('RECEIVED', 'OPENING_STOCK') AND 
 GROUP BY 1 ORDER BY 1;
 
 \echo 5. Closed Job Cards with an issue that has no saved price. Their totals use the cost at
-\echo    closure. After any correction, never start an older release without running
-\echo    scripts/sql/rollback-unit-cost-corrections.sql first.
+\echo    closure. After any correction, never start a plain older release: use a
+\echo    fallback build (scripts/release/combined-pricing/ROLLBACK.md).
 SELECT count(DISTINCT w.id) AS closed_job_cards, count(*) AS issues
 FROM offline_inventory_movements m JOIN work_orders w ON w.id = m.related_work_order_id
 WHERE m.movement_type = 'ISSUED' AND m.deleted_at IS NULL AND m.unit_cost IS NULL AND w.status = 'Closed' AND w.deleted_at IS NULL;
