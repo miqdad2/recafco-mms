@@ -9,7 +9,8 @@ Update this file after every meaningful implementation or database-state change.
 - **Inventory Control:** Inventory Unit Cost and Stock Value beside Balance for Data Entry and Manager; Estimated, Add Cost and Unknown are shown as such. No reports or closed totals for Data Entry.
 - **Job Cards:** confirmed inventory cost, else a positive estimate, else blank. A known cost is read-only for Data Entry. The Default Job Card Price is no longer used silently.
 - **Release:** seven migrations after 0618d53; preflight, migration list, both fallback patches and `ROLLBACK.md` updated. Upgrade and both fallbacks compared on disposable databases: figures identical.
-- **Known:** 3 Material Master fixture failures as before; asset-document and Register as Different Material suites not run in this step.
+- **Preflight:** run against simulated live folders (real `519f4c4` and `0618d53` files, disposable database): both pass; an upgraded database or a changed live file stops it.
+- **Known:** 3 Material Master fixture failures as before; Register as Different Material suite not run (needs production-like held rows).
 
 ## Simpler Add New Material and invoice amount at receipt (2026-12-27, no migration, branch feature/simplify-add-material from 519f4c4, uncommitted)
 - **Form:** Item Code (saved in `inventory_material_settings.item_code`) beside Material Name; Unit Setup reveals Stock Unit / conversion only when the units differ; Register only is the default and opening stock fields exist only while chosen; Location, stock alerts, SS Rec. Code and Remarks under More details. Popup and page use one fixed-height layout with title and actions always visible.

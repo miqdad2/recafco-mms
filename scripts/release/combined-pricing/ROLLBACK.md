@@ -8,7 +8,7 @@
 
 **Not suitable for routine recovery:** plain `0618d53` (or `cf457ef`), and the SQL rollback. The plain builds do not read the correction history: once a unit cost has been corrected, closed Job Card totals change.
 
-Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-27 on `0693e78` with all six migrations; neither patch needed a change).
+Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-28 on `1a16ff4` with all seven migrations, upgraded from the `0618d53` database; build 1's patch was updated for this release, build 2's is unchanged).
 
 ## Prepare before the release
 
