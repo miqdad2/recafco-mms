@@ -7,8 +7,14 @@ import { requirePermission, requireUser } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { getAllDefaultJobCardPrices, getDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
 import { assertMayTypeIssuePrice } from "@/lib/backend/material-prices/permissions";
-import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
-import { canEditJobCardPrices, canViewCosts, canViewJobCardPrices, isManagerRole, materialPriceFlags } from "@/lib/security/permissions";
+import { PRICE_PERMISSION_CHANGED_MESSAGE, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
+import { getKnownUnitCosts } from "@/lib/backend/material-prices/known-costs";
+import { getAllCostEstimates } from "@/lib/backend/store/cost-estimates";
+import { isAmountChoice, resolvePurchaseCost, type PurchaseFigures } from "@/lib/materials/purchase-cost";
+import { normalizeMaterialKey } from "@/lib/materials/normalize-material";
+import { knownUnitCostOf, type KnownUnitCost } from "@/lib/store/known-cost";
+import { unitCompatibility } from "@/lib/store/opening-stock-matching";
+import { canCorrectInventoryCosts, canEditJobCardPrices, canEditRequestPrices, canViewCosts, canViewJobCardPrices, isManagerRole, materialPriceFlags } from "@/lib/security/permissions";
 import { reversedUnitsMessage, unitsLookReversed } from "@/lib/materials/request-pricing";
 import { canCreatePartsRequest } from "@/lib/parts-requests/visibility";
 import { normalizeCategory, ADD_NEW_CATEGORY_VALUE } from "@/components/store/offline-inventory-types";
@@ -18,8 +24,8 @@ import { getFileSecuritySettings } from "@/lib/files/settings";
 import { savePrivateFileThenRecord } from "@/lib/files/local-storage";
 import { writeAuditLog } from "@/lib/audit/log";
 import { canAddOpeningStock, OPENING_STOCK_FORBIDDEN_MESSAGE, recordOpeningStock, registerNewMaterial, type ExistingMaterial } from "@/lib/backend/store/register-material";
-import { canStartMaterialReceipt } from "@/lib/backend/general-inventory-requests/service";
-import { ITEM_CODE_MAX_LENGTH, normalizeDescription, normalizeItemCode } from "@/lib/store/material-master-import";
+import { canStartMaterialReceipt, findOpenRequestsForMaterial, startMaterialDelivery, type OpenMaterialRequest } from "@/lib/backend/general-inventory-requests/service";
+import { ITEM_CODE_MAX_LENGTH, itemCodeKey, normalizeDescription, normalizeItemCode } from "@/lib/store/material-master-import";
 import { resolveIssuePriceInTx } from "@/lib/backend/store/issue-pricing";
 import { parseIssueUnitPrice } from "@/lib/store/issue-price";
 import {
@@ -31,6 +37,7 @@ import {
   searchOfflineInventoryMaterials,
   upsertInventoryMaterialSettings,
   getOfflineInventoryMaterialByKey,
+  getMaterialUnitSetupByKey,
   type OfflineInventorySearchMatch,
   getUnitCostCorrectionsFor,
 } from "@/lib/store/offline-inventory-data";
@@ -48,9 +55,9 @@ export type OfflineMovementState =
   // it matched an existing category) back to the client for the success
   // message — every other action leaves it undefined, which is a no-op here
   // since the field is optional.
-  // materialKey / receiveNext: Add New Material only — the saved material and
-  // whether the user chose "Save and receive materials".
-  | { ok: true; category?: string; receiptId?: string; materialKey?: string; receiveNext?: boolean }
+  // materialKey / receiveHref: Add New Material only — the saved material and,
+  // after Save & Receive, where its delivery is received.
+  | { ok: true; category?: string; receiptId?: string; materialKey?: string; receiveHref?: string }
   // Required Materials Inventory Matching Unit 5, Task 8: `existingMaterialKey`
   // is set only for the duplicate-material error on Add New Material / Add
   // Opening Stock, so the form can offer "View Existing" / "Receive More"
@@ -257,6 +264,22 @@ function includesOpeningStock(formData: FormData): boolean {
   return sent("add_opening_stock").length > 0 || sent("purchase_unit_cost").length > 0 || sent("purchase_quantity").some((v) => Number(v) !== 0);
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// The purchase document's figures on Add New Material, as typed. They are
+// order figures: never opening stock and never stock value.
+function readPurchaseFigures(formData: FormData, conversion: number | null): PurchaseFigures {
+  const text = (name: string) => String(formData.get(name) ?? "").trim();
+  const choice = text("amount_choice");
+  return {
+    quantity: text("order_quantity"),
+    unitPrice: text("order_unit_price"),
+    printedTotal: text("order_total"),
+    choice: isAmountChoice(choice) ? choice : null,
+    conversion: conversion === null ? "" : String(conversion),
+  };
+}
+
 export async function addNewMaterialAction(
   _prev: OfflineMovementState,
   formData: FormData
@@ -320,7 +343,7 @@ export async function addNewMaterialAction(
       return { ok: false, error: "You do not have permission to request and receive materials." };
     }
     if (receiveNext && openingStockOn) {
-      return { ok: false, error: "A new delivery is not opening stock. Choose Register only, then Save and receive materials." };
+      return { ok: false, error: "A new delivery is not opening stock. Choose Register only, then Save & Receive." };
     }
 
     // inventoryUnit is what the form calls "Stock Unit" (the unit used for
@@ -349,7 +372,7 @@ export async function addNewMaterialAction(
       if (inventoryUnit.toLowerCase() === purchaseUnit.toLowerCase()) {
         return {
           ok: false,
-          error: "Stock unit is the same as purchase unit. Choose a different stock unit, or untick “Purchase unit is different from stock unit”.",
+          error: "Stock unit is the same as purchase unit. Choose a different stock unit, or untick “Use a different stock unit”.",
         };
       }
       // Inventory-First Material Request Workflow — this unit setup is what
@@ -384,6 +407,19 @@ export async function addNewMaterialAction(
         return { ok: false, error: "Enter how many stock units are inside 1 purchase unit." };
       }
     }
+
+    const purchase = resolvePurchaseCost(readPurchaseFigures(formData, useConversion ? conversionQty : null));
+    if (!purchase.ok) return { ok: false, error: purchase.error };
+    const { cost } = purchase;
+    const hasCost = cost.unitCost !== null;
+    if (openingStockOn && (hasCost || cost.quantity !== null)) {
+      return { ok: false, error: "Purchase quantity and price belong to a delivery, not to opening stock. Clear them, or choose Register only." };
+    }
+    if (receiveNext && cost.quantity === null) return { ok: false, error: "Enter the quantity ordered to use Save & Receive." };
+    if (hasCost && !canCorrectInventoryCosts(context)) return { ok: false, error: PRICE_PERMISSION_CHANGED_MESSAGE };
+    if (hasCost && receiveNext && !canEditRequestPrices(context)) return { ok: false, error: PRICE_PERMISSION_CHANGED_MESSAGE };
+    const submissionId = String(formData.get("submission_id") ?? "");
+    if ((hasCost || receiveNext) && !UUID.test(submissionId)) return { ok: false, error: "This form is out of date. Refresh the page and try again." };
 
     // Task 4 — the three formulas this whole unit is about: Opening
     // Inventory Quantity = Purchase Quantity × Conversion Quantity (Task 3's
@@ -485,6 +521,7 @@ export async function addNewMaterialAction(
       totalCost: openingStockValue,
       movementDate: todayDateOnly(),
       createdBy: context.userId,
+      ...(hasCost ? { estimate: { context, submissionId, cost } } : {}),
     });
     if (!saved.ok) {
       const { existing } = saved;
@@ -499,15 +536,105 @@ export async function addNewMaterialAction(
       };
     }
 
-    await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, saved.movementId, context.userId);
+    if (saved.movementId) await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, saved.movementId, context.userId);
 
     revalidatePath("/store/offline-inventory");
     revalidatePath("/store/offline-inventory/movements");
-    return { ok: true, category: resolvedCategory, materialKey: saved.key, receiveNext };
+    let receiveHref: string | undefined;
+    if (receiveNext) {
+      try {
+        const started = await startMaterialDelivery(context, { materialKey: saved.key, cost, submissionId });
+        receiveHref = started.status === "created" ? receiveRequestHref(started.id) : receiveRequestHref(started.requests[0].id);
+        revalidatePath("/store/parts-requests");
+      } catch (e) {
+        // The material is saved. The delivery continues on the request form.
+        receiveHref = `/store/parts-requests?newRequest=1&type=general&material=${encodeURIComponent(saved.key)}&error=${encodeURIComponent(`The material was saved, but its delivery could not be started: ${e instanceof Error ? e.message : "unknown problem"}`)}`;
+      }
+    }
+    return { ok: true, category: resolvedCategory, materialKey: saved.key, receiveHref };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Failed to save." };
   }
 }
+
+const receiveRequestHref = (requestId: string) => `/store/parts-requests?genPreview=${requestId}&receive=1`;
+
+export type ExistingMaterialMatch = { key: string; name: string; unit: string; itemCode: string | null; balance: number; exact: boolean };
+
+// Add New Material: materials already in Inventory with this Item Code or a
+// similar name, while the user types. No cost is returned.
+export async function findExistingMaterialsAction(input: { name: string; itemCode: string }): Promise<ExistingMaterialMatch[]> {
+  await requireOfflineInventoryManage();
+  const name = String(input?.name ?? "").trim().slice(0, 200);
+  const code = String(input?.itemCode ?? "").trim().slice(0, ITEM_CODE_MAX_LENGTH);
+  try {
+    const [byCode, byName] = await Promise.all([
+      code.length >= 2 ? searchOfflineInventoryMaterials({ query: code, limit: 5 }) : [],
+      name.length >= 2 ? searchOfflineInventoryMaterials({ query: name, limit: 5 }) : [],
+    ]);
+    const matches = new Map<string, ExistingMaterialMatch>();
+    const add = (m: OfflineInventorySearchMatch, exact: boolean) => {
+      const known = matches.get(m.key);
+      matches.set(m.key, { key: m.key, name: m.display_name, unit: m.unit, itemCode: m.item_code ?? null, balance: m.balance, exact: exact || Boolean(known?.exact) });
+    };
+    // The code search also looks at names and part numbers: only a real code counts here.
+    for (const m of byCode) if (m.item_code && m.item_code.toLowerCase().includes(code.toLowerCase())) add(m, itemCodeKey(m.item_code) === itemCodeKey(code));
+    for (const m of byName) add(m, normalizeMaterialKey(m.display_name) === normalizeMaterialKey(name));
+    return [...matches.values()].sort((a, b) => Number(b.exact) - Number(a.exact)).slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
+export type StartDeliveryState =
+  | { ok: true; href: string }
+  | { ok: false; error: string; openRequests?: Array<OpenMaterialRequest & { href: string }> };
+
+// "Receive this material" for a material that is already in Inventory: the
+// typed purchase figures go on a request, and its receipt opens. Nothing is
+// added to stock here. The conversion comes from the material, so figures
+// typed for another unit are refused, never converted.
+export async function startExistingMaterialDeliveryAction(input: {
+  materialKey: string;
+  purchaseUnit: string;
+  figures: { quantity: string; unitPrice: string; printedTotal: string; choice: string | null };
+  submissionId: string;
+  createAnother: boolean;
+}): Promise<StartDeliveryState> {
+  const context = await requireOfflineInventoryManage();
+  if (!canStartMaterialReceipt(context)) return { ok: false, error: "You do not have permission to request and receive materials." };
+  try {
+    const key = String(input?.materialKey ?? "");
+    const material = await getOfflineInventoryMaterialByKey(key);
+    if (!material) return { ok: false, error: "Material not found in Inventory. Search for it again." };
+    const open = input.createAnother ? [] : await findOpenRequestsForMaterial(prisma, { key: material.key, name: material.display_name });
+    if (open.length > 0) return openRequestsAnswer(open);
+
+    const f = input.figures;
+    const setup = await getMaterialUnitSetupByKey(material.key);
+    const unit = setup.purchase_unit ?? material.unit;
+    const typed = Boolean(f.quantity.trim() || f.unitPrice.trim() || f.printedTotal.trim());
+    if (typed && unitCompatibility(input.purchaseUnit, unit) === "incompatible") {
+      return { ok: false, error: `"${material.display_name}" is bought in ${unit}, not ${input.purchaseUnit}. Change the purchase unit to ${unit} and check the figures.` };
+    }
+    const purchase = resolvePurchaseCost({ ...f, choice: isAmountChoice(f.choice) ? f.choice : null, conversion: setup.purchase_unit ? String(setup.conversion_quantity) : "" });
+    if (!purchase.ok) return { ok: false, error: purchase.error };
+    if (purchase.cost.quantity === null) return { ok: false, error: "Enter the quantity ordered to receive this material." };
+    if (!UUID.test(input.submissionId)) return { ok: false, error: "This form is out of date. Refresh the page and try again." };
+    const started = await startMaterialDelivery(context, { materialKey: material.key, cost: purchase.cost, submissionId: input.submissionId, createAnother: input.createAnother });
+    if (started.status === "open") return openRequestsAnswer(started.requests);
+    revalidatePath("/store/parts-requests");
+    return { ok: true, href: receiveRequestHref(started.id) };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Could not start the delivery." };
+  }
+}
+
+const openRequestsAnswer = (requests: OpenMaterialRequest[]): StartDeliveryState => ({
+  ok: false,
+  error: "This material already has an open request. Receive that one, or create another only for a separate order.",
+  openRequests: requests.map((r) => ({ ...r, href: receiveRequestHref(r.id) })),
+});
 
 // ── Receive Material ──────────────────────────────────────────────────────────
 
@@ -970,8 +1097,9 @@ export async function searchOfflineInventoryMaterialsAction(
       canViewCosts: canViewCosts(context),
     });
     if (!canViewJobCardPrices(context)) return matches;
-    const defaults = await getDefaultJobCardPrices(prisma, matches.map((m) => m.key));
-    return matches.map((m) => ({ ...m, default_job_card_price: defaults.get(m.key) ?? null }));
+    const keys = matches.map((m) => m.key);
+    const [defaults, known] = await Promise.all([getDefaultJobCardPrices(prisma, keys), getKnownUnitCosts(prisma, keys)]);
+    return matches.map((m) => ({ ...m, default_job_card_price: defaults.get(m.key) ?? null, known_cost: known.get(m.key) ?? null }));
   } catch {
     return [];
   }
@@ -984,9 +1112,10 @@ export async function searchOfflineInventoryMaterialsAction(
 export async function browseInventoryForJobCardAction(query: InventoryPickerQuery): Promise<InventoryPickerPage> {
   const context = await requirePermission("work_orders.manage");
   const showCost = canViewCosts(context);
-  const [{ balanceItems }, defaults] = await Promise.all([
+  const [{ balanceItems }, defaults, estimates] = await Promise.all([
     getOfflineInventoryBalance(),
     canViewJobCardPrices(context) ? getAllDefaultJobCardPrices() : Promise.resolve(null),
+    canViewJobCardPrices(context) ? getAllCostEstimates() : Promise.resolve(null),
   ]);
   const items: InventoryPickerItem[] = balanceItems.map((b) => {
     const status = b.stock_status === "review_required"
@@ -1022,6 +1151,7 @@ export async function browseInventoryForJobCardAction(query: InventoryPickerQuer
         conversion_quantity: b.conversion_quantity,
         item_code: b.item_code,
         ...(defaults ? { default_job_card_price: defaults.get(b.key) ?? null } : {}),
+        ...(estimates ? { known_cost: knownUnitCostOf(b.last_unit_cost, estimates.get(b.key) ?? null) } : {}),
       },
     };
   });
@@ -1041,9 +1171,20 @@ export async function getMaterialPriceFlagsAction(): Promise<MaterialPriceFlags>
   return materialPriceFlags(await requirePermission("work_orders.manage"));
 }
 
-// The current Default Job Card Prices of the materials already on the form
-// (restored drafts, or after a permission change). Empty without the right to
-// see Job Card prices.
+export type JobCardPriceInfo = { known: KnownUnitCost | null; defaultPrice: number | null };
+
+// The known cost and the Default Job Card Price of the materials already on
+// the form (restored drafts, or after a refused save). Empty without the right
+// to see Job Card prices.
+export async function getJobCardPriceInfoAction(keys: string[]): Promise<Record<string, JobCardPriceInfo>> {
+  const context = await requirePermission("work_orders.manage");
+  if (!canViewJobCardPrices(context) || !Array.isArray(keys)) return {};
+  const wanted = keys.slice(0, 50).map(String);
+  const [known, defaults] = await Promise.all([getKnownUnitCosts(prisma, wanted), getDefaultJobCardPrices(prisma, wanted)]);
+  return Object.fromEntries(wanted.map((k) => [k, { known: known.get(k) ?? null, defaultPrice: defaults.get(k) ?? null }]));
+}
+
+// Default prices only.
 export async function getDefaultJobCardPricesAction(keys: string[]): Promise<Record<string, number | null>> {
   const context = await requirePermission("work_orders.manage");
   if (!canViewJobCardPrices(context) || !Array.isArray(keys)) return {};

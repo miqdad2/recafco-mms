@@ -6,6 +6,7 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth/context";
 import { getDefaultPriceHistory, setDefaultJobCardPrice } from "@/lib/backend/material-prices/default-prices";
 import { setMaterialPriceRight } from "@/lib/backend/material-prices/permissions";
+import { saveCostEstimate } from "@/lib/backend/store/cost-estimates";
 import {
   confirmUnitCostCorrection,
   getUnitCostReview,
@@ -81,6 +82,20 @@ export async function getDefaultPriceHistoryAction(key: string) {
 
 export async function getUnitCostReviewAction(key: string) {
   return run("getUnitCostReviewAction", (context) => getUnitCostReview(context, String(key ?? "")));
+}
+
+/** Material without stock: add or correct its estimated unit cost. */
+export async function saveCostEstimateAction(input: { key: string; unitCost: string; expected: number | null; submissionId: string }) {
+  const result = await run("saveCostEstimateAction", (context) =>
+    saveCostEstimate(context, {
+      key: String(input?.key ?? ""),
+      unitCost: input?.unitCost,
+      expected: typeof input?.expected === "number" ? input.expected : null,
+      submissionId: String(input?.submissionId ?? "")
+    })
+  );
+  if (result.ok) revalidatePath("/store/offline-inventory");
+  return result;
 }
 
 export async function previewUnitCostCorrectionAction(input: { key: string; recordId: string; unitCost: string }) {

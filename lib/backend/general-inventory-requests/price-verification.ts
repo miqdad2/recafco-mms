@@ -108,7 +108,8 @@ export async function verifyGeneralInventoryRequestPrices(context: CurrentUserCo
         where: { id: item.id },
         data: {
           // A correction is per purchase unit, so it is also shown that way.
-          ...(corrected ? { unit_price: confirmed, entered_unit_price: confirmed, price_basis: "purchase_unit" } : {}),
+          // A corrected price replaces the order total that was entered with it.
+          ...(corrected ? { unit_price: confirmed, entered_unit_price: confirmed, price_basis: "purchase_unit", printed_total: null, amount_choice: null } : {}),
           authorized_unit_price: confirmed,
           price_authorized_by: context.userId,
           price_authorized_at: now,

@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { requireAssetManage, requirePermission, requireUser } from "@/lib/auth/context";
 import { DefaultPriceConflictError } from "@/lib/backend/material-prices/default-prices";
-import { assertMayPriceMaterialRows, decideLinePrices } from "@/lib/backend/material-prices/job-card-prices";
+import { assertMayPriceMaterialRows, decideLinePrices, KNOWN_COST_MESSAGE } from "@/lib/backend/material-prices/job-card-prices";
 import { PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
 import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
@@ -723,7 +723,7 @@ async function saveJobCardEdit(
       await decideLinePrices(
         tx,
         context,
-        manualEdits.rows.map((r) => ({ newMaterialKey: null, saved: r.id ? oldManualPrice.get(r.id) ?? null : undefined, posted: r.estimated_unit_cost }))
+        manualEdits.rows.map((r) => ({ materialKey: null, saved: r.id ? oldManualPrice.get(r.id) ?? null : undefined, posted: r.estimated_unit_cost }))
       );
       const inventoryApplied = await applyInventoryLineEdits(tx, context, id, inventoryEdits);
       if (!inventoryApplied.ok) {
@@ -831,7 +831,7 @@ async function saveJobCardEdit(
             requiredPartRows.map((row) => {
               const old = oldLine(row);
               return {
-                newMaterialKey: row.inventory_material_key ?? null,
+                materialKey: row.inventory_material_key ?? null,
                 saved: old ? (old.estimated_unit_cost !== null ? Number(old.estimated_unit_cost) : null) : undefined,
                 posted: row.estimated_unit_cost ?? undefined,
               };
@@ -1020,7 +1020,7 @@ export async function saveJobCardEditAction(_prev: JobCardEditState, formData: F
   if (outcome.ok) redirect(outcome.href);
   if (outcome.redirectTo) redirect(outcome.redirectTo);
   const problem = outcome.problem ?? "save-failed";
-  if (problem === PRICE_PERMISSION_CHANGED_MESSAGE) return { error: problem, field: "materials", pricePermissionChanged: true };
+  if (problem === PRICE_PERMISSION_CHANGED_MESSAGE || problem === KNOWN_COST_MESSAGE) return { error: problem, field: "materials", pricePermissionChanged: true };
   const message = resolveToastMessage({ error: problem });
   return { error: message ? [message.title, message.description].filter(Boolean).join(". ") : problem, field: outcome.field ?? null, ...(outcome.defaultPriceConflicts ? { defaultPriceConflicts: outcome.defaultPriceConflicts } : {}) };
 }

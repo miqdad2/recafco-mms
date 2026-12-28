@@ -18,6 +18,7 @@ import { JOB_CARD_ATTACHMENT_CATEGORIES } from "@/lib/files/attachment-constants
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { toKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { canViewEntityFile } from "@/lib/security/file-access";
+import { getKnownUnitCosts } from "@/lib/backend/material-prices/known-costs";
 import { getDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
 import { canViewCosts, hasPermission, materialPriceFlags } from "@/lib/security/permissions";
 import { getPendingClarificationForWorkOrder } from "@/lib/backend/workflows/queries";
@@ -176,9 +177,8 @@ export default async function EditWorkOrderPage({
     const explicit = own.find((m) => isExplicitIssuePrice(m.unit_cost !== null ? Number(m.unit_cost) : null, m.unit_cost_source));
     return explicit?.unit_cost != null ? Number(explicit.unit_cost) : null;
   };
-  const defaultPrices = priceFlags.canView
-    ? await getDefaultJobCardPrices(prisma, requiredLines.flatMap((l) => (l.inventory_material_key ? [l.inventory_material_key] : [])))
-    : new Map<string, number | null>();
+  const lineKeys = priceFlags.canView ? requiredLines.flatMap((l) => (l.inventory_material_key ? [l.inventory_material_key] : [])) : [];
+  const [defaultPrices, knownCosts] = await Promise.all([getDefaultJobCardPrices(prisma, lineKeys), getKnownUnitCosts(prisma, lineKeys)]);
   const inventoryLines = requiredLines
     .filter((l) => l.entry_type !== MANUAL_ENTRY_TYPE)
     .map((l) => {
@@ -194,6 +194,7 @@ export default async function EditWorkOrderPage({
         notes: l.notes ?? "",
         materialKey: l.inventory_material_key,
         defaultPrice: l.inventory_material_key ? defaultPrices.get(l.inventory_material_key) ?? null : null,
+        knownCost: l.inventory_material_key ? knownCosts.get(l.inventory_material_key) ?? null : null,
         ...(priceFlags.canView ? { price: l.estimated_unit_cost !== null ? Number(l.estimated_unit_cost) : null } : {}),
         ...(showCosts ? { actualIssuePrice: explicitIssuePrice(l, f?.part_id ?? null) } : {}),
       };

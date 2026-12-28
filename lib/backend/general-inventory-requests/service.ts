@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 
 import type { CurrentUserContext } from "@/lib/auth/context";
@@ -8,11 +9,13 @@ import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { assertActiveUser } from "@/lib/backend/security/guards";
 import { AppError } from "@/lib/errors/app-error";
+import { resolvePurchaseCost, type PurchaseCost } from "@/lib/materials/purchase-cost";
 import { resolveReceiptCost, type ReceiptAmountChoice } from "@/lib/materials/receipt-amount";
 import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { lockGeneralInventoryRequest } from "@/lib/backend/general-inventory-requests/price-verification";
 import { decideReceiptPrice, requestPriceState, VERIFY_PRICE_FIRST_MESSAGE } from "@/lib/materials/receipt-price";
-import { canEnterMaterialRequestPrice, isManagerRole } from "@/lib/security/permissions";
+import { canConfirmReceiptAmounts, canEnterMaterialRequestPrice, isManagerRole } from "@/lib/security/permissions";
+import { samePrice } from "@/lib/store/default-price";
 import { pricePerPurchaseUnit } from "@/lib/materials/request-pricing";
 import {
   buildBalanceKey,
@@ -20,6 +23,7 @@ import {
   getMaterialUnitSetupByKey,
   getOfflineInventoryBalance,
   getOfflineInventoryMaterialByKey,
+  literalText,
   searchOfflineInventoryMaterials,
   unitSetupFromSettings
 } from "@/lib/store/offline-inventory-data";
@@ -62,6 +66,10 @@ const generalRequestItemSchema = z
     conversionQuantity: z.number().positive("Enter how many stock units are inside 1 purchase unit.").optional(),
     unitPrice: z.number().min(0, "Estimated unit price must be 0 or greater.").optional(),
     priceBasis: z.enum(["purchase_unit", "stock_unit"]).optional(),
+    // The total printed on the purchase document (per purchase unit prices
+    // only) and which amount is right when it differs from quantity × price.
+    printedTotal: z.number().positive("Total amount must be greater than 0.").optional(),
+    amountChoice: z.enum(["printed", "calculated"]).optional(),
     supplier: z.string().trim().optional(),
     remarks: z.string().trim().optional(),
     inventoryMaterialKey: z.string().trim().optional(),
@@ -100,8 +108,11 @@ export type CreateGeneralInventoryRequestInput = z.infer<typeof createGeneralInv
 
 export type ReceiveGeneralInventoryRequestInput = {
   requestId: string;
+  // Goods still to come: a new request for them, unless this is set.
+  closeRemaining?: boolean;
   // invoiceAmount: the line amount printed on the invoice. amountChoice is
-  // required when it differs from quantity × unit price.
+  // required when it differs from the expected amount, and for a quantity
+  // that differs from the order (lib/materials/receipt-amount.ts).
   items: Array<{
     itemId: string;
     receivedQuantity: number;
@@ -133,7 +144,7 @@ export function assertCanReceiveGeneralInventoryRequest(context: CurrentUserCont
   throw new AppError("You do not have permission to receive materials into inventory.", { code: "FORBIDDEN" });
 }
 
-// Add New Material → Save and receive materials: the user must be able to
+// Add New Material → Save & Receive: the user must be able to
 // open Materials Requests, create one and receive it. Each step still checks
 // its own permission.
 export function canStartMaterialReceipt(context: CurrentUserContext): boolean {
@@ -152,6 +163,29 @@ async function nextGeneralInventoryRequestNumber(tx: BackendTransaction): Promis
     update: { current_value: { increment: 1 } }
   });
   return `REC/MAT/GEN/${String(row.current_value).padStart(4, "0")}`;
+}
+
+export type OpenMaterialRequest = { id: string; requestNumber: string | null; quantity: number; unit: string; date: string };
+
+// Requests still waiting for this material, including one written with its
+// plain name before it was in Inventory.
+export async function findOpenRequestsForMaterial(db: typeof prisma | BackendTransaction, material: { key: string; name: string }): Promise<OpenMaterialRequest[]> {
+  const rows = await db.general_inventory_request_items.findMany({
+    where: {
+      request: { status: "Pending" },
+      OR: [{ inventory_material_key: material.key }, { inventory_material_key: null, material_name: { equals: literalText(material.name), mode: "insensitive" } }]
+    },
+    orderBy: { created_at: "desc" },
+    take: 5,
+    select: { quantity_requested: true, unit: true, request: { select: { id: true, request_number: true, created_at: true } } }
+  });
+  return rows.map((r) => ({
+    id: r.request.id,
+    requestNumber: r.request.request_number,
+    quantity: Number(r.quantity_requested),
+    unit: r.unit,
+    date: r.request.created_at.toISOString()
+  }));
 }
 
 export type MaterialsRequestInventoryMatch = {
@@ -242,9 +276,22 @@ function sameUnit(a: string, b: string) {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
+export class OpenRequestExistsError extends AppError {
+  readonly requests: OpenMaterialRequest[];
+  constructor(requests: OpenMaterialRequest[]) {
+    super("This material already has an open request.", { code: "CONFLICT" });
+    this.requests = requests;
+    this.name = "OpenRequestExistsError";
+  }
+}
+
 export async function createGeneralInventoryRequest(
   context: CurrentUserContext,
-  input: CreateGeneralInventoryRequestInput
+  input: CreateGeneralInventoryRequestInput,
+  // submissionId: the same save sent twice returns the first request.
+  // refuseIfOpen: checked under the material's lock, so two saves at the same
+  // moment cannot both create a request.
+  options: { submissionId?: string; refuseIfOpen?: { key: string; name: string } } = {}
 ) {
   assertCanCreateGeneralInventoryRequest(context);
 
@@ -256,7 +303,7 @@ export async function createGeneralInventoryRequest(
   // A posted price is never dropped quietly: the whole request is refused
   // unless the requester may price requests at the moment it is saved
   // (checked in the transaction below).
-  const hasPrices = input.items.some((item) => item.unitPrice !== undefined);
+  const hasPrices = input.items.some((item) => item.unitPrice !== undefined || item.printedTotal !== undefined);
 
   // Existing-vs-new is decided here, not by the form: a posted material key
   // counts only if it still resolves to an Offline Inventory material, and
@@ -295,6 +342,8 @@ export async function createGeneralInventoryRequest(
       const priced = item.unitPrice !== undefined && item.priceBasis !== undefined;
       // One unit: the two bases are the same thing.
       const basis = priced ? (unitsDiffer ? item.priceBasis! : "purchase_unit") : null;
+      const quantity = Math.round(item.quantity * 100) / 100;
+      const order = item.printedTotal === undefined ? null : orderFigures(item, quantity, conversion, basis);
       // quantity_requested/unit = the purchase side (what Receive expects,
       // 2 decimals); request_quantity/request_unit = the calculated stock
       // side. unit_price stays per purchase unit — Receive and the
@@ -304,11 +353,13 @@ export async function createGeneralInventoryRequest(
       return {
         material_name: existing?.display_name ?? item.materialName,
         description: item.description || null,
-        quantity_requested: Math.round(item.quantity * 100) / 100,
+        quantity_requested: quantity,
         unit: unitsDiffer ? purchaseUnit : stockUnit,
-        unit_price: priced ? pricePerPurchaseUnit(item.unitPrice!, basis!, conversion ?? 1) : null,
-        entered_unit_price: priced ? item.unitPrice! : null,
-        price_basis: basis,
+        unit_price: order ? order.unitPrice : priced ? pricePerPurchaseUnit(item.unitPrice!, basis!, conversion ?? 1) : null,
+        entered_unit_price: order ? order.unitPrice : priced ? item.unitPrice! : null,
+        price_basis: order ? "purchase_unit" : basis,
+        printed_total: order?.printedTotal ?? null,
+        amount_choice: order?.choice ?? null,
         supplier: item.supplier || null,
         remarks: item.remarks || null,
         inventory_unit: unitsDiffer ? stockUnit : null,
@@ -323,6 +374,20 @@ export async function createGeneralInventoryRequest(
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
     if (hasPrices && !(await hasPriceRightNow(tx, context, "request"))) throw new PricePermissionChangedError();
+    if (options.refuseIfOpen) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`material-request:${options.refuseIfOpen.key}`}, 0))`;
+    if (options.submissionId) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`material-request:${options.submissionId}`}, 0))`;
+      const saved = await tx.general_inventory_requests.findUnique({
+        where: { client_submission_id: options.submissionId },
+        select: { id: true, request_number: true, status: true, requested_by_id: true }
+      });
+      if (saved && saved.requested_by_id !== context.userId) throw new AppError("This form was already used. Refresh and try again.", { code: "CONFLICT" });
+      if (saved) return { ...saved, replayed: true };
+    }
+    if (options.refuseIfOpen) {
+      const open = await findOpenRequestsForMaterial(tx, options.refuseIfOpen);
+      if (open.length > 0) throw new OpenRequestExistsError(open);
+    }
     const authorizedAt = new Date();
     const requestNumber = await nextGeneralInventoryRequestNumber(tx);
 
@@ -335,7 +400,8 @@ export async function createGeneralInventoryRequest(
         location: input.location || null,
         requested_by_id: context.userId,
         requested_by_name: requester?.full_name ?? null,
-        status: "Pending"
+        status: "Pending",
+        client_submission_id: options.submissionId ?? null
       },
       select: { id: true, request_number: true, status: true }
     });
@@ -350,10 +416,10 @@ export async function createGeneralInventoryRequest(
       }))
     });
 
-    return request;
+    return { ...request, replayed: false };
   });
 
-  await emitRealtimeEvent({
+  if (!result.replayed) await emitRealtimeEvent({
     eventType: REALTIME_EVENTS.MATERIALS_REQUEST_CREATED,
     entityType: "general_inventory_request",
     entityId: result.id,
@@ -361,6 +427,33 @@ export async function createGeneralInventoryRequest(
   });
 
   return { id: result.id, requestNumber: result.request_number, status: result.status };
+}
+
+/** The order total of a line when it is not simply quantity × unit price; null otherwise. */
+export function requestOrderTotal(item: { printed_total: unknown; amount_choice: string | null }): number | null {
+  return item.amount_choice === "printed" && item.printed_total != null ? Number(item.printed_total) : null;
+}
+
+// Quantity, unit price and printed total of one request line. Without a unit
+// price, the price per unit follows from the total (3 decimals, for display);
+// the cost is always taken from the total itself.
+function orderFigures(
+  item: { materialName: string; unitPrice?: number; printedTotal?: number; amountChoice?: "printed" | "calculated" },
+  quantity: number,
+  conversion: number | null,
+  basis: string | null
+): { unitPrice: number; printedTotal: number; choice: "printed" | "calculated" } {
+  if (basis === "stock_unit") throw new AppError(`${item.materialName}: enter the unit price per purchase unit to use a total amount.`, { code: "BAD_REQUEST" });
+  const figures = resolvePurchaseCost({
+    quantity: String(quantity),
+    unitPrice: item.unitPrice === undefined ? "" : String(item.unitPrice),
+    printedTotal: String(item.printedTotal),
+    choice: item.amountChoice ?? null,
+    conversion: conversion === null ? "" : String(conversion)
+  });
+  if (!figures.ok) throw new AppError(`${item.materialName}: ${figures.error}`, { code: "BAD_REQUEST" });
+  const { unitPrice, printedTotal, choice } = figures.cost;
+  return { unitPrice: unitPrice ?? Math.round((printedTotal! / quantity) * 1000) / 1000, printedTotal: printedTotal!, choice: choice! };
 }
 
 export async function receiveGeneralInventoryRequest(
@@ -414,9 +507,15 @@ export async function receiveGeneralInventoryRequest(
       throw new AppError("All items on this request must be received together.", { code: "BAD_REQUEST" });
     }
 
-    const mayEdit = (hasPostedPrice || hasPostedAmount) && (await hasPriceRightNow(tx, context, "receipt"));
-    if (hasPostedAmount && !mayEdit) throw new PricePermissionChangedError();
+    const mayEdit = hasPostedPrice && (await hasPriceRightNow(tx, context, "receipt"));
+    // The amount of a delivery is copied from its invoice, so the right to
+    // price requests is enough. Either check re-reads the live permissions.
+    const mayConfirmAmounts =
+      canConfirmReceiptAmounts(context) &&
+      ((await hasPriceRightNow(tx, context, "request")) || (await hasPriceRightNow(tx, context, "receipt")));
+    if (hasPostedAmount && !mayConfirmAmounts) throw new PricePermissionChangedError();
     const now = new Date();
+    const remaining: Array<{ item: (typeof request.items)[number]; quantity: number; amount: number | null }> = [];
     for (const row of input.items) {
       const item = itemById.get(row.itemId)!;
 
@@ -460,18 +559,30 @@ export async function receiveGeneralInventoryRequest(
         throw new PricePermissionChangedError();
       }
       const actualUnitPrice = decision.price;
-      // An invoice line amount that differs from quantity × price is used only
-      // when the receiver confirmed it; the unit cost is then the confirmed
-      // total ÷ stock quantity, so the two stay consistent.
+      const orderedQuantity = Number(item.quantity_requested);
+      // The order total counts only at the order's own price.
+      const orderTotal = decision.source === "request" ? requestOrderTotal(item) : null;
+      // An invoice line amount that differs from the expected amount is used
+      // only when the receiver confirmed it; the unit cost is then the
+      // confirmed total ÷ stock quantity, so the two stay consistent. A
+      // receiver who may not see or enter amounts cannot confirm one: the
+      // request's verified price is used for what arrived, as before.
       const cost = resolveReceiptCost({
         receivedQuantity: row.receivedQuantity,
         conversion: conversionQty,
         unitPrice: actualUnitPrice,
+        order: { quantity: orderedQuantity, total: orderTotal },
         invoiceAmount: row.invoiceAmount,
-        choice: row.amountChoice
+        choice: row.amountChoice,
+        confirmPartial: mayConfirmAmounts
       });
       if (!cost.ok) throw new AppError(`${item.material_name}: ${cost.error}`, { code: "BAD_REQUEST" });
       const { unitCost: movementUnitCost, totalCost } = cost;
+      const stillToCome = Math.round((orderedQuantity - row.receivedQuantity) * 100) / 100;
+      if (stillToCome > 0) {
+        const left = orderTotal !== null && totalCost !== null ? Math.round((orderTotal - totalCost) * 1000) / 1000 : null;
+        remaining.push({ item, quantity: stillToCome, amount: left !== null && left > 0 ? left : null });
+      }
 
       const movement = await tx.offline_inventory_movements.create({
         data: {
@@ -515,13 +626,15 @@ export async function receiveGeneralInventoryRequest(
             action: "general_inventory_request.receipt_amount_confirmed",
             entity_type: "general_inventory_request",
             entity_id: request.id,
-            summary: `${choice === "invoice" ? "Invoice amount" : "Calculated amount"} ${(choice === "invoice" ? invoice : calculated).toFixed(3)} KWD confirmed for ${item.material_name} (${request.request_number ?? request.id})`,
+            summary: `${choice === "invoice" ? "Invoice amount" : "Calculated amount"} ${(choice === "invoice" ? invoice! : calculated).toFixed(3)} KWD confirmed for ${item.material_name} (${request.request_number ?? request.id})`,
             metadata: {
               item_id: item.id,
               movement_id: movement.id,
               material: item.material_name,
               received_quantity: row.receivedQuantity,
               unit: item.unit,
+              ordered_quantity: orderedQuantity,
+              order_total: orderTotal,
               unit_price: actualUnitPrice,
               calculated_amount: calculated,
               invoice_amount: invoice,
@@ -552,7 +665,27 @@ export async function receiveGeneralInventoryRequest(
       select: { id: true, request_number: true, status: true }
     });
 
-    return updated;
+    const followUp = remaining.length > 0 && !input.closeRemaining ? await createRemainingRequest(tx, context, request, remaining) : null;
+    if (remaining.length > 0) {
+      await tx.audit_logs.create({
+        data: {
+          actor_id: context.userId,
+          action: followUp ? "general_inventory_request.remaining_requested" : "general_inventory_request.remaining_closed",
+          entity_type: "general_inventory_request",
+          entity_id: request.id,
+          summary: followUp
+            ? `Partial delivery of ${request.request_number ?? request.id}: the rest is on ${followUp.request_number}`
+            : `Partial delivery of ${request.request_number ?? request.id}: nothing more is coming`,
+          metadata: {
+            follow_up_request_id: followUp?.id ?? null,
+            follow_up_request_number: followUp?.request_number ?? null,
+            remaining: remaining.map((r) => ({ item_id: r.item.id, material: r.item.material_name, quantity: r.quantity, unit: r.item.unit, amount: r.amount }))
+          }
+        }
+      });
+    }
+
+    return { ...updated, followUp };
   });
 
   await Promise.all([
@@ -571,4 +704,98 @@ export async function receiveGeneralInventoryRequest(
   ]);
 
   return result;
+}
+
+// A request is completed by its first receipt (its status has no "partly
+// received", and the earlier builds rely on that). What is still to come goes
+// on a new request in the same transaction, with the same material, units and
+// verified price, and the part of the confirmed order total that is left.
+async function createRemainingRequest(
+  tx: BackendTransaction,
+  context: CurrentUserContext,
+  request: Prisma.general_inventory_requestsGetPayload<{ include: { items: true } }>,
+  remaining: Array<{ item: Prisma.general_inventory_request_itemsGetPayload<object>; quantity: number; amount: number | null }>
+) {
+  const created = await tx.general_inventory_requests.create({
+    data: {
+      request_number: await nextGeneralInventoryRequestNumber(tx),
+      purpose: request.purpose,
+      remarks: [`Remaining delivery of ${request.request_number ?? "an earlier request"}.`, request.remarks].filter(Boolean).join(" "),
+      department: request.department,
+      location: request.location,
+      requested_by_id: request.requested_by_id ?? context.userId,
+      requested_by_name: request.requested_by_name ?? context.profile.full_name,
+      status: "Pending"
+    },
+    select: { id: true, request_number: true }
+  });
+  await tx.general_inventory_request_items.createMany({
+    data: remaining.map(({ item, quantity, amount }) => {
+      // A price changed at receipt was for that delivery; the order's stays.
+      const verified = item.unit_price !== null && item.authorized_unit_price !== null && samePrice(Number(item.unit_price), Number(item.authorized_unit_price));
+      return {
+        request_id: created.id,
+        material_name: item.material_name,
+        description: item.description,
+        quantity_requested: quantity,
+        unit: item.unit,
+        unit_price: item.unit_price,
+        entered_unit_price: item.entered_unit_price,
+        price_basis: item.price_basis,
+        supplier: item.supplier,
+        remarks: item.remarks,
+        inventory_unit: item.inventory_unit,
+        conversion_quantity: item.conversion_quantity,
+        inventory_material_key: item.inventory_material_key,
+        inventory_part_id: item.inventory_part_id,
+        request_unit: item.request_unit,
+        request_quantity: Math.round(quantity * Number(item.conversion_quantity ?? 1) * 10000) / 10000,
+        ...(amount !== null ? { printed_total: amount, amount_choice: "printed" } : {}),
+        ...(verified
+          ? { authorized_unit_price: item.authorized_unit_price, price_authorized_by: item.price_authorized_by, price_authorized_at: item.price_authorized_at }
+          : {})
+      };
+    })
+  });
+  return created;
+}
+
+/**
+ * Save & Receive: the request a delivery of one Inventory material is received
+ * on, with the purchase document's figures already on it. Posts no stock.
+ */
+export async function startMaterialDelivery(
+  context: CurrentUserContext,
+  input: { materialKey: string; cost: PurchaseCost; submissionId: string; createAnother?: boolean }
+): Promise<{ status: "created"; id: string } | { status: "open"; requests: OpenMaterialRequest[] }> {
+  if (!canStartMaterialReceipt(context)) throw new AppError("You do not have permission to request and receive materials.", { code: "FORBIDDEN" });
+  const material = await getOfflineInventoryMaterialByKey(input.materialKey);
+  if (!material) throw new AppError("Material not found in Inventory.", { code: "NOT_FOUND" });
+  const { quantity, unitPrice, printedTotal, choice } = input.cost;
+  if (quantity === null) throw new AppError("Enter the quantity ordered.", { code: "BAD_REQUEST" });
+  try {
+    const request = await createGeneralInventoryRequest(
+      context,
+      {
+        purpose: `Purchase of ${material.display_name}`,
+        items: [
+          {
+            materialName: material.display_name,
+            quantity,
+            // Replaced by the material's own unit setup.
+            purchaseUnit: material.unit,
+            unit: material.unit,
+            inventoryMaterialKey: material.key,
+            ...(unitPrice !== null ? { unitPrice, priceBasis: "purchase_unit" as const } : {}),
+            ...(printedTotal !== null ? { printedTotal, amountChoice: choice ?? undefined } : {})
+          }
+        ]
+      },
+      { submissionId: input.submissionId, refuseIfOpen: input.createAnother ? undefined : { key: material.key, name: material.display_name } }
+    );
+    return { status: "created", id: request.id };
+  } catch (error) {
+    if (error instanceof OpenRequestExistsError) return { status: "open", requests: error.requests };
+    throw error;
+  }
 }

@@ -175,7 +175,8 @@ export async function receiveGeneralInventoryRequestAction(formData: FormData): 
 
   let targetPath = `/store/parts-requests?genPreview=${requestId}`;
   try {
-    await receiveGeneralInventoryRequest(context, { requestId, items });
+    const result = await receiveGeneralInventoryRequest(context, { requestId, items, closeRemaining: formData.get("close_remaining") === "1" });
+    if (result.followUp) targetPath += `&rest=${result.followUp.id}`;
     revalidatePath("/store/parts-requests");
   } catch (error) {
     if (error instanceof PricePermissionChangedError) return { error: error.message };

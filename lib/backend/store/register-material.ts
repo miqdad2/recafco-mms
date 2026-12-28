@@ -4,6 +4,9 @@ import { Prisma } from "@prisma/client";
 
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
+import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { insertAddMaterialEstimate } from "@/lib/backend/store/cost-estimates";
+import type { PurchaseCost } from "@/lib/materials/purchase-cost";
 import type { CurrentUserContext } from "@/lib/auth/context";
 import { AppError } from "@/lib/errors/app-error";
 import { normalizeMaterialKey } from "@/lib/materials/normalize-material";
@@ -99,9 +102,13 @@ export type RegisterMaterialInput = {
   totalCost: number | null;
   movementDate: Date;
   createdBy: string;
+  // Purchase figures entered with the material: saved as its estimated cost,
+  // never on the zero-quantity registration row.
+  estimate?: { context: CurrentUserContext; submissionId: string; cost: PurchaseCost };
 };
 
-export type RegisterMaterialResult = { ok: true; movementId: string; key: string } | { ok: false; existing: ExistingMaterial };
+// movementId null: this form was already saved (sent twice); nothing new.
+export type RegisterMaterialResult = { ok: true; movementId: string | null; key: string } | { ok: false; existing: ExistingMaterial };
 
 async function findByItemCode(db: BackendTransaction, itemCode: string): Promise<ExistingMatch | null> {
   const rows = await db.inventory_material_settings.findMany({
@@ -152,8 +159,13 @@ export async function registerNewMaterial(input: RegisterMaterialInput): Promise
   try {
     return await withBackendTransaction(input.createdBy, async (tx) => {
       if (input.openingQuantity > 0) await requireOpeningStockRightNow(tx, input.createdBy);
+      if (input.estimate && !(await hasPriceRightNow(tx, input.estimate.context, "inventory_cost"))) throw new PricePermissionChangedError();
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
       const existing = (await findByName(tx, input.name, input.stockUnit)) ?? (itemCode ? await findByItemCode(tx, itemCode) : null);
+      if (existing && input.estimate) {
+        const sent = await tx.inventory_cost_estimates.findUnique({ where: { client_submission_id: input.estimate.submissionId } });
+        if (sent && sent.material_key === existing.key && sent.entered_by === input.createdBy) return { ok: true as const, movementId: null, key: existing.key };
+      }
       if (existing) return { ok: false as const, existing: { ...existing, ...(await readStock(tx, existing)) } };
 
       const created = await tx.offline_inventory_movements.create({
@@ -177,7 +189,7 @@ export async function registerNewMaterial(input: RegisterMaterialInput): Promise
       });
 
       // A settings row only when something in it was entered.
-      if (itemCode || input.minimumStock !== null || input.reorderQuantity !== null || input.purchaseUnit !== null) {
+      if (itemCode || input.minimumStock !== null || input.reorderQuantity !== null || input.purchaseUnit !== null || input.estimate) {
         await upsertInventoryMaterialSettings(
           {
             partId: null,
@@ -192,6 +204,18 @@ export async function registerNewMaterial(input: RegisterMaterialInput): Promise
           },
           tx
         );
+      }
+      if (input.estimate) {
+        await insertAddMaterialEstimate(tx, {
+          submissionId: input.estimate.submissionId,
+          key,
+          name: input.name,
+          unit: input.stockUnit,
+          purchaseUnit: input.purchaseUnit,
+          conversion: input.conversionQuantity,
+          cost: input.estimate.cost,
+          enteredBy: input.createdBy
+        });
       }
       return { ok: true as const, movementId: created.id, key };
     });

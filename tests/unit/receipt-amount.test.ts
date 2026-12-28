@@ -26,7 +26,7 @@ describe("Receipt amount against the invoice", () => {
       const r = resolveReceiptCost({ ...line, choice: "invoice" });
       assert.ok(r.ok);
       assert.equal(r.totalCost, line.invoiceAmount);
-      assert.equal(r.unitCost, line.invoiceAmount / line.receivedQuantity);
+      assert.equal(r.unitCost?.toFixed(6), (line.invoiceAmount / line.receivedQuantity).toFixed(6));
       assert.equal(r.confirmed?.choice, "invoice");
     }
   });

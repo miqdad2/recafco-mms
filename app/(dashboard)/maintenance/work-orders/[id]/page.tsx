@@ -40,7 +40,10 @@ import { getPendingClarificationForWorkOrder } from "@/lib/backend/workflows/que
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { canEnterMaterialRequestPrice, canViewCosts as canViewCostsForContext, hasPermission } from "@/lib/security/permissions";
 import { getJobCardCostSummary } from "@/lib/work-orders/job-card-cost-summary";
-import { ESTIMATE_NOT_ENTERED, MATERIAL_PRICE_STATUS_LABEL, MISSING_MATERIAL_COST_WARNING } from "@/lib/work-orders/material-cost-rules";
+import { getKnownUnitCosts } from "@/lib/backend/material-prices/known-costs";
+import { knownCostLabel } from "@/lib/store/known-cost";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
+import { ESTIMATE_NOT_ENTERED, MATERIAL_PRICE_STATUS_LABEL, materialLineTotal, MISSING_MATERIAL_COST_WARNING } from "@/lib/work-orders/material-cost-rules";
 import { canViewEntityFile } from "@/lib/security/file-access";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete, summarizeMaterialAvailability } from "@/lib/work-orders/material-fulfillment";
@@ -450,7 +453,14 @@ export default async function WorkOrderDetailPage({
     canViewCosts && wo.work_order_required_parts.length > 0 ? await getJobCardCostSummary(context, wo.id, materialFulfillment) : null;
   const manualCostById = new Map((materialCostSummary?.manualLines ?? []).map((m) => [m.id, m]));
   const kwd = (v: number) => `${v.toFixed(3)} KWD`;
-  const materialCostNote = (rowId: string, unit: string, estimate: unknown) => {
+  // A line without its own price follows the material's known cost until it is
+  // issued. Not on a closed Job Card: its costs are fixed and only for cost viewers.
+  const knownCosts =
+    canSeeEstimates && wo.status !== "Closed"
+      ? await getKnownUnitCosts(prisma, wo.work_order_required_parts.flatMap((r) => (r.estimated_unit_cost === null && r.inventory_material_key ? [r.inventory_material_key] : [])))
+      : null;
+  const materialCostNote = (rowId: string, unit: string, estimate: unknown, quantity: number, materialKey: string | null) => {
+    const known = materialKey ? knownCosts?.get(materialKey) ?? null : null;
     const est = estimate !== null && estimate !== undefined ? Number(estimate) : null;
     const inventoryLine = materialCostSummary?.materialLineById.get(rowId);
     const manualLine = manualCostById.get(rowId);
@@ -461,7 +471,11 @@ export default async function WorkOrderDetailPage({
     return (
       <div className="mt-0.5 space-y-0.5 text-[11px]">
         {canSeeEstimates ? (
-          <p className="text-[#6B7280]">Job Card price: {est !== null ? `${kwd(est)} / ${unit}` : ESTIMATE_NOT_ENTERED}</p>
+          <p className="text-[#6B7280]">
+            {est === null && known
+              ? `${knownCostLabel(known)}: ${formatUnitCost(known.unitCost)} KWD / ${unit} · ${kwd(materialLineTotal(quantity, known.unitCost) ?? 0)}`
+              : `Job Card price: ${est !== null ? `${formatUnitCost(est)} KWD / ${unit}` : ESTIMATE_NOT_ENTERED}`}
+          </p>
         ) : null}
         {materialCostSummary && status && status !== "not_issued" ? (
           <p className={status === "missing" ? "font-semibold text-red-700" : "text-[#4B5563]"}>
@@ -1626,7 +1640,7 @@ export default async function WorkOrderDetailPage({
                             <p className="font-semibold text-[#111827]">{row.description}</p>
                             <p className="text-xs text-[#9CA3AF]">-</p>
                             {row.notes ? <p className="text-xs text-[#6B7280]">{row.notes}</p> : null}
-                            {materialCostNote(row.id, row.unit_of_measure, row.estimated_unit_cost)}
+                            {materialCostNote(row.id, row.unit_of_measure, row.estimated_unit_cost, Number(row.quantity_required), null)}
                           </div>,
                           `${Number(row.quantity_required)} ${row.unit_of_measure}`,
                           "—",
@@ -1662,7 +1676,7 @@ export default async function WorkOrderDetailPage({
                         <div key="mat">
                           <p className="font-semibold text-[#111827]">{row.description}</p>
                           <p className="text-xs text-[#9CA3AF]">{row.part_number ?? "-"}</p>
-                          {materialCostNote(row.id, unit, row.estimated_unit_cost)}
+                          {materialCostNote(row.id, unit, row.estimated_unit_cost, requiredQty, issuedQty > 0 ? null : row.inventory_material_key)}
                         </div>,
                         `${requiredQty} ${unit}`,
                         `${issuedQty} ${unit}`,

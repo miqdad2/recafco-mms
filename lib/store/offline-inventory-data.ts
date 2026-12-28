@@ -6,6 +6,7 @@ import type { Prisma } from "@prisma/client";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { prisma } from "@/lib/db/prisma";
 import { requireUser, type CurrentUserContext } from "@/lib/auth/context";
+import type { KnownUnitCost } from "@/lib/store/known-cost";
 import type { StockCostCorrection } from "@/lib/work-orders/closed-card-stock-price";
 import { normalizeMaterialKey } from "@/lib/materials/normalize-material";
 import {
@@ -810,6 +811,9 @@ export type OfflineInventorySearchMatch = {
   // Default Job Card Price (KWD per `unit`), added by the Job Card actions
   // only for viewers of Job Card prices; null = none saved.
   default_job_card_price?: number | null;
+  // What a Job Card line of this material starts with (lib/store/known-cost.ts);
+  // same visibility as above.
+  known_cost?: KnownUnitCost | null;
 };
 
 // Settings-row identity → the same Prisma where-clause shape every

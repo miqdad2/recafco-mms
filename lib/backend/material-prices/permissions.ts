@@ -108,8 +108,8 @@ export async function assertMayTypeIssuePrice(tx: BackendTransaction, context: C
 
 /** Refuses a price change the user may no longer make; the caller's transaction rolls back completely. */
 export class PricePermissionChangedError extends AppError {
-  constructor() {
-    super(PRICE_PERMISSION_CHANGED_MESSAGE, { code: "FORBIDDEN" });
+  constructor(message: string = PRICE_PERMISSION_CHANGED_MESSAGE) {
+    super(message, { code: "FORBIDDEN" });
     this.name = "PricePermissionChangedError";
   }
 }

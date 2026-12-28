@@ -123,13 +123,13 @@ export async function applyInventoryLineEdits(
     materialKey: l.inventory_material_key,
   }));
   // The server decides every line's price: posted (when allowed), the saved
-  // one, or the default of a newly added material. A line the plan refuses as
+  // one, or the known cost of a newly added material. A line the plan refuses as
   // unknown is passed through unchanged.
-  const savedPrice = new Map(existing.map((e) => [e.id, e.estimatedUnitCost]));
+  const savedLine = new Map(existing.map((e) => [e.id, e]));
   const prices = await decideLinePrices(
     tx,
     context,
-    parsed.rows.map((r) => ({ newMaterialKey: r.id ? null : r.materialKey, saved: r.id ? savedPrice.get(r.id) ?? null : undefined, posted: r.price }))
+    parsed.rows.map((r) => ({ materialKey: r.id ? savedLine.get(r.id)?.materialKey ?? null : r.materialKey, saved: r.id ? savedLine.get(r.id)?.estimatedUnitCost ?? null : undefined, posted: r.price }))
   );
   const rows = parsed.rows.map((r, i) => ({ ...r, price: r.id && r.price === undefined ? undefined : prices[i] }));
   const result = planInventoryLineEdits(existing, rows, { openRequestNumber: openRequest ? openRequest.parts_request_number ?? "" : null });

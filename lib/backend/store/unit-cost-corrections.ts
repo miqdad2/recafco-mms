@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import type { CurrentUserContext } from "@/lib/auth/context";
 import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/shared/transaction";
+import { getCostEstimateHistory, type CostEstimateHistoryRow } from "@/lib/backend/store/cost-estimates";
 import { lockMaterial, movementWhere, parseMaterialKey } from "@/lib/backend/store/material-master";
 import { prisma } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors/app-error";
@@ -59,6 +60,8 @@ export type UnitCostReview = {
   /** Records whose cost can be corrected or added, newest first. Empty = no stock received yet. */
   records: StockCostRecord[];
   history: UnitCostHistoryRow[];
+  /** Estimates entered before any stock was received, newest first. */
+  estimates: CostEstimateHistoryRow[];
 };
 
 export type UnitCostJob = {
@@ -133,6 +136,7 @@ export async function getUnitCostReview(context: CurrentUserContext, key: string
     orderBy: { corrected_at: "desc" },
     take: 20,
   });
+  const estimates = await getCostEstimateHistory(prisma, m.canonicalKey);
   const people = await prisma.profiles.findMany({ where: { id: { in: [...new Set(history.map((h) => h.corrected_by))] } }, select: { id: true, full_name: true } });
   const lastUnitCost = num(m.source?.unit_cost);
   return {
@@ -167,6 +171,7 @@ export async function getUnitCostReview(context: CurrentUserContext, key: string
       by: people.find((p) => p.id === h.corrected_by)?.full_name ?? "Unknown",
       at: h.corrected_at.toISOString(),
     })),
+    estimates,
   };
 }
 

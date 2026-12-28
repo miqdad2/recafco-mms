@@ -1,10 +1,14 @@
+import { exactLineTotal, exactUnitCost, proportionalTotal } from "@/lib/materials/purchase-cost";
 import { formatKwd, round3 } from "@/lib/materials/request-pricing";
 
-// The invoice line amount at receipt. A supplier's printed line amount can
-// differ from quantity × unit price (624 LITER × 1.154 = 720.096, invoiced
-// as 720.000). The receipt form shows that difference and the receiver picks
-// the correct amount against the invoice; nothing is corrected silently.
-// Client-safe: the form previews with the same rule the server saves with.
+// The amount of a received line. Client-safe: the form previews with the same
+// rule the server saves with.
+//
+// The expected amount is the confirmed order total for a full delivery, its
+// share for a partial one, else quantity x unit price. The amount printed on
+// the delivery's invoice can differ: the receiver then picks the correct one.
+// A partial delivery always needs that confirmation, because the order total
+// is not the amount of what arrived.
 
 export type ReceiptAmountChoice = "invoice" | "calculated";
 
@@ -19,52 +23,69 @@ export type ReceiptCostInput = {
   conversion: number | null;
   // KWD per purchase unit; null = no price known.
   unitPrice: number | null;
+  // The confirmed total of the whole order, when it is not quantity x price.
+  order?: { quantity: number; total: number | null };
   // The line amount printed on the invoice; undefined = not entered.
   invoiceAmount?: number;
   choice?: ReceiptAmountChoice;
+  // Ask for a confirmation when the quantity differs from the order.
+  confirmPartial?: boolean;
 };
 
 export type ReceiptCost =
   | {
       ok: true;
-      // Per stock unit (stored with 6 decimals) and the line total (3).
+      // Per stock unit (6 decimals) and the line total (3).
       unitCost: number | null;
       totalCost: number | null;
-      // Set only when the two amounts differed and the receiver chose one.
-      confirmed: { calculated: number; invoice: number; difference: number; choice: ReceiptAmountChoice } | null;
+      // Set when the receiver chose or confirmed an amount.
+      confirmed: { calculated: number; invoice: number | null; difference: number; choice: ReceiptAmountChoice } | null;
     }
   | { ok: false; error: string };
 
 export function calculatedLineAmount(receivedQuantity: number, unitPrice: number): number {
-  return round3(receivedQuantity * unitPrice);
+  return exactLineTotal(receivedQuantity, unitPrice);
+}
+
+/** The amount these goods should cost by the order; null = no price known. */
+export function expectedLineAmount(input: Pick<ReceiptCostInput, "receivedQuantity" | "unitPrice" | "order">): number | null {
+  const { receivedQuantity, unitPrice, order } = input;
+  if (unitPrice === null) return null;
+  if (!order || order.total === null) return calculatedLineAmount(receivedQuantity, unitPrice);
+  return receivedQuantity === order.quantity ? order.total : proportionalTotal(order.total, receivedQuantity, order.quantity);
 }
 
 export function resolveReceiptCost(input: ReceiptCostInput): ReceiptCost {
-  const { receivedQuantity, unitPrice, invoiceAmount, choice } = input;
-  const conversion = input.conversion ?? 1;
-  const stockQuantity = receivedQuantity * conversion;
-  const fromPrice = {
+  const { receivedQuantity, conversion, unitPrice, order, invoiceAmount, choice } = input;
+  if (invoiceAmount !== undefined && (!Number.isFinite(invoiceAmount) || invoiceAmount < 0)) return { ok: false, error: "Invoice line amount must be 0 or greater." };
+  const expected = expectedLineAmount(input);
+  if (expected === null) {
+    if (invoiceAmount !== undefined) return { ok: false, error: "Enter the unit price as well as the invoice line amount." };
+    return { ok: true, unitCost: null, totalCost: null, confirmed: null };
+  }
+  const byOrder = {
     ok: true as const,
-    unitCost: unitPrice === null ? null : unitPrice / conversion,
-    totalCost: unitPrice === null ? null : receivedQuantity * unitPrice,
-    confirmed: null
+    unitCost: order && order.total !== null ? exactUnitCost(order.total, order.quantity, conversion) : exactUnitCost(unitPrice!, 1, conversion),
+    totalCost: expected
   };
-  if (invoiceAmount === undefined) return fromPrice;
-  if (!Number.isFinite(invoiceAmount) || invoiceAmount < 0) return { ok: false, error: "Invoice line amount must be 0 or greater." };
-  if (unitPrice === null) return { ok: false, error: "Enter the unit price as well as the invoice line amount." };
+  const partial = Boolean(input.confirmPartial && order && order.quantity !== receivedQuantity);
+
+  if (invoiceAmount === undefined) {
+    if (partial && choice !== "calculated") {
+      return { ok: false, error: `The quantity received differs from the order. Confirm the amount for ${receivedQuantity}: ${formatKwd(expected)} KWD, or enter the amount on this delivery's invoice.` };
+    }
+    return { ...byOrder, confirmed: partial ? { calculated: expected, invoice: null, difference: 0, choice: "calculated" } : null };
+  }
 
   const invoice = round3(invoiceAmount);
-  const calculated = calculatedLineAmount(receivedQuantity, unitPrice);
-  const difference = round3(invoice - calculated);
-  if (difference === 0) return fromPrice;
+  const difference = round3(invoice - expected);
+  if (difference === 0) return { ...byOrder, confirmed: partial ? { calculated: expected, invoice, difference, choice: "invoice" } : null };
   if (!choice) {
     return {
       ok: false,
-      error: `Invoice line amount ${formatKwd(invoice)} KWD is different from quantity × unit price ${formatKwd(calculated)} KWD. Check the invoice and choose the correct amount.`
+      error: `Invoice line amount ${formatKwd(invoice)} KWD is different from the expected amount ${formatKwd(expected)} KWD. Check the invoice and choose the correct amount.`
     };
   }
-  const confirmed = { calculated, invoice, difference, choice };
-  return choice === "calculated"
-    ? { ...fromPrice, confirmed }
-    : { ok: true, unitCost: invoice / stockQuantity, totalCost: invoice, confirmed };
+  const confirmed = { calculated: expected, invoice, difference, choice };
+  return choice === "calculated" ? { ...byOrder, confirmed } : { ok: true, unitCost: exactUnitCost(invoice, receivedQuantity, conversion), totalCost: invoice, confirmed };
 }

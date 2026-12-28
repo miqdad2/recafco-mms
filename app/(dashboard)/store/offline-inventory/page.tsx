@@ -5,7 +5,8 @@ import { StoreBalanceView } from "@/components/store/store-balance-view";
 import { prisma } from "@/lib/db/prisma";
 import { canStartMaterialReceipt } from "@/lib/backend/general-inventory-requests/service";
 import { getAllDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
-import { canCorrectInventoryCosts, canEditIssuePrices, canEditJobCardIssuePrices, canViewCosts as canViewCostsPermission, materialPriceFlags } from "@/lib/security/permissions";
+import { getAllCostEstimates } from "@/lib/backend/store/cost-estimates";
+import { canCorrectInventoryCosts, canEditIssuePrices, canEditJobCardIssuePrices, canSeeInventoryCosts, canViewCosts as canViewCostsPermission, materialPriceFlags } from "@/lib/security/permissions";
 import { canEditMaterialMaster } from "@/lib/backend/store/material-master";
 import { countPendingVerification } from "@/lib/backend/store/opening-stock-verification";
 import {
@@ -75,16 +76,17 @@ export default async function StoreBalancePage({
   // StoreBalanceView alone would still leak the real numbers to the
   // browser. balanceItemsForClient is the exact BalanceItem[] shape
   // StoreBalanceView expects either way — just with the four cost fields
-  // zeroed out when they must not leave the server.
-  const visibleItems = canViewCosts
-    ? balanceItems
-    : balanceItems.map((item) => ({
-        ...item,
-        last_unit_cost: null,
-        stock_value: 0,
-        received_value: 0,
-        issued_value: 0,
-      }));
+  // zeroed out when they must not leave the server. Data Entry and the
+  // Manager keep each material's unit cost and stock value (canSeeInventoryCosts);
+  // received / issued values and totals stay with cost viewers.
+  const canSeeCosts = canSeeInventoryCosts(context);
+  const estimates = canSeeCosts ? await getAllCostEstimates() : null;
+  const visibleItems = balanceItems.map((item) => ({
+    ...item,
+    estimated_unit_cost: estimates?.get(item.key) ?? null,
+    ...(canSeeCosts ? {} : { last_unit_cost: null, stock_value: 0 }),
+    ...(canViewCosts ? {} : { received_value: 0, issued_value: 0 }),
+  }));
   // Default Job Card Price: sent only to viewers of Job Card prices.
   const priceFlags = materialPriceFlags(context);
   const defaultPrices = priceFlags.canView ? await getAllDefaultJobCardPrices() : null;
@@ -143,6 +145,7 @@ export default async function StoreBalancePage({
         canEditMaterial={canEditMaterialMaster(context)}
         canViewCosts={canViewCosts}
         priceFlags={priceFlags}
+        canSeeInventoryCosts={canSeeCosts}
         canCorrectUnitCost={canCorrectInventoryCosts(context)}
         issuePriceFlags={{ canSetPrice: canEditIssuePrices(context), canSetJobCardPrice: canEditJobCardIssuePrices(context) }}
         totalStockValue={canViewCosts ? totalStockValue : 0}

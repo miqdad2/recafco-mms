@@ -2,8 +2,8 @@
 
 | Problem | Use |
 |---|---|
-| Only Correct Unit Cost / Add Missing Cost fails | 1. Corrections-off build |
-| The release as a whole fails | 2. Patched `0618d53` build |
+| Only entering costs fails (Correct Unit Cost, Add Cost, purchase cost on Add New Material) | 1. Corrections-off build |
+| The release as a whole fails | 2. Patched previous build (`519f4c4`) |
 | Neither build can run | 3. SQL rollback, only with separate approval |
 
 **Not suitable for routine recovery:** plain `0618d53` (or `cf457ef`), and the SQL rollback. The plain builds do not read the correction history: once a unit cost has been corrected, closed Job Card totals change.
@@ -14,7 +14,7 @@ Builds 1 and 2 change no data and need no script, before or after. In tests on d
 
 Prepare builds 1 and 2, each in its own folder with its own `.env`:
 
-1. Start from a clean copy of the source: this release for build 1, `0618d53` for build 2.
+1. Start from a clean copy of the source: this release for build 1, `519f4c4` for build 2. That is `0618d53` with the Next.js security update; do not build plain `0618d53`, which has the older Next.js.
 2. `git apply --check <patch>`, then `git apply <patch>`.
 3. `npm ci`, `npx prisma generate`, `npm run build`.
 
@@ -24,7 +24,9 @@ To go back, switch MMS to that folder. Keep the database as it is: do not undo m
 
 This release with `fallback-corrections-off.patch`.
 
-- Nobody can correct or add a unit cost, Super Admin included. A form that is already open cannot save (see the staff instruction below).
+- Nobody can correct or add a unit cost or an estimate, Super Admin included. Add New Material shows no Unit price and Total amount; registering at zero and Save & Receive with a quantity still work.
+- Inventory Control still shows Inventory Unit Cost, Stock Value and estimates already entered, without Add Cost.
+- A form that is already open cannot save (see the staff instruction below).
 - Everything else stays: price switches, Default Job Card Price, Verify Price, and corrections already made.
 - Material Details does not show the Inventory Unit Cost card, so the cost history is temporarily hidden, not deleted. Every correction stays in the database and in effect, and the history shows again when the release is back.
 - Admin Settings still shows the "Correct inventory unit costs" switch, but it has no effect.
@@ -41,9 +43,9 @@ Give this to the Manager, Data Entry and Super Admin right after switching to th
 
 Do not tell staff that nothing was saved unless the current cost and history confirm it. The "temporarily unavailable" message does not show whether an earlier Save Cost succeeded.
 
-## 2. Patched `0618d53` build (wider fallback)
+## 2. Patched previous build (wider fallback)
 
-The previous version with `fallback-0618d53.patch`, so that it still reads the correction history. It needs the upgraded database.
+`519f4c4` with `fallback-0618d53.patch`, so that it still reads the correction history. It needs the upgraded database.
 
 **It removes these features while it runs:**
 
@@ -51,6 +53,10 @@ The previous version with `fallback-0618d53.patch`, so that it still reads the c
 - **Default Job Card Price.** New Job Cards are not filled with it. Saved defaults are kept.
 - **Verify Price.** A pending request can be received at a price nobody has verified.
 - **Correct Unit Cost and Add Missing Cost.** Corrections already made stay in effect.
+- **The simplified Add New Material form, estimates and Inventory Unit Cost for Data Entry.** Estimates are kept for the return.
+- **Super Admin-only opening stock.** The Manager and Data Entry can add and import opening stock again. Tell them not to.
+- **Order totals and the rest of a partial delivery.** The previous version uses quantity × unit price, not the confirmed printed total, and closes the request without a new one for the rest.
+- **Prices with more than 3 decimals on open Job Cards.** An estimate such as 1.153846 shows as 1.154, and saving a price change in Edit Job Card can store 1.154. Closed cards are not affected.
 
 ### Staff instruction: pending priced requests
 

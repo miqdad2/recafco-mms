@@ -6,7 +6,14 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, ArrowLeft, ChevronDown, Loader2 } from "lucide-react";
 
-import { addNewMaterialAction, type OfflineMovementState } from "@/app/actions/offline-inventory";
+import {
+  addNewMaterialAction,
+  findExistingMaterialsAction,
+  startExistingMaterialDeliveryAction,
+  type ExistingMaterialMatch,
+  type OfflineMovementState,
+  type StartDeliveryState,
+} from "@/app/actions/offline-inventory";
 import {
   MATERIAL_CATEGORIES,
   ADD_NEW_CATEGORY_VALUE,
@@ -17,28 +24,30 @@ import { GENERAL_INVENTORY_UNIT_OPTIONS, CUSTOM_UNIT_VALUE, DEFAULT_UNIT } from 
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
 import { ITEM_CODE_MAX_LENGTH } from "@/lib/store/material-master-import";
 import { cn } from "@/lib/utils";
-import { unitPairKey, unitsLookReversed } from "@/lib/materials/request-pricing";
+import { formatKwd, unitPairKey, unitsLookReversed } from "@/lib/materials/request-pricing";
+import { resolvePurchaseCost, type AmountChoice } from "@/lib/materials/purchase-cost";
+import { priceUnitLabel } from "@/lib/store/stock-unit-label";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 
-// Add New Material: the one place a material's unit setup is defined
-// (Materials Requests only read it).
+// Add New Material: one short form, the same in the popup and on its own page.
 //
-// - Always visible: Material Name, Item Code, Category, Part Number, Unit
-//   Setup and how stock starts. Everything else is under More details.
-// - The default save only registers the material with balance 0. "Add opening
-//   stock" is for physical stock already in store that was never recorded; its
-//   fields exist only while it is chosen, and addNewMaterialAction ignores a
-//   quantity posted without it.
-// - A new delivery is never opening stock. "Save and receive materials" saves
-//   the material and opens a Materials Request with it selected; the receipt
-//   follows there.
-// - Stock Unit (posted as inventory_unit) is the Purchase Unit until the user
-//   says otherwise; then it is an explicit choice that starts blank. The
-//   preview always reads 1 [Purchase Unit] = [Conversion] [Stock Unit].
-// - Item Code, Part Number and SS Rec. Code are three separate values.
+// - Always visible: Item Code, Material Name, Category, Purchase Unit and the
+//   three figures of the purchase document. Everything else is under More
+//   details. While the name or code is typed, materials already in Inventory
+//   are offered, so nothing is added twice.
+// - Save Material registers the material with balance 0; a cost is saved as
+//   Estimated. Save & Receive also puts the figures on a Materials Request and
+//   opens its receipt, where the counted quantity is confirmed.
+// - The total is quantity x unit price until the user types the printed one.
+//   When the two differ, the user chooses; nothing is overwritten.
+// - Stock Unit (posted as inventory_unit) is the Purchase Unit unless "Use a
+//   different stock unit" is ticked; then it is a choice that starts blank.
+// - Opening stock (Super Admin) is stock already in store that was never
+//   recorded: separate fields, never together with purchase figures.
 //
 // All calculation here is a preview; the server recalculates every figure.
 
-export const ADD_MATERIAL_SUBTITLE = "Register a material once. Receive deliveries separately.";
+export const ADD_MATERIAL_SUBTITLE = "Register a material once, then receive its deliveries.";
 
 const INVENTORY_HREF = "/store/offline-inventory";
 const sectionTitle = "text-sm font-black text-[#111827]";
@@ -62,18 +71,22 @@ function fmtQty(n: number): string {
   return Number.isFinite(n) ? String(Number(n.toFixed(3))) : "0";
 }
 
-const receiveHref = (key: string) => `/store/parts-requests?newRequest=1&type=general&material=${encodeURIComponent(key)}`;
+const FIGURE_FIELD = { quantity: "nm-order-qty", unitPrice: "nm-unit-price", printedTotal: "nm-order-total", conversion: "nm-conversion-qty" } as const;
 
 export function AddNewMaterialForm({
   modalMode = false,
   canViewCosts = false,
+  canEnterCost = false,
   canReceive = false,
   canAddOpeningStock = false,
   categories,
   onOpenExisting,
 }: {
   modalMode?: boolean;
+  // Cost of opening stock (Super Admin).
   canViewCosts?: boolean;
+  // Unit price and total of the purchase (canCorrectInventoryCosts).
+  canEnterCost?: boolean;
   // May create a Materials Request and receive it (canStartMaterialReceipt).
   canReceive?: boolean;
   // Super Admin only; the server decides again on every save.
@@ -114,6 +127,20 @@ export function AddNewMaterialForm({
   // Set by "Keep as entered" on the reversed-units panel, for that exact pair.
   const [unitsConfirmedKey, setUnitsConfirmedKey] = useState<string | null>(null);
 
+  const [orderQty, setOrderQty] = useState("");
+  const [unitPrice, setUnitPrice] = useState("");
+  // null = follow quantity x unit price; text = typed from the document.
+  const [typedTotal, setTypedTotal] = useState<string | null>(null);
+  // The chosen amount, valid only for the exact figures it was chosen for.
+  const [choice, setChoice] = useState<{ for: string; value: AmountChoice } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  // One id per form: a save sent twice is saved once.
+  const [submissionId] = useState(() => crypto.randomUUID());
+
+  const [matches, setMatches] = useState<ExistingMaterialMatch[]>([]);
+  const [delivery, setDelivery] = useState<{ key: string; result: Extract<StartDeliveryState, { ok: false }> } | null>(null);
+  const [startingKey, setStartingKey] = useState<string | null>(null);
+
   const [openingStockOn, setOpeningStockOn] = useState(false);
   const [purchaseQty, setPurchaseQty] = useState("");
   const [purchaseUnitCost, setPurchaseUnitCost] = useState("");
@@ -121,7 +148,7 @@ export function AddNewMaterialForm({
   const [moreOpen, setMoreOpen] = useState(false);
   const [minimumStock, setMinimumStock] = useState("");
   const [reorderQty, setReorderQty] = useState("");
-  const moreFilled = [text.location, minimumStock, reorderQty, text.ssRecCode, text.remarks].filter((v) => v.trim() !== "").length;
+  const moreFilled = [text.partNumber, text.location, minimumStock, reorderQty, text.ssRecCode, text.remarks].filter((v) => v.trim() !== "").length;
 
   const purchaseUnitName = purchaseUnit === CUSTOM_UNIT_VALUE ? customPurchaseUnit.trim() : purchaseUnit;
   // "" while a different stock unit is required but not chosen yet.
@@ -155,14 +182,40 @@ export function AddNewMaterialForm({
   const conversionFactor = conversionNum > 0 ? conversionNum : 1;
   const purchaseUnitCostNum = purchaseUnitCost.trim() ? Number(purchaseUnitCost) : null;
 
+  const figuresKey = `${orderQty}|${unitPrice}|${typedTotal ?? ""}`;
+  const chosen = choice?.for === figuresKey ? choice.value : null;
+  const figures = resolvePurchaseCost({
+    quantity: orderQty,
+    unitPrice,
+    printedTotal: typedTotal ?? "",
+    choice: chosen,
+    conversion: useConversion ? conversionQty : ""
+  });
+  const autoTotal = figures.ok ? figures.cost.calculatedTotal : figures.amounts?.calculated ?? null;
+  const amounts =
+    !figures.ok && figures.amounts
+      ? figures.amounts
+      : figures.ok && figures.cost.calculatedTotal !== null && figures.cost.printedTotal !== null && figures.cost.calculatedTotal !== figures.cost.printedTotal
+        ? { calculated: figures.cost.calculatedTotal, printed: figures.cost.printedTotal }
+        : null;
+  // "KWD per litre"
+  const priceUnit = purchaseUnitName ? priceUnitLabel(purchaseUnitName) : "unit";
+  const stockPriceUnit = stockUnitName ? priceUnitLabel(stockUnitName) : "stock unit";
+  const shownProblem = problem ?? (state?.ok === false ? state.error : null);
+
+  function showProblem(message: string, fieldId?: string) {
+    setProblem(message);
+    const target = fieldId ? document.getElementById(fieldId) : null;
+    if (target) target.focus();
+    else requestAnimationFrame(() => errorRef.current?.focus());
+  }
+
   useEffect(() => {
     sending.current = false;
     if (state?.ok) {
       const params = new URLSearchParams({ success: "material-added" });
       if (state.category) params.set("category", state.category);
-      router.push(
-        state.receiveNext && state.materialKey ? `${receiveHref(state.materialKey)}&${params}` : `${INVENTORY_HREF}?${params}`
-      );
+      router.push(state.receiveHref ?? `${INVENTORY_HREF}?${params}`);
     } else if (state) {
       errorRef.current?.scrollIntoView({ block: "center" });
       errorRef.current?.focus({ preventScroll: true });
@@ -170,15 +223,73 @@ export function AddNewMaterialForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
+  // Materials already in Inventory with this code or name, while typing.
+  const searchSeq = useRef(0);
+  const { name: typedName, itemCode: typedCode } = text;
+  useEffect(() => {
+    const mine = ++searchSeq.current;
+    const timer = setTimeout(async () => {
+      if (typedName.trim().length < 2 && typedCode.trim().length < 2) {
+        setMatches([]);
+        return;
+      }
+      try {
+        const found = await findExistingMaterialsAction({ name: typedName, itemCode: typedCode });
+        if (mine === searchSeq.current) setMatches(found);
+      } catch {
+        // The server checks again when the material is saved.
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [typedName, typedCode]);
+
+  // An existing material: put the typed figures on a request and open its receipt.
+  async function receiveExisting(key: string, createAnother = false) {
+    if (startingKey || busy) return;
+    setStartingKey(key);
+    setProblem(null);
+    try {
+      const result = await startExistingMaterialDeliveryAction({
+        materialKey: key,
+        purchaseUnit: purchaseUnitName,
+        figures: { quantity: orderQty, unitPrice, printedTotal: typedTotal ?? "", choice: chosen },
+        submissionId,
+        createAnother,
+      });
+      if (result.ok) {
+        router.push(result.href);
+        return; // stays locked until the next page opens
+      }
+      setDelivery({ key, result });
+    } catch {
+      setDelivery({ key, result: { ok: false, error: "Could not reach the server. Try again: nothing is created twice." } });
+    }
+    setStartingKey(null);
+  }
+
   // Sent by hand instead of <form action>, which would clear the entries when
   // the server refuses the save.
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (sending.current || busy || reversedBlocked) return;
+    if (sending.current || busy || reversedBlocked || startingKey) return;
+    const button = (e.nativeEvent as SubmitEvent).submitter;
+    const receive = button instanceof HTMLButtonElement && button.value === "receive";
+    if (!openingStockOn) {
+      if (receive && !orderQty.trim()) return showProblem("Enter the quantity ordered to use Save & Receive.", "nm-order-qty");
+      if (!figures.ok) {
+        // The two totals are already shown with their question: go there.
+        if (figures.field === "choice") {
+          setProblem(null);
+          document.querySelector<HTMLInputElement>("#nm-amounts input")?.focus();
+          return;
+        }
+        return showProblem(figures.error, FIGURE_FIELD[figures.field]);
+      }
+    }
+    setProblem(null);
     sending.current = true;
     const data = new FormData(e.currentTarget);
-    const button = (e.nativeEvent as SubmitEvent).submitter;
-    if (button instanceof HTMLButtonElement && button.value === "receive") data.set("after_save", "receive");
+    if (receive) data.set("after_save", "receive");
     startTransition(() => formAction(data));
   }
 
@@ -192,7 +303,44 @@ export function AddNewMaterialForm({
     </Link>
   );
 
-  const existing = state?.ok === false ? state.existing : undefined;
+  const existing = problem === null && state?.ok === false ? state.existing : undefined;
+
+  const existingActions = (key: string) => (
+    <>
+      {onOpenExisting ? (
+        <button type="button" onClick={() => onOpenExisting(key)} className={secondaryBtn}>
+          Open existing material
+        </button>
+      ) : (
+        <Link href={`${INVENTORY_HREF}?material=${encodeURIComponent(key)}`} className={secondaryBtn}>
+          Open existing material
+        </Link>
+      )}
+      {canReceive && !openingStockOn && (
+        <button type="button" onClick={() => receiveExisting(key)} disabled={startingKey !== null} className={secondaryBtn}>
+          {startingKey === key ? "Opening…" : "Receive this material"}
+        </button>
+      )}
+    </>
+  );
+  const deliveryNote = (key: string) =>
+    delivery?.key === key && (
+      <div role="alert" className="mt-2 text-sm text-[#111827]">
+        <p className="font-semibold text-[#B91C1C]">{delivery.result.error}</p>
+        {delivery.result.openRequests && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {delivery.result.openRequests.map((r) => (
+              <Link key={r.id} href={r.href} className={secondaryBtn}>
+                Receive {r.requestNumber ?? "open request"} ({fmtQty(r.quantity)} {r.unit})
+              </Link>
+            ))}
+            <button type="button" onClick={() => receiveExisting(key, true)} disabled={startingKey !== null} className={secondaryBtn}>
+              Create another
+            </button>
+          </div>
+        )}
+      </div>
+    );
 
   const formEl = (
     <form
@@ -206,7 +354,7 @@ export function AddNewMaterialForm({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
-        {state?.ok === false && (
+        {shownProblem && (
           <div
             ref={errorRef}
             tabIndex={-1}
@@ -215,7 +363,7 @@ export function AddNewMaterialForm({
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             <div className="min-w-0">
-              <p className="font-semibold">{state.error}</p>
+              <p className="font-semibold">{shownProblem}</p>
               {existing && (
                 <>
                   <p className="mt-1 text-[#111827]">
@@ -228,31 +376,16 @@ export function AddNewMaterialForm({
                     <>
                       <p className="mt-1">Nothing was saved. Use the existing material.</p>
                       <div className="mt-2 flex flex-wrap gap-2">
-                        {onOpenExisting ? (
-                          <button type="button" onClick={() => onOpenExisting(existing.key)} className={secondaryBtn}>
-                            Open existing material
-                          </button>
-                        ) : (
-                          <Link href={`${INVENTORY_HREF}?material=${encodeURIComponent(existing.key)}`} className={secondaryBtn}>
-                            Open existing material
-                          </Link>
-                        )}
-                        {canReceive && (
-                          <Link href={receiveHref(existing.key)} className={secondaryBtn}>
-                            Receive this material
-                          </Link>
-                        )}
+                        {existingActions(existing.key)}
                         {existing.canAddOpeningStock && (
                           <Link href={`${INVENTORY_HREF}/opening-stock?material=${encodeURIComponent(existing.key)}`} className={secondaryBtn}>
                             Add opening stock
                           </Link>
                         )}
                       </div>
-                      {(canReceive || existing.canAddOpeningStock) && (
-                        <p className="mt-2 text-xs text-[#4B5563]">
-                          {canReceive && "Use Receive for a new delivery."}
-                          {existing.canAddOpeningStock && " Opening stock is only for stock already in store that was never recorded."}
-                        </p>
+                      {deliveryNote(existing.key)}
+                      {existing.canAddOpeningStock && (
+                        <p className="mt-2 text-xs text-[#4B5563]">Opening stock is only for stock already in store that was never recorded.</p>
                       )}
                     </>
                   )}
@@ -263,15 +396,37 @@ export function AddNewMaterialForm({
         )}
 
         <section aria-label="Material" className="grid gap-x-4 gap-y-3 sm:grid-cols-6">
-          <div className="sm:col-span-4">
-            <label htmlFor="nm-name" className={lbl}>Material Name {star}</label>
-            <input id="nm-name" type="text" name="manual_material_name" required placeholder="e.g. Hydraulic Hose 12 mm" className={field} {...bind("name")} />
-          </div>
+          <input type="hidden" name="submission_id" value={submissionId} />
           <div className="sm:col-span-2">
             <label htmlFor="nm-item-code" className={lbl}>Item Code {optional}</label>
             <input id="nm-item-code" type="text" name="item_code" maxLength={ITEM_CODE_MAX_LENGTH} autoComplete="off" className={cn(field, "font-mono")} {...bind("itemCode")} />
           </div>
           <div className="sm:col-span-4">
+            <label htmlFor="nm-name" className={lbl}>Material Name {star}</label>
+            <input id="nm-name" type="text" name="manual_material_name" required autoComplete="off" placeholder="e.g. Hydraulic Hose 12 mm" className={field} {...bind("name")} />
+          </div>
+
+          {matches.length > 0 && !existing && (
+            <div data-existing-matches className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 sm:col-span-6">
+              <p className="text-sm font-bold text-amber-900">Already in Inventory</p>
+              <ul className="mt-1 divide-y divide-amber-200">
+                {matches.map((m) => (
+                  <li key={m.key} className="py-2 last:pb-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="min-w-0 flex-1 basis-48 text-sm text-[#111827] [overflow-wrap:anywhere]">
+                        <strong>{m.name}</strong>
+                        {m.itemCode ? ` · ${m.itemCode}` : ""} · {fmtQty(m.balance)} {m.unit}
+                      </p>
+                      {existingActions(m.key)}
+                    </div>
+                    {deliveryNote(m.key)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="sm:col-span-3">
             <label htmlFor="nm-category" className={lbl}>Category {star}</label>
             <select id="nm-category" name="category" value={category} onChange={(e) => setCategory(e.target.value)} required className={field} disabled={busy}>
               {(categories ?? MATERIAL_CATEGORIES).map((c) => (
@@ -296,67 +451,96 @@ export function AddNewMaterialForm({
               </div>
             )}
           </div>
-          <div className="sm:col-span-2">
-            <label htmlFor="nm-partnum" className={lbl}>Part Number {optional}</label>
-            <input id="nm-partnum" type="text" name="manual_part_number" className={field} {...bind("partNumber")} />
-          </div>
-        </section>
-
-        <section aria-labelledby="nm-units-title" className="border-t border-[#E5E7EB] pt-4">
-          <h3 id="nm-units-title" className={sectionTitle}>Unit Setup</h3>
-          <div className="mt-2 grid items-start gap-x-4 gap-y-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="nm-purchase-unit" className={lbl}>Purchase Unit {star}</label>
-              <select id="nm-purchase-unit" name="purchase_unit" value={purchaseUnit} onChange={(e) => setPurchaseUnit(e.target.value)} required className={field} disabled={busy}>
-                {unitOptionList().map((u) => (
-                  <option key={u} value={u}>{unitLabel(u)}</option>
-                ))}
-              </select>
-              {purchaseUnit === CUSTOM_UNIT_VALUE && (
-                <input
-                  type="text"
-                  name="custom_purchase_unit"
-                  value={customPurchaseUnit}
-                  onChange={(e) => setCustomPurchaseUnit(e.target.value)}
-                  required
-                  placeholder="e.g. BARREL"
-                  aria-label="Custom purchase unit"
-                  className={cn(field, "mt-1.5")}
-                  disabled={busy}
-                />
-              )}
-            </div>
-            {useConversion ? (
-              <div>
-                <label htmlFor="nm-inventory-unit" className={lbl}>Stock Unit {star}</label>
-                <select id="nm-inventory-unit" name="inventory_unit" value={inventoryUnit} onChange={(e) => setInventoryUnit(e.target.value)} required className={field} disabled={busy}>
-                  <option value="" disabled>Select stock unit</option>
-                  {unitOptionList().map((u) => (
-                    <option key={u} value={u}>{unitLabel(u)}</option>
-                  ))}
-                </select>
-                {inventoryUnit === CUSTOM_UNIT_VALUE && (
-                  <input
-                    type="text"
-                    name="custom_inventory_unit"
-                    value={customInventoryUnit}
-                    onChange={(e) => setCustomInventoryUnit(e.target.value)}
-                    required
-                    placeholder="e.g. LITER"
-                    aria-label="Custom stock unit"
-                    className={cn(field, "mt-1.5")}
-                    disabled={busy}
-                  />
-                )}
-              </div>
-            ) : (
-              <p className="self-end text-sm text-[#4B5563] sm:pb-2">
-                Stock Unit: <span className="font-semibold text-[#111827]">same as purchase unit{purchaseUnitName ? ` (${purchaseUnitName})` : ""}</span>
-              </p>
+          <div className="sm:col-span-3">
+            <label htmlFor="nm-purchase-unit" className={lbl}>Purchase Unit {star}</label>
+            <select id="nm-purchase-unit" name="purchase_unit" value={purchaseUnit} onChange={(e) => setPurchaseUnit(e.target.value)} required className={field} disabled={busy}>
+              {unitOptionList().map((u) => (
+                <option key={u} value={u}>{unitLabel(u)}</option>
+              ))}
+            </select>
+            {purchaseUnit === CUSTOM_UNIT_VALUE && (
+              <input
+                type="text"
+                name="custom_purchase_unit"
+                value={customPurchaseUnit}
+                onChange={(e) => setCustomPurchaseUnit(e.target.value)}
+                required
+                placeholder="e.g. BARREL"
+                aria-label="Custom purchase unit"
+                className={cn(field, "mt-1.5")}
+                disabled={busy}
+              />
             )}
           </div>
 
-          <label className="mt-2 flex min-h-[44px] items-center gap-2 text-sm font-semibold text-[#111827] sm:min-h-[32px]">
+          {/* The purchase document's figures. Not while opening stock is chosen. */}
+          {!openingStockOn && (
+            <>
+              <div className={canEnterCost ? "sm:col-span-2" : "sm:col-span-3"}>
+                <label htmlFor="nm-order-qty" className={lbl}>Quantity ordered ({priceUnit})</label>
+                <input id="nm-order-qty" type="text" name="order_quantity" inputMode="decimal" autoComplete="off" value={orderQty} onChange={(e) => setOrderQty(e.target.value)} className={cn(field, "tabular-nums")} disabled={busy} />
+              </div>
+              {canEnterCost && (
+                <>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="nm-unit-price" className={lbl}>Unit price (KWD per {priceUnit})</label>
+                    <input id="nm-unit-price" type="text" name="order_unit_price" inputMode="decimal" autoComplete="off" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} className={cn(field, "tabular-nums")} disabled={busy} />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label htmlFor="nm-order-total" className={lbl}>Total amount (KWD)</label>
+                    <input
+                      id="nm-order-total"
+                      type="text"
+                      // Posted only when typed; otherwise the server calculates it.
+                      name={typedTotal !== null ? "order_total" : undefined}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      value={typedTotal ?? (autoTotal !== null ? autoTotal.toFixed(3) : "")}
+                      // Emptied = calculate it again.
+                      onChange={(e) => setTypedTotal(e.target.value === "" ? null : e.target.value)}
+                      className={cn(field, "tabular-nums")}
+                      disabled={busy}
+                    />
+                  </div>
+                </>
+              )}
+              {canEnterCost && amounts && (
+                <fieldset id="nm-amounts" data-amounts-differ disabled={busy} className="rounded-md border border-amber-400 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 sm:col-span-6">
+                  <legend className="sr-only">Correct total amount</legend>
+                  <p className="font-bold">The amounts differ. Which one is correct?</p>
+                  <div className="flex flex-wrap gap-x-6">
+                    {(
+                      [
+                        ["printed", `Printed total: ${formatKwd(amounts.printed)} KWD`],
+                        ["calculated", `Quantity × unit price: ${formatKwd(amounts.calculated)} KWD`],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <label key={value} className="flex min-h-[44px] items-center gap-2 font-semibold sm:min-h-[36px]">
+                        <input
+                          type="radio"
+                          name="amount_choice"
+                          value={value}
+                          checked={chosen === value}
+                          onChange={() => setChoice({ for: figuresKey, value })}
+                          className="h-4 w-4 accent-[#ED1C24]"
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
+              {canEnterCost && figures.ok && figures.cost.unitCost !== null && (
+                <p data-unit-cost-preview className="text-sm text-[#4B5563] sm:col-span-6">
+                  Estimated cost: <strong className="tabular-nums text-[#111827]">{formatUnitCost(figures.cost.unitCost)} KWD per {stockPriceUnit}</strong>
+                </p>
+              )}
+            </>
+          )}
+        </section>
+
+        <section aria-label="Stock unit">
+          <label className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-[#111827] sm:min-h-[32px]">
             <input
               type="checkbox"
               name="use_conversion"
@@ -365,7 +549,7 @@ export function AddNewMaterialForm({
               className="h-4 w-4 shrink-0 accent-[#ED1C24]"
               disabled={busy}
             />
-            We buy and issue it in different units
+            Use a different stock unit
           </label>
 
           {useConversion && (
@@ -396,6 +580,28 @@ export function AddNewMaterialForm({
                 </div>
               )}
               <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+                <div className="w-full sm:w-56">
+                  <label htmlFor="nm-inventory-unit" className={lbl}>Stock Unit {star}</label>
+                  <select id="nm-inventory-unit" name="inventory_unit" value={inventoryUnit} onChange={(e) => setInventoryUnit(e.target.value)} required className={field} disabled={busy}>
+                    <option value="" disabled>Select stock unit</option>
+                    {unitOptionList().map((u) => (
+                      <option key={u} value={u}>{unitLabel(u)}</option>
+                    ))}
+                  </select>
+                  {inventoryUnit === CUSTOM_UNIT_VALUE && (
+                    <input
+                      type="text"
+                      name="custom_inventory_unit"
+                      value={customInventoryUnit}
+                      onChange={(e) => setCustomInventoryUnit(e.target.value)}
+                      required
+                      placeholder="e.g. LITER"
+                      aria-label="Custom stock unit"
+                      className={cn(field, "mt-1.5")}
+                      disabled={busy}
+                    />
+                  )}
+                </div>
                 <div>
                   <label htmlFor="nm-conversion-qty" className={lbl}>
                     {stockUnitText} in 1 {purchaseUnitText} {star}
@@ -423,8 +629,7 @@ export function AddNewMaterialForm({
               </div>
               {sameUnitChosen ? (
                 <p className="mt-2 text-xs font-semibold text-[#B91C1C]">
-                  The stock unit is the same as the purchase unit. Choose another stock unit, or untick “We buy and issue it in
-                  different units”.
+                  The stock unit is the same as the purchase unit. Choose another one, or untick “Use a different stock unit”.
                 </p>
               ) : (
                 <p className="mt-2 text-xs text-[#4B5563]">Example: 1 barrel = 200 litres. Stock is counted and issued in the stock unit.</p>
@@ -439,10 +644,10 @@ export function AddNewMaterialForm({
           )}
         </section>
 
+        {(canAddOpeningStock || openingStockOn) && (
         <section className="border-t border-[#E5E7EB] pt-4">
           {/* Stays while chosen even if the right was just removed, so the user
               switches to Register only and nothing changes on its own. */}
-          {canAddOpeningStock || openingStockOn ? (
             <fieldset disabled={busy}>
               <legend className={cn(sectionTitle, "float-left mb-2 w-full")}>Starting stock</legend>
               <div className="clear-both grid gap-2 sm:grid-cols-2">
@@ -474,14 +679,6 @@ export function AddNewMaterialForm({
                 ))}
               </div>
             </fieldset>
-          ) : (
-            <>
-              <h3 className={sectionTitle}>Starting stock</h3>
-              <p className="mt-1 text-sm text-[#4B5563]">
-                The material is registered at zero.{canReceive && " For a delivery, use Save and receive materials."}
-              </p>
-            </>
-          )}
 
           {/* Only while chosen: a register-only save posts no quantity or cost. */}
           {openingStockOn && (
@@ -537,6 +734,7 @@ export function AddNewMaterialForm({
             </div>
           )}
         </section>
+        )}
 
         <section className="border-t border-[#E5E7EB] pt-2">
           <button
@@ -549,12 +747,16 @@ export function AddNewMaterialForm({
             <ChevronDown className={cn("h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none", moreOpen && "rotate-180")} aria-hidden />
             More details
             <span className="text-xs font-normal text-[#4B5563]">
-              {moreFilled > 0 ? `${moreFilled} entered` : "Location, stock alerts, SS Rec. Code, remarks"}
+              {moreFilled > 0 ? `${moreFilled} entered` : "Part Number, SS Rec. Code, Location, stock alerts, remarks"}
             </span>
           </button>
           {/* Kept in the form while closed, so entered values are still saved. */}
           <div id="nm-more" hidden={!moreOpen} className="pb-1 pt-1">
             <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="nm-partnum" className={lbl}>Part Number</label>
+                <input id="nm-partnum" type="text" name="manual_part_number" className={field} {...bind("partNumber")} />
+              </div>
               <div>
                 <label htmlFor="nm-location" className={lbl}>Location / Bin</label>
                 <input id="nm-location" type="text" name="location" placeholder="e.g. Shelf A3, Store Room 2" className={field} {...bind("location")} />
@@ -593,7 +795,7 @@ export function AddNewMaterialForm({
                   disabled={busy}
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label htmlFor="nm-remarks" className={lbl}>Remarks</label>
                 <textarea id="nm-remarks" name="remarks" rows={2} className={cn(inp, "resize-none")} {...bind("remarks")} />
               </div>
@@ -614,8 +816,8 @@ export function AddNewMaterialForm({
           {busy ? "Saving…" : openingStockOn ? "Save with Opening Stock" : "Save Material"}
         </button>
         {canReceive && !openingStockOn && (
-          <button type="submit" value="receive" disabled={busy || reversedBlocked} className={cn(secondaryBtn, "order-last w-full sm:order-none sm:w-auto")}>
-            Save and receive materials
+          <button type="submit" value="receive" disabled={busy || reversedBlocked} className={cn(secondaryBtn, "flex-1 border-[#ED1C24] text-[#ED1C24] sm:flex-none")}>
+            Save &amp; Receive
           </button>
         )}
         <span className="sm:ml-auto">{cancel}</span>

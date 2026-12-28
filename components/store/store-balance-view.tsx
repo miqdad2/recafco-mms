@@ -38,6 +38,7 @@ import { ADD_MATERIAL_SUBTITLE, AddNewMaterialForm } from "@/components/store/ad
 import { ReceiveMaterialForm } from "@/components/store/receive-material-form";
 import { IssueMaterialForm } from "@/components/store/issue-material-form";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import {
   MATERIAL_CATEGORIES,
   fmtDate,
@@ -73,6 +74,8 @@ export interface StoreBalanceViewProps {
   canViewCosts: boolean;
   // Default Job Card Price: who sees and who edits it (separate from costs).
   priceFlags: MaterialPriceFlags;
+  // Inventory Unit Cost and Stock Value of each material.
+  canSeeInventoryCosts: boolean;
   // Correct Unit Cost / Add Missing Cost in Material Details.
   canCorrectUnitCost: boolean;
   /** Typing a price in the Issue Material form. */
@@ -304,6 +307,44 @@ function CompactStatCard({
   );
 }
 
+// Cost of one material beside its balance. An estimate is labelled and never
+// counts as stock value; stock without a recorded cost has an unknown value.
+function CostCells({ item, onAddCost }: { item: BalanceItem; onAddCost: (() => void) | null }) {
+  const estimate = item.last_unit_cost === null ? item.estimated_unit_cost ?? null : null;
+  const shown = item.last_unit_cost ?? estimate;
+  const known = item.last_unit_cost !== null || item.balance === 0;
+  return (
+    <>
+      <td className="whitespace-nowrap px-2.5 py-1.5 text-right text-xs tabular-nums text-[#111827]" onClick={(e) => e.stopPropagation()}>
+        {shown !== null && <span className="font-semibold">{formatUnitCost(shown)}</span>}
+        {estimate !== null && <span className="block text-[11px] font-bold text-amber-800">Estimated</span>}
+        {!shown &&
+          (onAddCost ? (
+            <button
+              type="button"
+              onClick={onAddCost}
+              aria-label={`Add cost for ${item.display_name}`}
+              className="ml-2 inline-flex items-center rounded-md border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-bold text-amber-900 hover:bg-amber-100"
+            >
+              Add Cost
+            </button>
+          ) : (
+            shown === null && <span className="text-[#6B7280]">Not recorded</span>
+          ))}
+      </td>
+      <td className="whitespace-nowrap px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums text-[#111827]">
+        {item.stock_status === "negative" ? (
+          <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700">Review required</span>
+        ) : known ? (
+          item.stock_value.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 })
+        ) : (
+          <span className="font-normal text-[#6B7280]">Unknown</span>
+        )}
+      </td>
+    </>
+  );
+}
+
 export function StoreBalanceView({
   balanceItems,
   totalReceived,
@@ -316,6 +357,7 @@ export function StoreBalanceView({
   canEditMaterial,
   canViewCosts,
   priceFlags,
+  canSeeInventoryCosts,
   canCorrectUnitCost,
   issuePriceFlags,
   totalStockValue,
@@ -624,7 +666,7 @@ export function StoreBalanceView({
   // (+ 2 cost columns, + the Super Admin selection column). Recent
   // Materials leaves Minimum Stock out.
   const showMinimumStock = tab !== "recent";
-  const columnCount = (canViewCosts ? 14 : 12) + (priceFlags.canView ? 1 : 0) + (isSuperAdmin ? 1 : 0);
+  const columnCount = (canSeeInventoryCosts ? 14 : 12) + (priceFlags.canView ? 1 : 0) + (isSuperAdmin ? 1 : 0);
 
   function renderRow(item: BalanceItem) {
     // Recent Materials stays calm: badge only. Review Issues says what is
@@ -664,6 +706,7 @@ export function StoreBalanceView({
           </span>
         </td>
         <td className="whitespace-nowrap px-2.5 py-1.5 text-xs text-[#4B5563]">{item.unit}</td>
+        {canSeeInventoryCosts && <CostCells item={item} onAddCost={canCorrectUnitCost ? () => setViewKey(item.key) : null} />}
         {/* Text label always shown, never color-only; the hint under a
             problem badge says what to do about it. */}
         <td className="px-2.5 py-1.5">
@@ -684,18 +727,6 @@ export function StoreBalanceView({
             {item.default_job_card_price != null ? item.default_job_card_price.toFixed(3) : <span className="font-normal text-[#6B7280]">—</span>}
           </td>
         )}
-        {canViewCosts && (
-          <td className="whitespace-nowrap px-2.5 py-1.5 text-right text-xs text-[#4B5563]">
-            {item.last_unit_cost !== null ? item.last_unit_cost.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : "—"}
-          </td>
-        )}
-        {canViewCosts && (
-          <td className="whitespace-nowrap px-2.5 py-1.5 text-right text-xs font-semibold text-[#111827]">
-            {item.stock_status === "negative"
-              ? <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700">Review required</span>
-              : item.stock_value.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 })}
-          </td>
-        )}
         <td className="px-2.5 py-1.5 text-xs text-[#4B5563]">{item.category}</td>
         <td className="px-2.5 py-1.5 text-xs text-[#4B5563]">{item.part_number ?? "—"}</td>
         <td className="hidden px-2.5 py-1.5 text-xs text-[#4B5563] lg:table-cell">{item.ss_rec_code ?? "—"}</td>
@@ -705,7 +736,7 @@ export function StoreBalanceView({
         </td>
         {/* View only — Receive/Issue still happen through Daily Activity
             for correct Job Card tracking (Unit 10G.16). */}
-        <td className="whitespace-nowrap px-2.5 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+        <td className="sticky right-0 whitespace-nowrap bg-white px-2.5 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
           <span className="inline-flex items-center gap-1.5">
             <button
               type="button"
@@ -1203,6 +1234,8 @@ export function StoreBalanceView({
                     <th className="whitespace-nowrap px-2.5 py-2">Item Code</th>
                     <th className="whitespace-nowrap px-2.5 py-2 text-right">Balance</th>
                     <th className="whitespace-nowrap px-2.5 py-2">Unit</th>
+                    {canSeeInventoryCosts && <th className="px-2.5 py-2 text-right">Inventory Unit Cost (KWD)</th>}
+                    {canSeeInventoryCosts && <th className="px-2.5 py-2 text-right">Stock Value (KWD)</th>}
                     <th className="px-2.5 py-2">Stock Status</th>
                     {showMinimumStock && <th className="hidden px-2.5 py-2 text-right lg:table-cell">Minimum Stock</th>}
                     {priceFlags.canView && (
@@ -1210,14 +1243,12 @@ export function StoreBalanceView({
                         {DEFAULT_PRICE_LABEL} (KWD)
                       </th>
                     )}
-                    {canViewCosts && <th className="px-2.5 py-2 text-right">Unit Cost</th>}
-                    {canViewCosts && <th className="px-2.5 py-2 text-right">Stock Value</th>}
                     <th className="px-2.5 py-2">Category</th>
                     <th className="px-2.5 py-2">Part No.</th>
                     <th className="hidden px-2.5 py-2 lg:table-cell">SS Rec. Code</th>
                     <th className="hidden px-2.5 py-2 lg:table-cell">Location / Bin</th>
                     <th className="hidden px-2.5 py-2 lg:table-cell">Last Movement</th>
-                    <th className="px-2.5 py-2 text-right">Action</th>
+                    <th className="sticky right-0 bg-[#F3F4F6] px-2.5 py-2 text-right">Action</th>
                   </tr>
                 </thead>
                 {tab === "review" ? (
@@ -1473,6 +1504,7 @@ export function StoreBalanceView({
           <AddNewMaterialForm
             modalMode
             canViewCosts={canViewCosts}
+            canEnterCost={canCorrectUnitCost}
             canReceive={canReceiveDelivery}
             canAddOpeningStock={isSuperAdmin}
             categories={allCategories}

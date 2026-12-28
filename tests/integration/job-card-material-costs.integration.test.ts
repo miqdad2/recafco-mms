@@ -239,7 +239,7 @@ describe("Job Card material pricing (disposable DB)", () => {
   });
 
   it("4. Process Materials: the estimate is offered only when there is no stock price; it is never applied on its own", async () => {
-    const id = await createOk(dataEntry, "process", [
+    const id = await createOk(manager, "process", [
       { kind: "inventory", name: name("Filter"), qty: "2", cost: "1.250" },
       { kind: "inventory", name: name("Belt"), qty: "1", cost: "9.000" },
     ]);
@@ -532,7 +532,7 @@ describe("Job Card material pricing (disposable DB)", () => {
   it("14. price order: Job Card price over an automatic stock price; a stock price stays when there is no Job Card price; an explicitly typed issue price wins", async () => {
     await receive(name("Gasket"), 10, 2);
     await receive(name("Seal"), 10, 1.5);
-    const id = await createOk(dataEntry, "order", [
+    const id = await createOk(manager, "order", [
       { kind: "inventory", name: name("Gasket"), qty: "2", cost: "5.000" },
       { kind: "inventory", name: name("Seal"), qty: "1" },
     ]);

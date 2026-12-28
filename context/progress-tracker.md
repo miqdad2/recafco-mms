@@ -2,6 +2,15 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Purchase cost, estimates and partial receipts (2026-12-28, branch feature/simplify-add-material with feature/correct-unit-cost merged in, migration 20270102000000 on disposable test databases only, not pushed or deployed)
+- **Add New Material (popup and page):** Item Code, Name, Category (Other), Purchase Unit, Quantity ordered, Unit price, Total amount. Total is calculated until someone types one; a different printed total asks which amount is correct. Conversion fields only after "Use a different stock unit". Actions Save Material / Save & Receive.
+- **Save Material:** zero stock, no receipt; a cost is kept as an Estimated cost. **Save & Receive:** opens a priced request ready to receive; received quantity starts blank.
+- **Partial delivery:** the amount for the received quantity must be confirmed. The first request completes and the rest goes to a new Pending request, unless "Nothing more is coming" is ticked. Replaces the earlier note that the rest needs a new request by hand.
+- **Inventory Control:** Inventory Unit Cost and Stock Value beside Balance for Data Entry and Manager; Estimated, Add Cost and Unknown are shown as such. No reports or closed totals for Data Entry.
+- **Job Cards:** confirmed inventory cost, else a positive estimate, else blank. A known cost is read-only for Data Entry. The Default Job Card Price is no longer used silently.
+- **Release:** seven migrations after 0618d53; preflight, migration list, both fallback patches and `ROLLBACK.md` updated. Upgrade and both fallbacks compared on disposable databases: figures identical.
+- **Known:** 3 Material Master fixture failures as before; asset-document and Register as Different Material suites not run in this step.
+
 ## Simpler Add New Material and invoice amount at receipt (2026-12-27, no migration, branch feature/simplify-add-material from 519f4c4, uncommitted)
 - **Form:** Item Code (saved in `inventory_material_settings.item_code`) beside Material Name; Unit Setup reveals Stock Unit / conversion only when the units differ; Register only is the default and opening stock fields exist only while chosen; Location, stock alerts, SS Rec. Code and Remarks under More details. Popup and page use one fixed-height layout with title and actions always visible.
 - **Saving:** `lib/backend/store/register-material.ts` writes the registration row and settings in one transaction under the material lock. An existing material (name + stock unit, or Item Code) is offered instead of added again, for every role including Super Admin.

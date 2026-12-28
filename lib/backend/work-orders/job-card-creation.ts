@@ -550,7 +550,7 @@ export async function createJobCardFromForm(
           tx,
           context,
           p.requiredPartRows.map((row, index) => ({
-            newMaterialKey: isManualEntry(row.entry_type) ? null : row.inventory_material_key ?? null,
+            materialKey: isManualEntry(row.entry_type) ? null : row.inventory_material_key ?? null,
             saved: undefined,
             posted: fields[index].pricePosted ? row.estimated_unit_cost ?? null : undefined,
           }))

@@ -300,11 +300,15 @@ describe("Verify Price on standalone Materials Requests (disposable DB)", () => 
     assert.deepEqual(await movementsOf(id), [[2, "Nos", 0, 0]]);
   });
 
-  it("receiving less than requested completes the request; the rest cannot be received (current behaviour)", async () => {
+  it("receiving less than requested completes the request; the rest moves to a new request at the verified price", async () => {
     const id = await oldRequest([{ price: 8.888, qty: 5 }]);
     await verify(await signInAs(MM), id);
     const de = await signInAs(DE);
-    await receive(de, id, 2);
+    const itemId = (await requestOf(id)).items[0].id;
+    await assert.rejects(receive(de, id, 2), /Confirm the amount for 2: 17\.776 KWD/);
+    const done = await general.receiveGeneralInventoryRequest(de, { requestId: id, items: [{ itemId, receivedQuantity: 2, amountChoice: "calculated" }] });
+    const next = await requestOf(done.followUp!.id);
+    assert.deepEqual([next.status, num(next.items[0].quantity_requested), num(next.items[0].unit_price), num(next.items[0].authorized_unit_price)], ["Pending", 3, 8.888, 8.888]);
     const r = await requestOf(id);
     assert.deepEqual([r.status, num(r.items[0].quantity_requested), num(r.items[0].received_quantity)], ["Completed", 5, 2]);
     await assert.rejects(receive(de, id, 3), /already been received or cancelled/);

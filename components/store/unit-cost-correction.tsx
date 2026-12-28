@@ -4,13 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { unstable_isUnrecognizedActionError as isUnrecognizedActionError, useRouter } from "next/navigation";
 import { AlertCircle, Loader2, Pencil, Plus, RefreshCw } from "lucide-react";
 
-import { confirmUnitCostCorrectionAction, getUnitCostReviewAction, previewUnitCostCorrectionAction } from "@/app/actions/material-master";
+import { confirmUnitCostCorrectionAction, getUnitCostReviewAction, previewUnitCostCorrectionAction, saveCostEstimateAction } from "@/app/actions/material-master";
 import { fmtDate, inputCls, labelCls, movementTypeLabel } from "@/components/store/offline-inventory-types";
 import { LargeFormModal, useLargeFormModal } from "@/components/ui/large-form-modal";
 import type { StockCostRecord, UnitCostJob, UnitCostPreview, UnitCostReview, UnitCostUnchangedJob } from "@/lib/backend/store/unit-cost-corrections";
 import { dispatchActionToast } from "@/lib/action-messages";
 import { formatKuwaitDateTime } from "@/lib/format/kuwait-time";
-import { formatUnitCost, NO_STOCK_YET_MESSAGE, parseCorrectedUnitCost } from "@/lib/store/unit-cost-correction";
+import { formatUnitCost, parseCorrectedUnitCost } from "@/lib/store/unit-cost-correction";
 import { priceUnitLabel, stockQuantityLabel } from "@/lib/store/stock-unit-label";
 
 // Correct Unit Cost / Add Missing Cost (Material Details). Two steps: enter the
@@ -18,7 +18,8 @@ import { priceUnitLabel, stockQuantityLabel } from "@/lib/store/stock-unit-label
 // recalculates the same figures inside the save and refuses it if anything
 // shown here is out of date.
 
-export type UnitCostRequest = { mode: "correct" | "add"; review: UnitCostReview };
+// "estimate": the material has no stock record yet, so its cost is an estimate.
+export type UnitCostRequest = { mode: "correct" | "add" | "estimate"; review: UnitCostReview };
 
 const money = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 const costText = (v: number | null) => (v === null ? "Not recorded" : formatUnitCost(v));
@@ -70,7 +71,34 @@ export function UnitCostPanel({ materialKey, onOpen }: { materialKey: string; on
   }
   if ("error" in state) return frame(<div>{heading}<p role="alert" className="mt-1 font-semibold text-[#B91C1C]">{state.error}</p></div>);
   const { review } = state;
-  if (review.records.length === 0) return frame(<div>{heading}<p className="mt-1 font-semibold text-[#111827]">{NO_STOCK_YET_MESSAGE}</p></div>);
+  if (review.records.length === 0) {
+    const estimate = currentEstimate(review);
+    return frame(
+      <>
+        <div>
+          {heading}
+          <p className="mt-1 text-2xl font-black tabular-nums text-[#111827]">
+            {estimate === null ? (
+              <span className="text-xl font-bold text-amber-800">Not recorded</span>
+            ) : (
+              <>
+                {formatUnitCost(estimate)} <span className="text-base font-semibold text-[#4B5563]">KWD per {priceUnitLabel(review.unit)}</span>{" "}
+                <span className="align-middle text-sm font-bold text-amber-800">Estimated</span>
+              </>
+            )}
+          </p>
+        </div>
+        <p>No stock received yet. The receipt sets the confirmed cost.</p>
+        <div>
+          <button type="button" className={`${primary} w-full sm:w-auto`} onClick={() => onOpen({ mode: "estimate", review })}>
+            {estimate === null ? <Plus className="h-4 w-4" aria-hidden="true" /> : <Pencil className="h-4 w-4" aria-hidden="true" />}
+            {estimate === null ? "Add Cost" : "Correct Estimated Cost"}
+          </button>
+        </div>
+        <EstimateHistory review={review} />
+      </>
+    );
+  }
   const source = review.records.find((r) => r.isSource) ?? null;
   const missing = recordsFor(review, "add");
   return frame(
@@ -104,10 +132,12 @@ export function UnitCostPanel({ materialKey, onOpen }: { materialKey: string; on
         )}
         {recordsFor(review, "correct").length > 0 && (
           <button type="button" className={`${primary} w-full sm:w-auto`} onClick={() => onOpen({ mode: "correct", review })}>
-            <Pencil className="h-4 w-4" aria-hidden="true" /> Correct Unit Cost
+            <Pencil className="h-4 w-4" aria-hidden="true" /> {review.lastUnitCost === 0 ? "Add Cost" : "Correct Unit Cost"}
           </button>
         )}
       </div>
+      {(review.history.length > 0 || review.estimates.length > 0) && (
+      <div>
       {review.history.length > 0 && (
         <details>
           <summary className="focus-ring inline-flex min-h-11 cursor-pointer items-center rounded font-bold text-[#111827]">Cost corrections ({review.history.length})</summary>
@@ -127,7 +157,113 @@ export function UnitCostPanel({ materialKey, onOpen }: { materialKey: string; on
           </ul>
         </details>
       )}
+      <EstimateHistory review={review} />
+      </div>
+      )}
     </>
+  );
+}
+
+const currentEstimate = (review: UnitCostReview) => review.estimates[0]?.next ?? null;
+
+function EstimateHistory({ review }: { review: UnitCostReview }) {
+  if (review.estimates.length === 0) return null;
+  return (
+    <details>
+      <summary className="focus-ring inline-flex min-h-11 cursor-pointer items-center rounded font-bold text-[#111827]">Estimated costs ({review.estimates.length})</summary>
+      <ul className="space-y-2">
+        {review.estimates.map((h) => (
+          <li key={h.id}>
+            <span className="font-semibold tabular-nums text-[#111827]">
+              {costText(h.previous)} → {formatUnitCost(h.next)}
+            </span>{" "}
+            · {h.by}, {formatKuwaitDateTime(h.at)}
+            {h.purchase && (
+              <span className="block">
+                From the purchase: {stockQuantityLabel(h.purchase.quantity, h.purchase.unit)}, {money(h.purchase.total)} KWD
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function EstimateForm({ review, onSaved }: { review: UnitCostReview; onSaved: () => void }) {
+  const modal = useLargeFormModal();
+  const router = useRouter();
+  const current = currentEstimate(review);
+  const unit = priceUnitLabel(review.unit);
+  const [cost, setCost] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const submission = useRef<string>("");
+
+  async function save() {
+    const parsed = parseCorrectedUnitCost(cost);
+    if (!parsed.ok) return setError(parsed.error);
+    submission.current ||= crypto.randomUUID();
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await saveCostEstimateAction({ key: review.key, unitCost: cost, expected: current, submissionId: submission.current });
+      if (!r.ok) return setError(r.error);
+      dispatchActionToast({ tone: "success", title: "Estimated cost saved", description: `${review.name}: ${formatUnitCost(r.data.unitCost)} KWD per ${unit}` });
+      router.refresh();
+      onSaved();
+    } catch (e) {
+      setError(isUnrecognizedActionError(e) ? "This page is out of date. Note the amount, then refresh the page." : "The connection was lost. Press Save again: it will not be saved twice.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form
+      className="flex min-h-0 flex-1 flex-col text-sm text-[#4B5563]"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!busy) void save();
+      }}
+    >
+      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5">
+        <p>
+          Current estimate: <strong className="tabular-nums text-[#111827]">{current === null ? "Not recorded" : `${formatUnitCost(current)} KWD per ${unit}`}</strong>
+        </p>
+        <div>
+          <label htmlFor="estimate-cost" className="mb-1.5 block text-base font-bold text-[#111827]">Estimated Unit Cost (KWD per {unit})</label>
+          <input
+            id="estimate-cost"
+            autoFocus
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? "estimate-cost-error" : undefined}
+            value={cost}
+            onChange={(e) => {
+              setCost(e.target.value);
+              setError(null);
+              submission.current = "";
+            }}
+            className="focus-ring h-14 w-full rounded-md border border-[#9CA3AF] bg-white px-4 text-2xl font-bold tabular-nums text-[#111827]"
+          />
+        </div>
+        <p>Used for new Job Cards until priced stock is received. It adds no stock value and changes no saved price.</p>
+      </div>
+      <div className="shrink-0 space-y-3 border-t border-[#E5E7EB] px-6 py-4">
+        {error && (
+          <p id="estimate-cost-error" role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 font-semibold text-[#B91C1C]">
+            {error}
+          </p>
+        )}
+        <div className="flex gap-3 sm:justify-end">
+          <button type="button" className={`${secondary} flex-1 sm:flex-none`} disabled={busy} onClick={() => modal?.requestClose()}>Cancel</button>
+          <button type="submit" className={`${primary} flex-1 sm:flex-none`} disabled={busy}>{busy ? "Saving…" : "Save Cost"}</button>
+        </div>
+      </div>
+    </form>
   );
 }
 
@@ -422,6 +558,13 @@ function CorrectionForm({ request, onSaved }: { request: UnitCostRequest; onSave
 }
 
 export function UnitCostCorrectionDialog({ request, onClose }: { request: UnitCostRequest; onClose: () => void }) {
+  if (request.mode === "estimate") {
+    return (
+      <LargeFormModal title={currentEstimate(request.review) === null ? "Add Cost" : "Correct Estimated Cost"} subtitle={request.review.name} size="compact" onClose={onClose}>
+        <EstimateForm review={request.review} onSaved={onClose} />
+      </LargeFormModal>
+    );
+  }
   return (
     <LargeFormModal title={request.mode === "add" ? "Add Missing Cost" : "Correct Unit Cost"} subtitle={request.review.name} size="compact" onClose={onClose}>
       <CorrectionForm request={request} onSaved={onClose} />

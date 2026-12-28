@@ -251,7 +251,7 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
     assert.equal((await setDefault(de, n, "0", null)).status, "saved");
     assert.equal(await defaultOf(n), 0, "an explicit zero is a price");
     assert.equal((await setDefault(de, n, "0.000", 0)).status, "unchanged");
-    assert.deepEqual(await pricesOf(await createOk(de, "zero", [{ name: n }])), [0]);
+    assert.deepEqual(await pricesOf(await createOk(de, "zero", [{ name: n }])), [null], "a default is never used silently");
     assert.equal((await setDefault(de, n, "", 0)).status, "saved");
     assert.equal(await defaultOf(n), null, "cleared");
     for (const bad of ["-1", "1.2345", "abc", "1e3", "1000000"]) await assert.rejects(setDefault(de, n, bad, null), /Price/i, bad);
@@ -313,7 +313,7 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
       const fresh = await signInAs(slug);
       const action = await masterActions.saveDefaultJobCardPriceAction({ key: keyOf(n), price: "1.500", expected: now });
       assert.deepEqual(action, { ok: false, error: CHANGED, fieldErrors: undefined });
-      assert.deepEqual(await inventoryActions.getMaterialPriceFlagsAction(), { canView: true, canEditJobCard: true, canEditDefault: false });
+      assert.deepEqual(await inventoryActions.getMaterialPriceFlagsAction(), { canView: true, canEditJobCard: true, canEditDefault: false, canReplaceKnownCost: slug === MM });
       assert.deepEqual(await pricesOf(await createOk(fresh, `${slug} job price`, [{ name: n, cost: "1.500" }])), [1.5], "the Job Card right is separate");
       assert.equal(await defaultOf(n), now);
       await right(slug, "default", true);
@@ -322,22 +322,22 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
 
     it(`${slug}: Job Card price editing off — create, edit, manual, linked Materials Request; on again works`, async () => {
       const open = await signInAs(slug);
-      const n = name("Belt");
+      const n = name("Lamp"); // no cost in Inventory
       const seen = await defaultOf(n);
       if (seen !== 2.5) await setDefault(admin, n, "2.500", seen);
       const id = await createOk(open, `${slug} before`, [{ name: n, cost: "3.000" }]);
       const manualId = await createOk(open, `${slug} manual before`, [{ manual: name("Welding"), cost: "20.000" }]);
       await right(slug, "job_card", false);
 
-      // New Job Card: a client price is refused, an absent or suggested one gives the server's default.
+      // New Job Card: a client price is refused, an an absent one stays blank; the default is never used silently.
       const r = await refusedCreate(open, `${slug} off`, [{ name: n, cost: "3.000" }]);
       assert.equal(!r.ok && r.message, CHANGED);
-      await refusedCreate(open, `${slug} off blank`, [{ name: n, cost: "" }]);
+      await refusedCreate(open, `${slug} off default`, [{ name: n, cost: "2.500" }]);
       await refusedCreate(open, `${slug} off manual`, [{ manual: name("Welding"), cost: "5.000" }]);
       const fresh = await signInAs(slug);
-      assert.deepEqual(await inventoryActions.getMaterialPriceFlagsAction(), { canView: true, canEditJobCard: false, canEditDefault: true });
-      assert.deepEqual(await pricesOf(await createOk(fresh, `${slug} server default`, [{ name: n }, { manual: name("Welding") }])), [2.5, null]);
-      assert.deepEqual(await pricesOf(await createOk(fresh, `${slug} same`, [{ name: n, cost: "2.500" }])), [2.5]);
+      assert.deepEqual(await inventoryActions.getMaterialPriceFlagsAction(), { canView: true, canEditJobCard: false, canEditDefault: true, canReplaceKnownCost: slug === MM });
+      assert.deepEqual(await pricesOf(await createOk(fresh, `${slug} no price`, [{ name: n }, { manual: name("Welding") }])), [null, null]);
+      assert.deepEqual(await pricesOf(await createOk(fresh, `${slug} blank`, [{ name: n, cost: "" }])), [null]);
 
       // Edit Job Card: price change refused as a whole; other edits still save and keep the price.
       const refused = await edit(id, { ...(await editFields(id, { 0: "4.000" })), job_location: "Bay 9" });
@@ -353,10 +353,10 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
       const manualRefused = await edit(manualId, { ...manualFields, manual_req_price_0: "21.000" });
       assert.ok(manualRefused !== "saved" && manualRefused?.error === CHANGED);
       assert.deepEqual(await pricesOf(manualId), [20]);
-      // A material added while read-only gets the default from the server.
+      // A material added while read-only has no price.
       const f = { ...(await editFields(manualId, {}, { postPrices: false })), inv_req_key_0: keyOf(n), inv_req_description_0: n, inv_req_qty_0: "1" };
       assert.equal(await edit(manualId, f), "saved");
-      assert.deepEqual(await pricesOf(manualId), [20, 2.5]);
+      assert.deepEqual(await pricesOf(manualId), [20, null]);
 
       // Linked Materials Request.
       const mr = new FormData();
@@ -438,7 +438,7 @@ describe("Default Job Card Price and price permissions (disposable DB)", () => {
     const { history } = await getMaterialPriceSettings(admin);
     assert.deepEqual([history[0].role, history[0].right, history[0].from, history[0].to, history[0].by], [MM, MATERIAL_PRICE_RIGHTS.at(-1), true, false, admin.profile.full_name]);
     await signInAs("super_admin");
-    assert.deepEqual(await inventoryActions.getMaterialPriceFlagsAction(), { canView: true, canEditJobCard: true, canEditDefault: true });
+    assert.deepEqual(await inventoryActions.getMaterialPriceFlagsAction(), { canView: true, canEditJobCard: true, canEditDefault: true, canReplaceKnownCost: true });
     const n = name("Lamp");
     assert.equal((await setDefault(admin, n, "7.000", await defaultOf(n))).status, "saved");
   });

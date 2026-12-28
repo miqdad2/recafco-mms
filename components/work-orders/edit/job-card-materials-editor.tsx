@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Loader2, Lock, Plus, Search, X } from "lucide-react";
 
-import { getDefaultJobCardPricesAction, getMaterialPriceFlagsAction, searchOfflineInventoryMaterialsAction } from "@/app/actions/offline-inventory";
+import { getJobCardPriceInfoAction, getMaterialPriceFlagsAction, searchOfflineInventoryMaterialsAction, type JobCardPriceInfo } from "@/app/actions/offline-inventory";
 import { NO_DEFAULT_CHOICE, UseAsDefaultPrice, type DefaultChoice } from "@/components/work-orders/use-as-default-price";
 import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import { priceInputText as priceText, samePrice, type DefaultPriceConflict } from "@/lib/store/default-price";
+import { knownCostLabel, type KnownUnitCost } from "@/lib/store/known-cost";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import { MAX_INVENTORY_EDIT_ROWS } from "@/lib/work-orders/job-card-edit-materials";
 import { MANUAL_DESCRIPTION_MAX, MANUAL_NOTES_MAX, MANUAL_REQUIREMENT_UNITS } from "@/lib/work-orders/manual-requirements";
 import { materialLineTotal, parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
@@ -33,6 +35,8 @@ export type EditInventoryLine = {
   /** Inventory identity (older lines have none) and its current Default Job Card Price. */
   materialKey: string | null;
   defaultPrice: number | null;
+  /** The material's inventory cost or estimate; used while the line has no price of its own. */
+  knownCost: KnownUnitCost | null;
   /** A price saved on purpose on an issue (cost viewers only): it is kept and wins over the Job Card price. */
   actualIssuePrice?: number | null;
 };
@@ -48,7 +52,7 @@ export type EditManualLine = {
   confirmedPrice?: number | null;
 };
 
-type InvRow = { kind: "inventory"; uid: string; id: string | null; key: string | null; description: string; partNumber: string | null; quantity: string; unit: string; available: number | null; issued: number; notes: string; price: string; actualIssuePrice: number | null; materialKey: string | null; defaultChoice: DefaultChoice };
+type InvRow = { kind: "inventory"; uid: string; id: string | null; key: string | null; description: string; partNumber: string | null; quantity: string; unit: string; available: number | null; issued: number; notes: string; price: string; actualIssuePrice: number | null; materialKey: string | null; knownCost: KnownUnitCost | null; defaultChoice: DefaultChoice };
 type ManRow = { kind: "manual"; uid: string; id: string | null; description: string; quantity: string; unit: string; notes: string; price: string; confirmedPrice: number | null };
 type Row = InvRow | ManRow;
 
@@ -85,7 +89,7 @@ export function JobCardMaterialsEditor({
       kind: "inventory", uid: l.id, id: l.id, key: null, description: l.description, partNumber: l.partNumber,
       quantity: fmtQty(l.quantity), unit: l.unit, available: l.available, issued: l.issued, notes: l.notes,
       price: priceText(l.price), actualIssuePrice: l.actualIssuePrice ?? null,
-      materialKey: l.materialKey, defaultChoice: { ...NO_DEFAULT_CHOICE, seen: l.defaultPrice },
+      materialKey: l.materialKey, knownCost: l.knownCost, defaultChoice: { ...NO_DEFAULT_CHOICE, seen: l.defaultPrice },
     })),
     ...manualLines.map<ManRow>((l) => ({
       kind: "manual", uid: l.id, id: l.id, description: l.description, quantity: l.quantity, unit: l.unit, notes: l.notes,
@@ -119,23 +123,24 @@ export function JobCardMaterialsEditor({
   }, [rows]);
 
   // A save refused because a price right was switched off: read the rights
-  // again and, without the right to edit, put back the saved prices (the
-  // default on a new line). Every other entry stays as typed.
+  // again and, where the user may not type a price, put back the saved one (none
+  // on a new line). Every other entry stays as typed.
   const savedPriceById = useRef(new Map([...inventoryLines, ...manualLines].map((l) => [l.id, priceText(l.price)])));
   useEffect(() => {
     if (!saveProblem?.pricePermissionChanged) return;
     let alive = true;
-    const newKeys = rowsRef.current.flatMap((r) => (r.kind === "inventory" && r.id === null && r.materialKey ? [r.materialKey] : []));
-    Promise.all([getMaterialPriceFlagsAction(), newKeys.length ? getDefaultJobCardPricesAction(newKeys) : Promise.resolve({} as Record<string, number | null>)])
-      .then(([next, defaults]) => {
+    const keys = rowsRef.current.flatMap((r) => (r.kind === "inventory" && r.materialKey ? [r.materialKey] : []));
+    Promise.all([getMaterialPriceFlagsAction(), keys.length ? getJobCardPriceInfoAction(keys) : Promise.resolve({} as Record<string, JobCardPriceInfo>)])
+      .then(([next, info]) => {
         if (!alive) return;
         setFlags(next);
-        if (next.canEditJobCard) return;
         setRows((prev) =>
-          prev.map((r) => ({
-            ...r,
-            price: r.id ? savedPriceById.current.get(r.id) ?? "" : r.kind === "inventory" && r.materialKey ? priceText(defaults[r.materialKey]) : "",
-          }))
+          prev.map((r) => {
+            const savedPrice = r.id ? savedPriceById.current.get(r.id) ?? "" : "";
+            if (r.kind === "manual") return next.canEditJobCard ? r : { ...r, price: savedPrice };
+            const knownCost = r.materialKey ? info[r.materialKey]?.known ?? null : null;
+            return { ...r, knownCost, price: next.canEditJobCard && (!knownCost || next.canReplaceKnownCost) ? r.price : savedPrice };
+          })
         );
       })
       .catch(() => {});
@@ -159,8 +164,8 @@ export function JobCardMaterialsEditor({
   const addInventory = (m: SearchMatch) => {
     setRows((prev) => [
       ...prev,
-      { kind: "inventory", uid: nextUid(), id: null, key: m.key, description: m.display_name, partNumber: m.part_number, quantity: "1", unit: m.unit, available: m.balance, issued: 0, notes: "", price: priceText(m.default_job_card_price), actualIssuePrice: null,
-        materialKey: m.key, defaultChoice: { ...NO_DEFAULT_CHOICE, seen: m.default_job_card_price ?? null } },
+      { kind: "inventory", uid: nextUid(), id: null, key: m.key, description: m.display_name, partNumber: m.part_number, quantity: "1", unit: m.unit, available: m.balance, issued: 0, notes: "", price: "", actualIssuePrice: null,
+        materialKey: m.key, knownCost: m.known_cost ?? null, defaultChoice: { ...NO_DEFAULT_CHOICE, seen: m.default_job_card_price ?? null } },
     ]);
     onDirty();
   };
@@ -170,18 +175,30 @@ export function JobCardMaterialsEditor({
   const onCardKeys = new Set(inventory.map((r) => r.key).filter(Boolean));
   const onCardNames = new Set(inventory.map((r) => `${r.description.toLowerCase()}|${r.unit.toLowerCase()}`));
 
+  // The exact price in use: the saved one keeps its decimals while its text is unchanged.
+  const savedExact = useMemo(() => new Map([...inventoryLines, ...manualLines].map((l) => [l.id, l.price ?? null])), [inventoryLines, manualLines]);
+  const unitPriceOf = useCallback(
+    (r: Row): number | null => {
+      if (r.price.trim() === "") return r.kind === "inventory" ? r.knownCost?.unitCost ?? null : null;
+      const parsed = parseMaterialUnitCost(r.price);
+      if (!parsed.ok) return null;
+      const saved = r.id ? savedExact.get(r.id) ?? null : null;
+      return saved !== null && samePrice(saved, parsed.value) ? saved : parsed.value;
+    },
+    [savedExact]
+  );
+
   const totals = useMemo(() => {
     let sum = 0;
     let missing = 0;
     for (const r of rows) {
       const qty = Number(r.quantity);
-      const parsed = parseMaterialUnitCost(r.price);
-      const total = parsed.ok ? materialLineTotal(qty, parsed.value) : null;
+      const total = materialLineTotal(qty, unitPriceOf(r));
       if (total === null) missing += 1;
       else sum += total;
     }
     return { sum: Math.round(sum * 1000) / 1000, missing };
-  }, [rows]);
+  }, [rows, unitPriceOf]);
 
   return (
     <div className="space-y-4">
@@ -219,7 +236,12 @@ export function JobCardMaterialsEditor({
           {rows.map((r, i) => {
             const qty = Number(r.quantity);
             const parsedPrice = parseMaterialUnitCost(r.price);
-            const lineTotal = parsedPrice.ok ? materialLineTotal(qty, parsedPrice.value) : null;
+            const unitPrice = unitPriceOf(r);
+            const lineTotal = materialLineTotal(qty, unitPrice);
+            const known = r.kind === "inventory" ? r.knownCost : null;
+            // A known cost is read-only for Data Entry.
+            const mayTypePrice = canEditPrices && (!known || flags.canReplaceKnownCost);
+            const offeredDefault = r.kind === "inventory" && mayTypePrice && !known && r.price.trim() === "" ? r.defaultChoice.seen : null;
             const issuedLocked = r.kind === "inventory" && r.issued > 1e-9;
             const qtyLocked = r.kind === "inventory" && (listLocked && r.id !== null);
             const removeLocked = r.kind === "inventory" && r.id !== null && (issuedLocked || listLocked);
@@ -313,21 +335,31 @@ export function JobCardMaterialsEditor({
 
                 <label className="min-w-0">
                   <span className={cellLabel}>Unit Price (KWD)</span>
-                  {canEditPrices ? (
+                  {mayTypePrice ? (
                     <input
                       name={n("price")}
                       value={r.price}
                       onChange={(e) => update(r.uid, { price: e.target.value })}
                       inputMode="decimal"
                       autoComplete="off"
-                      placeholder="—"
+                      placeholder={known ? formatUnitCost(known.unitCost) : "—"}
                       aria-invalid={parsedPrice.ok ? undefined : true}
                       aria-label={`Unit price for ${r.description || `line ${i + 1}`}`}
-                      className={`${ctrl} text-right ${parsedPrice.ok ? "" : "border-red-400"}`}
+                      className={`${ctrl} text-right ${known ? "placeholder:text-[#111827]" : ""} ${parsedPrice.ok ? "" : "border-red-400"}`}
                     />
                   ) : (
-                    <p data-readonly-price className="text-right text-sm tabular-nums text-[#111827] lg:pt-3">{showPrices && r.price ? r.price : <span className="text-[#6B7280]">—</span>}</p>
+                    <>
+                      {/* Sent back unchanged: the prices of this list are posted together. */}
+                      {canEditPrices ? <input type="hidden" name={n("price")} value={r.price} /> : null}
+                      <p data-readonly-price className="text-right text-sm tabular-nums text-[#111827] lg:pt-3">{showPrices && unitPrice !== null ? formatUnitCost(unitPrice) : <span className="text-[#6B7280]">—</span>}</p>
+                    </>
                   )}
+                  {showPrices && known && r.price.trim() === "" ? <span className="mt-1 block text-right text-xs text-[#4B5563]">{knownCostLabel(known)}</span> : null}
+                  {offeredDefault !== null && offeredDefault > 0 ? (
+                    <button type="button" onClick={() => update(r.uid, { price: priceText(offeredDefault) })} className="focus-ring mt-1 inline-flex min-h-11 items-center rounded text-left text-xs font-semibold text-[#ED1C24] hover:underline lg:min-h-0">
+                      Use default {priceText(offeredDefault)}
+                    </button>
+                  ) : null}
                   {!parsedPrice.ok ? <span className="mt-1 block text-xs text-red-700">{parsedPrice.error.replace(/^Unit cost/, "Unit price")}</span> : null}
                   {r.kind === "inventory" && r.actualIssuePrice !== null ? (
                     <span className="mt-1 block text-xs text-[#6B7280]">Issue price {r.actualIssuePrice.toFixed(3)} is kept</span>
@@ -374,7 +406,7 @@ export function JobCardMaterialsEditor({
                     className={ctrl}
                   />
                 </label>
-                {r.kind === "inventory" && r.materialKey && canEditPrices && flags.canEditDefault && parsedPrice.ok && parsedPrice.value !== null && !samePrice(parsedPrice.value, r.defaultChoice.seen) ? (
+                {r.kind === "inventory" && r.materialKey && mayTypePrice && flags.canEditDefault && parsedPrice.ok && parsedPrice.value !== null && !samePrice(parsedPrice.value, r.defaultChoice.seen) ? (
                   <div className="col-span-2 lg:col-span-7 lg:col-start-2">
                     <UseAsDefaultPrice
                       names={{ use: n("use_default"), seen: n("default_seen") }}

@@ -43,10 +43,10 @@ import {
   OPEN_PR_STATUSES,
 } from "@/lib/display/parts-request-labels";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
-import { getInventoryMaterialForRequest } from "@/lib/backend/general-inventory-requests/service";
+import { getInventoryMaterialForRequest, requestOrderTotal } from "@/lib/backend/general-inventory-requests/service";
 import { requestPriceState } from "@/lib/materials/receipt-price";
 import { getRequestPriceVerifications } from "@/lib/backend/general-inventory-requests/price-verification";
-import { canEditReceiptPrices, canEditRequestPrices, canEnterMaterialRequestPrice, canVerifyRequestPrices, canViewCosts, isManagerRole } from "@/lib/security/permissions";
+import { canConfirmReceiptAmounts, canEditReceiptPrices, canEditRequestPrices, canEnterMaterialRequestPrice, canVerifyRequestPrices, canViewCosts, isManagerRole } from "@/lib/security/permissions";
 import { isPriceBasis } from "@/lib/materials/request-pricing";
 import { getReviewedWorkOrderIds } from "@/lib/work-orders/review-status";
 import { getMaterialFulfillmentForWorkOrder, summarizeMaterialAvailability } from "@/lib/work-orders/material-fulfillment";
@@ -262,6 +262,10 @@ export default async function PartsRequestsPage({
   const genPreviewError = single(params.error)?.trim() ?? null;
   // Set only by createGeneralInventoryRequestAction's success redirect.
   const genPreviewJustSubmitted = single(params.submitted) === "1";
+  // Save & Receive on Add New Material: open the receipt at once.
+  const genPreviewReceive = single(params.receive) === "1";
+  // The new request for what is still to come, set by the receipt's redirect.
+  const restId = single(params.rest)?.trim() ?? "";
 
   // ── Visibility: a user can always see requests they created/requested ────
   const partsRequestVisibility = getPartsRequestVisibilityFilter(context);
@@ -926,6 +930,7 @@ export default async function PartsRequestsPage({
           unit: item.unit,
           unitPrice: showGeneralPrices && item.unit_price !== null ? Number(item.unit_price) : null,
           totalPrice: showGeneralPrices && item.total_price !== null ? Number(item.total_price) : null,
+          orderTotal: showGeneralPrices ? requestOrderTotal(item) : null,
           enteredUnitPrice: showGeneralPrices && item.entered_unit_price !== null ? Number(item.entered_unit_price) : null,
           priceBasis: showGeneralPrices && isPriceBasis(item.price_basis) ? item.price_basis : null,
           priceState: showGeneralPrices ? generalPriceState(item) : "none",
@@ -953,7 +958,10 @@ export default async function PartsRequestsPage({
         canViewPrices: showGeneralPrices,
         canViewCosts: showGeneralCosts,
         canEditReceiptPrices: canEditReceiptPrices(context),
+        canConfirmAmounts: showGeneralPrices && canConfirmReceiptAmounts(context),
         canReceive: canReceiveGeneral,
+        startReceiving: genPreviewReceive,
+        restHref: genPreviewRequest.status === "Completed" && UUID_RE.test(restId) ? genPreviewHref(restId, listState) : null,
         needsPriceVerification:
           genPreviewRequest.status === "Pending" && genPreviewRequest.items.some((item) => generalPriceState(item) === "unverified"),
         canVerifyPrices: canVerifyRequestPrices(context),

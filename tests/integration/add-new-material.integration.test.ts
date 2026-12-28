@@ -4,7 +4,7 @@
 //   DATABASE_URL=postgresql://.../some_test npm run test:integration
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { register } from "node:module";
 import { after, before, describe, it } from "node:test";
 
@@ -68,7 +68,7 @@ function form(values: Record<string, string>) {
 }
 const save = (slug: string, values: Record<string, string>) => {
   g.__TEST_SESSION_TOKEN = tokens[slug];
-  return addNewMaterialAction(null, form(values));
+  return addNewMaterialAction(null, form({ submission_id: randomUUID(), ...values }));
 };
 const item = async (name: string) => (await getOfflineInventoryBalance()).balanceItems.find((b) => b.display_name === name);
 const rows = (name: string) =>
@@ -197,12 +197,15 @@ describe("Add New Material (disposable DB)", () => {
   });
 
   it("Save and receive: allowed roles only, never together with opening stock", async () => {
-    const ok = await save("maintenance_data_entry", { manual_material_name: label("receive next"), after_save: "receive" });
-    assert.ok(ok?.ok && ok.receiveNext && ok.materialKey);
+    const ok = await save("maintenance_data_entry", { manual_material_name: label("receive next"), after_save: "receive", order_quantity: "5" });
+    assert.ok(ok?.ok && ok.receiveHref && ok.materialKey);
     const match = await requests.getInventoryMaterialForRequest(users.maintenance_data_entry, ok.materialKey);
     assert.deepEqual([match?.display_name, match?.unit, match?.balance], [label("receive next"), "PCS", 0]);
+    assert.equal(await prisma.general_inventory_requests.count({ where: { id: new URLSearchParams(ok.receiveHref.split("?")[1]).get("genPreview")!, status: "Pending" } }), 1);
+    const noQuantity = await save("maintenance_data_entry", { manual_material_name: label("no quantity"), after_save: "receive" });
+    assert.match(noQuantity && !noQuantity.ok ? noQuantity.error : "", /quantity ordered/);
     // Store Keeper manages stock but cannot create Materials Requests.
-    assert.equal((await save("store_keeper", { manual_material_name: label("store"), after_save: "receive" }))?.ok, false);
+    assert.equal((await save("store_keeper", { manual_material_name: label("store"), after_save: "receive", order_quantity: "5" }))?.ok, false);
     assert.equal((await save("super_admin", { manual_material_name: label("both"), after_save: "receive", add_opening_stock: "on", purchase_quantity: "5" }))?.ok, false);
     assert.equal((await rows(label("store"))).length + (await rows(label("both"))).length, 0);
   });
@@ -213,14 +216,14 @@ describe("Add New Material (disposable DB)", () => {
       ["GTX", 416, 0.986, 410, 410.176, "0.985577"],
     ] as const) {
       const material = label(name);
-      const saved = await save("maintenance_manager", { manual_material_name: material, item_code: code(name), purchase_unit: "LITER", after_save: "receive" });
+      const saved = await save("maintenance_manager", { manual_material_name: material, item_code: code(name), purchase_unit: "LITER" });
       assert.ok(saved?.ok && saved.materialKey);
       const req = await order(saved.materialKey, material, "LITER", qty, price);
       const itemId = await lineId(req.id);
       assert.equal((await item(material))?.balance, 0, "a request never adds stock");
       const receive = (slug: string, extra: object) => requests.receiveGeneralInventoryRequest(users[slug], { requestId: req.id, items: [{ itemId, receivedQuantity: qty, ...extra }] });
       await assert.rejects(receive("maintenance_manager", { receivedUnitPrice: price, invoiceAmount: invoice }), /Check the invoice/);
-      await assert.rejects(receive("maintenance_data_entry", { invoiceAmount: invoice, amountChoice: "invoice" }), /permission/);
+      await assert.rejects(receive("store_keeper", { invoiceAmount: invoice, amountChoice: "invoice" }), /permission/);
       assert.equal((await item(material))?.balance, 0, "a refused receipt adds nothing");
       await receive("maintenance_manager", { receivedUnitPrice: price, invoiceAmount: invoice, amountChoice: "invoice" });
       const received = (await rows(material)).find((r) => r.movement_type === "RECEIVED");
@@ -482,8 +485,8 @@ describe("Add New Material (disposable DB)", () => {
   it("Manager and Data Entry still register at zero and receive the delivery", async () => {
     for (const slug of ["maintenance_manager", "maintenance_data_entry"]) {
       const name = label(`delivery ${slug}`);
-      const r = await save(slug, { manual_material_name: name, after_save: "receive" });
-      assert.ok(r?.ok && r.receiveNext && r.materialKey, slug);
+      const r = await save(slug, { manual_material_name: name });
+      assert.ok(r?.ok && !r.receiveHref && r.materialKey, slug);
       const req = await requests.createGeneralInventoryRequest(users[slug], { purpose: "Stock", items: [{ materialName: name, quantity: 12, purchaseUnit: "PCS", unit: "PCS", inventoryMaterialKey: r.materialKey }] });
       assert.equal((await item(name))?.balance, 0);
       await requests.receiveGeneralInventoryRequest(users[slug], { requestId: req.id, items: [{ itemId: await lineId(req.id), receivedQuantity: 9 }] });

@@ -88,7 +88,8 @@ async function receive(n: string, qty: number, unitCost: number | null, extra: {
 }
 
 async function jobCard(label: string, lines: Array<{ name: string; qty: number; cost?: string }>, opts: { issue?: boolean } = {}) {
-  const de = await signInAs(DE);
+  // Data Entry cannot replace a cost recorded in Inventory; the Manager can.
+  const de = await signInAs(lines.some((l) => l.cost) ? MM : DE);
   const fd = new FormData();
   for (const [k, v] of Object.entries({
     intent: "submit_for_approval", asset_id: assetId, ordered_by: `${RUN} ${label}`, date_of_order: "2026-12-24", maintenance_type: "Repair",

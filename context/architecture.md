@@ -173,6 +173,14 @@ A future decision must define whether the workflow engine remains tracking-only 
 - Exact match guard: a row matching an existing material on complete part number, unit, type, make / equipment and specification (only spelling or punctuation differs) cannot be registered as different without a separate exceptional approval with documented specification or physical evidence (own audit record). A part number split by a space or punctuation is treated as the same part number for every registration decision.
 - Job Card requirements (work_order_required_parts) are entry_type 'inventory' (default, every older row) or 'manual' (typed material / outside service, lib/work-orders/manual-requirements.ts). Only Inventory rows are tracked by material fulfillment, Process Materials, Materials Requests and the Inventory Check; manual rows never touch stock and are listed separately on the Job Card detail, print and Edit Job Card.
 
+### Material costs (migrations 20261230000000 – 20270102000000)
+
+- Confirmed cost: priced receipts and opening stock in `offline_inventory_movements`, read together with `inventory_unit_cost_corrections`. Any build that ignores the corrections changes closed totals (see `scripts/release/combined-pricing/ROLLBACK.md`).
+- Estimated cost: `inventory_cost_estimates`, append-only, kept apart from stock. It fills a new Job Card line only when no confirmed cost exists; never stock value or reports.
+- Order of a new Job Card line: confirmed cost, positive estimate, blank. The Default Job Card Price is a suggestion only.
+- Purchase figures use decimal arithmetic: exact confirmed total, unit cost to 6 decimals, KWD totals shown to 3.
+- Receiving: the request row is locked. A partial receipt completes the request and creates a Pending request for the rest unless the receiver ends the order.
+
 ## Notification Architecture
 
 - Active: in-app notifications and SSE.

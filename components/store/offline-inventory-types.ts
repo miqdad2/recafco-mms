@@ -91,6 +91,9 @@ export type BalanceItem = {
   // Control page only for viewers of Job Card prices, never by
   // getOfflineInventoryBalance(); null = none saved.
   default_job_card_price?: number | null;
+  // Estimate entered before any priced stock existed; added by the page for
+  // viewers of inventory costs only. Never part of stock_value.
+  estimated_unit_cost?: number | null;
   key: string;
   part_id: string | null;
   display_name: string;

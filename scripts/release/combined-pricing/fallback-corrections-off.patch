@@ -1,8 +1,8 @@
 diff --git a/lib/security/permissions.ts b/lib/security/permissions.ts
-index 8710cea..dc2f457 100644
+index 73c32e5..940cf8a 100644
 --- a/lib/security/permissions.ts
 +++ b/lib/security/permissions.ts
-@@ -70,9 +70,8 @@ export function canEditReceiptPrices(context: CurrentUserContext) {
+@@ -75,9 +75,8 @@ export function canEditReceiptPrices(context: CurrentUserContext) {
   * and Data Entry by their switch; no other role, even with cost access. Does
   * not need cost visibility and does not give it.
   */
@@ -10,7 +10,7 @@ index 8710cea..dc2f457 100644
 -  const slug = context.role?.slug;
 -  return (slug === "super_admin" || isMaterialPriceRole(slug)) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.inventory_cost);
 +export function canCorrectInventoryCosts(_context: CurrentUserContext): boolean {
-+  return false; // FALLBACK BUILD: no new cost corrections, for any role.
++  return false; // FALLBACK BUILD: no new cost corrections or estimates, for any role.
  }
  
- /** Verify Price on a pending standalone request: Super Admin and Maintenance Manager only, with the receiving-price right. */
+ /**

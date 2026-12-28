@@ -77,5 +77,5 @@ export function effectivePermissions(input: {
 }
 
 /** What the current user may do with material prices, for the screens. */
-export type MaterialPriceFlags = { canView: boolean; canEditJobCard: boolean; canEditDefault: boolean };
-export const NO_MATERIAL_PRICE_FLAGS: MaterialPriceFlags = { canView: false, canEditJobCard: false, canEditDefault: false };
+export type MaterialPriceFlags = { canView: boolean; canEditJobCard: boolean; canEditDefault: boolean; canReplaceKnownCost: boolean };
+export const NO_MATERIAL_PRICE_FLAGS: MaterialPriceFlags = { canView: false, canEditJobCard: false, canEditDefault: false, canReplaceKnownCost: false };

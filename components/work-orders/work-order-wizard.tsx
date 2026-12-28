@@ -6,7 +6,9 @@ import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } fr
 import { useRouter } from "next/navigation";
 import { AlertTriangle, Check, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 
-import { browseInventoryForJobCardAction, searchOfflineInventoryMaterialsAction, getDefaultJobCardPricesAction, getMaterialPriceFlagsAction } from "@/app/actions/offline-inventory";
+import { browseInventoryForJobCardAction, getJobCardPriceInfoAction, getMaterialPriceFlagsAction, searchOfflineInventoryMaterialsAction, type JobCardPriceInfo } from "@/app/actions/offline-inventory";
+import { knownCostLabel, type KnownUnitCost } from "@/lib/store/known-cost";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import { ESTIMATED_UNIT_COST_LABEL, materialLineTotal, parseMaterialUnitCost, PRICE_NOT_ENTERED, TOTAL_AMOUNT_LABEL } from "@/lib/work-orders/material-cost-rules";
 import {
   newSubmissionId,
@@ -72,9 +74,11 @@ type RequiredMaterialRowState = {
   conversion: number | null;
   stockStatus: OfflineInventorySearchMatch["stock_status"] | null;
   // Job Card price (KWD per Stock Unit, or per the manual line's unit)
-  // exactly as typed; "" = not entered. Choosing an Inventory material copies
-  // its Default Job Card Price in here once; after that it is this line's own.
+  // exactly as typed; "" = not entered: the line then uses the material's
+  // known cost, or has no price. A Default Job Card Price is only offered.
   unitCost: string;
+  // The selected material's inventory cost or estimate (lib/store/known-cost.ts).
+  knownCost: KnownUnitCost | null;
   // The material's default as this form knows it, and "Use this price for
   // future Job Cards". The tick is never kept in the local draft.
   defaultChoice: DefaultChoice;
@@ -103,6 +107,7 @@ function emptyMaterialRow(): RequiredMaterialRowState {
     conversion: null,
     stockStatus: null,
     unitCost: "",
+    knownCost: null,
     defaultChoice: NO_DEFAULT_CHOICE,
   };
 }
@@ -166,9 +171,12 @@ function rowQuantityForCost(row: RequiredMaterialRowState): number | null {
   }
   return rowStockQty(row);
 }
-function rowUnitCost(row: RequiredMaterialRowState): number | null {
+function rowTypedPrice(row: RequiredMaterialRowState): number | null {
   const parsed = parseMaterialUnitCost(row.unitCost);
   return parsed.ok ? parsed.value : null;
+}
+function rowUnitCost(row: RequiredMaterialRowState): number | null {
+  return row.unitCost.trim() === "" ? row.knownCost?.unitCost ?? null : rowTypedPrice(row);
 }
 function rowEstimatedTotal(row: RequiredMaterialRowState): number | null {
   const qty = rowQuantityForCost(row);
@@ -181,7 +189,7 @@ function costUnitOf(row: RequiredMaterialRowState): string {
 
 // An Inventory line whose price could be saved as the material's default.
 function offersDefaultChoice(row: RequiredMaterialRowState): boolean {
-  const price = rowUnitCost(row);
+  const price = rowTypedPrice(row);
   return row.entryType === "inventory" && row.materialKey !== null && price !== null && !samePrice(price, row.defaultChoice.seen);
 }
 
@@ -193,7 +201,7 @@ function ReviewUnitCost({ row }: { row: RequiredMaterialRowState }) {
       Unit Price:{" "}
       {unitCost !== null ? (
         <>
-          {unitCost.toFixed(3)} KWD for 1 {costUnitOf(row)}
+          {formatUnitCost(unitCost)} KWD for 1 {costUnitOf(row)}
           {total !== null ? <> · Total Amount: <strong className="text-[#111827]">{total.toFixed(3)} KWD</strong></> : null}
         </>
       ) : (
@@ -879,22 +887,24 @@ function WizardBody({
     };
   }, []);
 
-  // After restoring a draft, or when a price permission changed: read the
-  // rights and defaults again. Everything but prices stays as entered. Without
-  // the right to edit, a line shows what the server will save: the material's
-  // current default, and no price on a manual line.
+  // After restoring a draft, or when a price permission or a cost changed: read
+  // the rights and known costs again. Everything but prices stays as entered.
+  // Where the user may not type a price, the line shows what the server will
+  // use: the material's known cost, and no price on a manual line.
   async function refreshPrices(rows: RequiredMaterialRowState[]) {
     try {
       const keys = rows.flatMap((r) => (r.materialKey ? [r.materialKey] : []));
-      const [flags, defaults] = await Promise.all([getMaterialPriceFlagsAction(), keys.length ? getDefaultJobCardPricesAction(keys) : Promise.resolve({} as Record<string, number | null>)]);
+      const [flags, info] = await Promise.all([getMaterialPriceFlagsAction(), keys.length ? getJobCardPriceInfoAction(keys) : Promise.resolve({} as Record<string, JobCardPriceInfo>)]);
       setPriceFlags(flags);
       setPartRows((prev) =>
         prev.map((r) => {
-          const seen = r.materialKey ? defaults[r.materialKey] ?? null : null;
+          const own = r.materialKey ? info[r.materialKey] : undefined;
+          const knownCost = own?.known ?? null;
           return {
             ...r,
-            ...(flags.canEditJobCard ? {} : { unitCost: priceInputText(seen) }),
-            defaultChoice: { ...NO_DEFAULT_CHOICE, seen },
+            knownCost,
+            ...(flags.canEditJobCard && (!knownCost || flags.canReplaceKnownCost) ? {} : { unitCost: "" }),
+            defaultChoice: { ...NO_DEFAULT_CHOICE, seen: own?.defaultPrice ?? null },
           };
         })
       );
@@ -1055,6 +1065,7 @@ function WizardBody({
       conversion: null,
       stockStatus: null,
       unitCost: "",
+      knownCost: null,
       defaultChoice: NO_DEFAULT_CHOICE,
       showSuggestions: true,
       ...(shouldDefaultQty ? { qty: "1" } : {}),
@@ -1103,13 +1114,14 @@ function WizardBody({
       purchaseUnit: match.purchase_unit,
       conversion: match.conversion_quantity,
       stockStatus: match.stock_status,
-      // A copy of the material's Default Job Card Price (blank when it has
-      // none), never a stock cost. Choosing the same material again keeps the
-      // price already on the line.
+      // No price is typed for the user: a known cost is shown and used, else
+      // the price is blank. Choosing the same material again keeps the price
+      // already on the line.
       ...(partRows[index]?.materialKey === match.key
         ? {}
         : {
-            unitCost: priceInputText(match.default_job_card_price),
+            unitCost: "",
+            knownCost: match.known_cost ?? null,
             defaultChoice: { ...NO_DEFAULT_CHOICE, seen: match.default_job_card_price ?? null },
           }),
       suggestions: [],
@@ -2362,7 +2374,11 @@ function WizardBody({
                   const qtyProblem = Boolean(rowError) && active;
                   const nameProblem = Boolean(rowError) && !active;
                   const priceCheck = parseMaterialUnitCost(row.unitCost);
-                  const priceMissing = active && row.unitCost.trim() === "";
+                  const known = active ? row.knownCost : null;
+                  const priceMissing = active && row.unitCost.trim() === "" && !known;
+                  // A known cost is read-only for Data Entry.
+                  const mayTypePrice = canEditPrices && (!known || priceFlags.canReplaceKnownCost);
+                  const offeredDefault = priceMissing && mayTypePrice && row.entryType === "inventory" ? row.defaultChoice.seen : null;
                   const total = rowEstimatedTotal(row);
                   // Small text button under the name field: a full 44px touch
                   // target on phones / tablets, inline on desktop.
@@ -2648,7 +2664,7 @@ function WizardBody({
 
                         {showPrices && (
                           <td className={`${cell} sm:max-xl:col-span-2`}>
-                            {canEditPrices ? (
+                            {mayTypePrice ? (
                             <label className="block">
                               <span className={mobileLabel}>{ESTIMATED_UNIT_COST_LABEL}</span>
                               <input
@@ -2660,8 +2676,8 @@ function WizardBody({
                                 value={active ? row.unitCost : ""}
                                 onChange={(e) => updateRow(i, { unitCost: e.target.value })}
                                 disabled={!active}
-                                placeholder={active ? "Optional" : "—"}
-                                className={`${ctrl} h-11 text-right tabular-nums ${
+                                placeholder={known ? formatUnitCost(known.unitCost) : active ? "Optional" : "—"}
+                                className={`${ctrl} h-11 text-right tabular-nums ${known ? "placeholder:text-[#111827]" : ""} ${
                                   active && !priceCheck.ok ? invalidCls : priceMissing ? "border-amber-300 bg-amber-50/60" : "border-[#D1D5DB]"
                                 } ${DISABLED_INPUT}`}
                               />
@@ -2670,14 +2686,26 @@ function WizardBody({
                               <>
                                 <span className={mobileLabel}>{ESTIMATED_UNIT_COST_LABEL}</span>
                                 <div data-readonly-price className="flex min-h-11 items-center text-right font-semibold tabular-nums text-[#111827] xl:justify-end max-xl:min-h-0">
-                                  {active && rowUnitCost(row) !== null ? priceInputText(rowUnitCost(row)) : <span className="font-normal text-[#6B7280]">—</span>}
+                                  {active && rowUnitCost(row) !== null ? formatUnitCost(rowUnitCost(row)!) : <span className="font-normal text-[#6B7280]">—</span>}
                                 </div>
                               </>
                             )}
                             {active && (
                               <span className={`mt-1 block text-sm leading-snug ${!priceCheck.ok ? "font-semibold text-[#DC2626]" : priceMissing ? "text-amber-700" : "text-[#6B7280]"}`}>
-                                {!priceCheck.ok ? "Check the price" : priceMissing ? PRICE_NOT_ENTERED : `for 1 ${costUnitOf(row)}`}
+                                {!priceCheck.ok ? "Check the price" : priceMissing ? PRICE_NOT_ENTERED : known && row.unitCost.trim() === "" ? `${knownCostLabel(known)}, 1 ${costUnitOf(row)}` : `for 1 ${costUnitOf(row)}`}
                               </span>
+                            )}
+                            {offeredDefault !== null && offeredDefault > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  updateRow(i, { unitCost: priceInputText(offeredDefault) });
+                                  setDirty(true);
+                                }}
+                                className="focus-ring mt-1 inline-flex min-h-11 items-center rounded text-left text-sm font-semibold text-[#ED1C24] underline-offset-2 hover:underline xl:min-h-0"
+                              >
+                                Use default {priceInputText(offeredDefault)}
+                              </button>
                             )}
                           </td>
                         )}
@@ -2718,7 +2746,7 @@ function WizardBody({
                             <UseAsDefaultPrice
                               names={{ use: `req_part_use_default_${i}`, seen: `req_part_default_seen_${i}` }}
                               choice={row.defaultChoice}
-                              price={rowUnitCost(row)}
+                              price={rowTypedPrice(row)}
                               unit={costUnitOf(row)}
                               material={row.description}
                               onChange={(defaultChoice) => {

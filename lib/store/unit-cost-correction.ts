@@ -4,7 +4,6 @@
 // added to it: the cost is entered when stock is received.
 
 export const MAX_UNIT_COST = 999_999.999999;
-export const NO_STOCK_YET_MESSAGE = "No stock received yet. Enter the cost when stock is received.";
 export const COST_CHANGED_MESSAGE = "The cost, stock or Job Cards of this material changed since you checked. Nothing was saved. Check the latest figures and save again.";
 
 /** Up to 6 decimals, as stored: a barrel price divided into litres needs them. */

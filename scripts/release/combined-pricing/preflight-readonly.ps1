@@ -1,5 +1,6 @@
 # RECAFCO MMS - production preflight for the COMBINED pricing release (READ ONLY):
-# material prices, Verify Price and Correct Unit Cost, on top of 0618d53.
+# material prices, Verify Price, Correct Unit Cost, purchase costs and estimates.
+# Live must be 0618d53, or 519f4c4 (0618d53 with the Next.js security update).
 #
 # It is part of the release. Run it from the downloaded release folder, never
 # from the live folder:
@@ -23,7 +24,13 @@ $ExpectedPending = @(
   '20261229000000_request_price_verification_guard',
   '20261230000000_inventory_unit_cost_corrections',
   '20261231000000_data_entry_inventory_cost_default',
-  '20270101000000_unit_cost_correction_reason_optional')
+  '20270101000000_unit_cost_correction_reason_optional',
+  '20270102000000_purchase_costs_and_estimates')
+# 519f4c4 differs from 0618d53 in these two files only.
+$SecuritySha = '519f4c4'
+$SecurityFiles = @{
+  'package.json'      = '623421a1b61b8b0e48b1e5f22b4eaa39d9448840ba887916b7902b6f0b19dd14'
+  'package-lock.json' = '225c42d5ef998c629cd6f7dd3ecaeca78b404c27ae915234f7f3e29b5a2147a2' }
 $SqlDir = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\sql")
 $SqlFiles = 'priced-requests-awaiting-receipt.sql', 'verify-price-manager-access.sql', 'unit-cost-corrections-preflight.sql'
 function Stop-Check([string]$Why) { throw "STOPPED: $Why" }
@@ -70,17 +77,19 @@ try {
   if ($owners.Count -eq 0 -or @($owners | Where-Object { $okOwners -notcontains [int]$_ }).Count) { Stop-Check "port $Port is not served by $ProcessName." }
   Write-Host "Port $Port is served by this process."
 
-  Write-Step "2. Release in that directory (expected $($LiveSha.Substring(0,7)))"
+  Write-Step "2. Release in that directory (expected $($LiveSha.Substring(0,7)) or $SecuritySha)"
   $latin = [Text.Encoding]::GetEncoding(28591)
   $sha = [Security.Cryptography.SHA256]::Create()
-  $bad = @(); $known = @{}
+  $bad = @(); $known = @{}; $updated = @()
   foreach ($row in [IO.File]::ReadAllLines("$PSScriptRoot\live-0618d53-files.txt")) {
     if (-not $row) { continue }
     $want = $row.Substring(0, 64); $rel = $row.Substring(66); $known[$rel] = $true
     $path = [IO.Path]::Combine($App, $rel.Replace('/', '\'))
     if (-not [IO.File]::Exists($path)) { $bad += "missing    $rel"; continue }
     $text = $latin.GetString([IO.File]::ReadAllBytes($path)).Replace("`r", '')
-    if ([BitConverter]::ToString($sha.ComputeHash($latin.GetBytes($text))).Replace('-', '').ToLower() -ne $want) { $bad += "different  $rel" }
+    $got = [BitConverter]::ToString($sha.ComputeHash($latin.GetBytes($text))).Replace('-', '').ToLower()
+    if ($got -eq $want) { continue }
+    if ($SecurityFiles[$rel] -eq $got) { $updated += $rel } else { $bad += "different  $rel" }
   }
   foreach ($dir in 'app', 'components', 'hooks', 'lib', 'types', 'prisma\migrations') {
     if (-not [IO.Directory]::Exists("$App\$dir")) { continue }
@@ -89,8 +98,10 @@ try {
       if (-not $known.ContainsKey($rel)) { $bad += "extra      $rel" }
     }
   }
+  if ($updated.Count -eq 1) { $bad += "only one of package.json and package-lock.json is from $SecuritySha ($updated)" }
   if ($bad.Count) { $bad | Select-Object -First 30 | ForEach-Object { Write-Host "  $_" }; Stop-Check "$($bad.Count) file(s) differ from $($LiveSha.Substring(0,7))." }
-  Write-Host "$($known.Count) release files match $LiveSha."
+  Write-Host "$($known.Count) release files match $(if ($updated.Count) { $SecuritySha } else { $LiveSha })."
+  if (-not $updated.Count) { Write-Warning "The live version still has the older Next.js. Build both fallbacks as ROLLBACK.md says, on $SecuritySha." }
   $build = Get-Item -LiteralPath "$App\.next\BUILD_ID" -ErrorAction SilentlyContinue
   if (-not $build) { Stop-Check 'no .next\BUILD_ID in the working directory.' }
   if ($build.LastWriteTime -gt $started) { Stop-Check "the build ($($build.LastWriteTime)) is newer than the running process, so another build is running." }

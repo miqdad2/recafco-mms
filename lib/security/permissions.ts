@@ -41,6 +41,11 @@ export function canEditJobCardPrices(context: CurrentUserContext) {
   return hasPermission(context, MATERIAL_PRICE_PERMISSIONS.job_card);
 }
 
+/** A known cost (lib/store/known-cost.ts) is read-only on a Job Card for Data Entry. */
+export function mayReplaceKnownCost(context: CurrentUserContext) {
+  return context.role?.slug !== "maintenance_data_entry";
+}
+
 export function canEditDefaultMaterialPrices(context: CurrentUserContext) {
   return hasPermission(context, MATERIAL_PRICE_PERMISSIONS.default);
 }
@@ -75,6 +80,20 @@ export function canCorrectInventoryCosts(context: CurrentUserContext) {
   return (slug === "super_admin" || isMaterialPriceRole(slug)) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.inventory_cost);
 }
 
+/**
+ * Unit cost and stock value of each material in Inventory Control. Data Entry
+ * and the Maintenance Manager see them for the material only; totals, reports
+ * and Job Card costs still need canViewCosts.
+ */
+export function canSeeInventoryCosts(context: CurrentUserContext) {
+  return canViewCosts(context) || isMaterialPriceRole(context.role?.slug) || canCorrectInventoryCosts(context);
+}
+
+/** The amount of a delivery, copied from its invoice: whoever may price the request or the receipt. */
+export function canConfirmReceiptAmounts(context: CurrentUserContext) {
+  return canEditRequestPrices(context) || canEditReceiptPrices(context);
+}
+
 /** Verify Price on a pending standalone request: Super Admin and Maintenance Manager only, with the receiving-price right. */
 export function canVerifyRequestPrices(context: CurrentUserContext) {
   return isManagerRole(context) && canEditReceiptPrices(context);
@@ -88,7 +107,7 @@ export function canViewJobCardPrices(context: CurrentUserContext) {
 }
 
 export function materialPriceFlags(context: CurrentUserContext): MaterialPriceFlags {
-  return { canView: canViewJobCardPrices(context), canEditJobCard: canEditJobCardPrices(context), canEditDefault: canEditDefaultMaterialPrices(context) };
+  return { canView: canViewJobCardPrices(context), canEditJobCard: canEditJobCardPrices(context), canEditDefault: canEditDefaultMaterialPrices(context), canReplaceKnownCost: mayReplaceKnownCost(context) };
 }
 
 // Worker Rate Visibility and Data Entry Lockdown Unit 10F.4: the "Manager or
