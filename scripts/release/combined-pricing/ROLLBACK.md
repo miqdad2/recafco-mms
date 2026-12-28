@@ -8,7 +8,7 @@
 
 **Not suitable for routine recovery:** plain `0618d53` (or `cf457ef`), and the SQL rollback. The plain builds do not read the correction history: once a unit cost has been corrected, closed Job Card totals change.
 
-Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-28 on `1a16ff4` with all seven migrations, upgraded from the `0618d53` database; build 1's patch was updated for this release, build 2's is unchanged).
+Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-28 on `1a16ff4` with all seven migrations, upgraded from the `0618d53` database; both patches were updated for this release).
 
 ## Prepare before the release
 
@@ -45,7 +45,7 @@ Do not tell staff that nothing was saved unless the current cost and history con
 
 ## 2. Patched previous build (wider fallback)
 
-`519f4c4` with `fallback-0618d53.patch`, so that it still reads the correction history. It needs the upgraded database.
+`519f4c4` with `fallback-0618d53.patch`, so that it still reads the correction history and keeps opening stock Super Admin only. It needs the upgraded database. Use it only when build 1 cannot be used.
 
 **It removes these features while it runs:**
 
@@ -54,7 +54,7 @@ Do not tell staff that nothing was saved unless the current cost and history con
 - **Verify Price.** A pending request can be received at a price nobody has verified.
 - **Correct Unit Cost and Add Missing Cost.** Corrections already made stay in effect.
 - **The simplified Add New Material form, estimates and Inventory Unit Cost for Data Entry.** Estimates are kept for the return.
-- **Super Admin-only opening stock.** The Manager and Data Entry can add and import opening stock again. Tell them not to.
+- **The once-per-material check for typed opening stock.** Only a Super Admin can add opening stock here too (typed, Excel import and Needs Verification), but this version does not stop them from adding it twice for the same material.
 - **Order totals and the rest of a partial delivery.** The previous version uses quantity × unit price, not the confirmed printed total, and closes the request without a new one for the rest.
 - **Prices with more than 3 decimals on open Job Cards.** An estimate such as 1.153846 shows as 1.154, and saving a price change in Edit Job Card can store 1.154. Closed cards are not affected.
 

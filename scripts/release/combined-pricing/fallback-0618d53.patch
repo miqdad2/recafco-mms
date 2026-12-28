@@ -1,3 +1,767 @@
+diff --git a/app/(dashboard)/store/offline-inventory/add-material/page.tsx b/app/(dashboard)/store/offline-inventory/add-material/page.tsx
+index 8e132e9..5736480 100644
+--- a/app/(dashboard)/store/offline-inventory/add-material/page.tsx
++++ b/app/(dashboard)/store/offline-inventory/add-material/page.tsx
+@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/ui/page-header";
+ import { AddNewMaterialForm } from "@/components/store/add-new-material-form";
+ import { requireOfflineInventoryManage } from "@/lib/store/offline-inventory-data";
+ import { canViewCosts } from "@/lib/security/permissions";
++import { canAddOpeningStock } from "@/lib/backend/store/opening-stock-right";
+ import { listInventoryCategories } from "@/lib/backend/store/material-master";
+ 
+ export default async function AddNewMaterialPage() {
+@@ -27,7 +28,7 @@ export default async function AddNewMaterialPage() {
+         }
+       />
+       <div className="p-4 lg:p-6">
+-        <AddNewMaterialForm canViewCosts={canViewCosts(context)} categories={categories} />
++        <AddNewMaterialForm canViewCosts={canViewCosts(context)} canAddOpeningStock={canAddOpeningStock(context)} categories={categories} />
+       </div>
+     </>
+   );
+diff --git a/app/(dashboard)/store/offline-inventory/import-opening-stock/page.tsx b/app/(dashboard)/store/offline-inventory/import-opening-stock/page.tsx
+index fd986b0..9408ec6 100644
+--- a/app/(dashboard)/store/offline-inventory/import-opening-stock/page.tsx
++++ b/app/(dashboard)/store/offline-inventory/import-opening-stock/page.tsx
+@@ -4,11 +4,14 @@ import { ArrowLeft, Download } from "lucide-react";
+ import { PageHeader } from "@/components/ui/page-header";
+ import { OpeningStockImportForm } from "@/components/store/opening-stock-import-form";
+ import { requireOfflineInventoryManage } from "@/lib/store/offline-inventory-data";
+-import { canApproveOpeningStockDecisions, getRecentOpeningStockImports } from "@/lib/backend/store/opening-stock-import";
++import { OpeningStockNotAllowed } from "@/components/store/opening-stock-not-allowed";
++import { canAddOpeningStock } from "@/lib/backend/store/opening-stock-right";
++import { getRecentOpeningStockImports } from "@/lib/backend/store/opening-stock-import";
+ 
+ export default async function ImportOpeningStockPage() {
+   const context = await requireOfflineInventoryManage();
+-  const recentBatches = await getRecentOpeningStockImports(10);
++  const allowed = canAddOpeningStock(context);
++  const recentBatches = allowed ? await getRecentOpeningStockImports(10) : [];
+ 
+   return (
+     <>
+@@ -17,13 +20,13 @@ export default async function ImportOpeningStockPage() {
+         description="Upload existing maintenance materials from Excel and review before saving."
+         actions={
+           <div className="flex flex-wrap items-center gap-2">
+-            <a
++            {allowed && <a
+               href="/api/store/opening-stock-template"
+               className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm font-bold text-[#111827] hover:bg-gray-50"
+             >
+               <Download className="h-4 w-4" aria-hidden />
+               Download Excel Template
+-            </a>
++            </a>}
+             <Link
+               href="/store/offline-inventory"
+               className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm font-bold text-[#111827] hover:bg-gray-50"
+@@ -35,7 +38,7 @@ export default async function ImportOpeningStockPage() {
+         }
+       />
+       <div className="p-4 lg:p-6">
+-        <OpeningStockImportForm recentBatches={recentBatches} canApprove={canApproveOpeningStockDecisions(context)} />
++        {allowed ? <OpeningStockImportForm recentBatches={recentBatches} canApprove /> : <OpeningStockNotAllowed action="import opening stock" />}
+       </div>
+     </>
+   );
+diff --git a/app/(dashboard)/store/offline-inventory/opening-stock/page.tsx b/app/(dashboard)/store/offline-inventory/opening-stock/page.tsx
+index 718601e..a94b3a3 100644
+--- a/app/(dashboard)/store/offline-inventory/opening-stock/page.tsx
++++ b/app/(dashboard)/store/offline-inventory/opening-stock/page.tsx
+@@ -3,10 +3,12 @@ import { ArrowLeft } from "lucide-react";
+ 
+ import { PageHeader } from "@/components/ui/page-header";
+ import { OpeningStockForm } from "@/components/store/opening-stock-form";
++import { OpeningStockNotAllowed } from "@/components/store/opening-stock-not-allowed";
++import { canAddOpeningStock } from "@/lib/backend/store/opening-stock-right";
+ import { requireOfflineInventoryManage } from "@/lib/store/offline-inventory-data";
+ 
+ export default async function AddOpeningStockPage() {
+-  await requireOfflineInventoryManage();
++  const context = await requireOfflineInventoryManage();
+ 
+   return (
+     <>
+@@ -24,7 +26,7 @@ export default async function AddOpeningStockPage() {
+         }
+       />
+       <div className="p-4 lg:p-6">
+-        <OpeningStockForm />
++        {canAddOpeningStock(context) ? <OpeningStockForm /> : <OpeningStockNotAllowed action="add opening stock" />}
+       </div>
+     </>
+   );
+diff --git a/app/actions/offline-inventory.ts b/app/actions/offline-inventory.ts
+index 0e5eb74..001bd19 100644
+--- a/app/actions/offline-inventory.ts
++++ b/app/actions/offline-inventory.ts
+@@ -16,6 +16,7 @@ import { savePrivateFileThenRecord } from "@/lib/files/local-storage";
+ import { writeAuditLog } from "@/lib/audit/log";
+ import { resolveIssuePriceInTx } from "@/lib/backend/store/issue-pricing";
+ import { parseIssueUnitPrice } from "@/lib/store/issue-price";
++import { canAddOpeningStock, OPENING_STOCK_FORBIDDEN_MESSAGE, requireOpeningStockRightNow } from "@/lib/backend/store/opening-stock-right";
+ import {
+   requireOfflineInventoryManage,
+   findExistingCategoryMatch,
+@@ -176,6 +177,8 @@ export async function addOpeningStockAction(
+ ): Promise<OfflineMovementState> {
+   const context = await requireOfflineInventoryManage();
+ 
++  if (!canAddOpeningStock(context)) return { ok: false, error: OPENING_STOCK_FORBIDDEN_MESSAGE };
++
+   try {
+     const manualName    = toNullable(String(formData.get("manual_material_name") ?? ""));
+     const category      = toNullable(String(formData.get("category") ?? ""));
+@@ -221,22 +224,25 @@ export async function addOpeningStockAction(
+       }
+     }
+ 
+-    const created = await prisma.offline_inventory_movements.create({
+-      data: {
+-        movement_type:         "OPENING_STOCK",
+-        movement_date:         todayDateOnly(),
+-        part_id:               null,
+-        manual_material_name:  manualName,
+-        manual_part_number:    manualPartNum,
+-        ss_rec_code:           ssRecCode,
+-        category:              normalizeCategory(category),
+-        quantity:              qty,
+-        unit,
+-        counterparty:          location,
+-        reference_number:      referenceNote,
+-        remarks,
+-        created_by:            context.userId,
+-      },
++    const created = await withBackendTransaction(context.userId, async (tx) => {
++      await requireOpeningStockRightNow(tx, context.userId);
++      return tx.offline_inventory_movements.create({
++        data: {
++          movement_type:         "OPENING_STOCK",
++          movement_date:         todayDateOnly(),
++          part_id:               null,
++          manual_material_name:  manualName,
++          manual_part_number:    manualPartNum,
++          ss_rec_code:           ssRecCode,
++          category:              normalizeCategory(category),
++          quantity:              qty,
++          unit,
++          counterparty:          location,
++          reference_number:      referenceNote,
++          remarks,
++          created_by:            context.userId,
++        },
++      });
+     });
+ 
+     await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, created.id, context.userId);
+@@ -318,6 +324,10 @@ export async function addNewMaterialAction(
+     // purchase_quantity value were posted while this is off, it is ignored
+     // below rather than trusted.
+     const openingStockOn = String(formData.get("add_opening_stock") ?? "") === "on";
++    // Any opening-stock field from another role refuses the whole save.
++    if (!canAddOpeningStock(context) && ["add_opening_stock", "purchase_quantity", "purchase_unit_cost"].some((f) => String(formData.get(f) ?? "").trim() !== "")) {
++      return { ok: false, error: OPENING_STOCK_FORBIDDEN_MESSAGE };
++    }
+ 
+     // inventoryUnit is what the form calls "Stock Unit" (the unit used for
+     // inventory balance and material issue). When the purchase unit is NOT
+@@ -492,23 +502,26 @@ export async function addNewMaterialAction(
+       }
+     }
+ 
+-    const created = await prisma.offline_inventory_movements.create({
+-      data: {
+-        movement_type:         "OPENING_STOCK",
+-        movement_date:         todayDateOnly(),
+-        part_id:               null,
+-        manual_material_name:  manualName,
+-        manual_part_number:    manualPartNum,
+-        ss_rec_code:           ssRecCode,
+-        category:              resolvedCategory,
+-        quantity:              qty,
+-        unit:                  inventoryUnit,
+-        counterparty:          location,
+-        remarks,
+-        unit_cost:             inventoryUnitCost,
+-        total_cost:            openingStockValue,
+-        created_by:            context.userId,
+-      },
++    const created = await withBackendTransaction(context.userId, async (tx) => {
++      if (qty > 0) await requireOpeningStockRightNow(tx, context.userId);
++      return tx.offline_inventory_movements.create({
++        data: {
++          movement_type:         "OPENING_STOCK",
++          movement_date:         todayDateOnly(),
++          part_id:               null,
++          manual_material_name:  manualName,
++          manual_part_number:    manualPartNum,
++          ss_rec_code:           ssRecCode,
++          category:              resolvedCategory,
++          quantity:              qty,
++          unit:                  inventoryUnit,
++          counterparty:          location,
++          remarks,
++          unit_cost:             inventoryUnitCost,
++          total_cost:            openingStockValue,
++          created_by:            context.userId,
++        },
++      });
+     });
+ 
+     await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, created.id, context.userId);
+diff --git a/app/actions/opening-stock-import.ts b/app/actions/opening-stock-import.ts
+index 1d8f49f..b07a4dd 100644
+--- a/app/actions/opening-stock-import.ts
++++ b/app/actions/opening-stock-import.ts
+@@ -8,7 +8,6 @@ import { requireUser } from "@/lib/auth/context";
+ import { AppError } from "@/lib/errors/app-error";
+ import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
+ import {
+-  canApproveOpeningStockDecisions,
+   confirmOpeningStockImport,
+   getOpeningStockBatch,
+   previewOpeningStockImport,
+@@ -18,13 +17,14 @@ import {
+   type OpeningStockPreview,
+   type OpeningStockResolveResult,
+ } from "@/lib/backend/store/opening-stock-import";
++import { canAddOpeningStock } from "@/lib/backend/store/opening-stock-right";
+ import { searchOfflineInventoryMaterials } from "@/lib/store/offline-inventory-data";
+ import type { RowDecision } from "@/lib/store/opening-stock-matching";
+ 
+ // Import Opening Stock (Offline Inventory Control). Check reads the file and
+ // writes nothing; Import re-reads the same file on the server, posts clear
+ // rows and holds uncertain ones, in one transaction; held rows are resolved
+-// later from the stored batch. Every service re-checks permissions.
++// later from the stored batch. Super Admin only; every service re-checks it.
+ 
+ type Result<T> = { ok: true; data: T } | { ok: false; error: string };
+ 
+@@ -103,7 +103,7 @@ export type OpeningStockMaterialOption = { key: string; name: string; unit: stri
+ // the wrong) candidate for. Same search as Inventory Control's own pickers.
+ export async function searchOpeningStockMaterialsAction(query: string): Promise<OpeningStockMaterialOption[]> {
+   const context = await requireUser();
+-  if (!canApproveOpeningStockDecisions(context)) return [];
++  if (!canAddOpeningStock(context)) return [];
+   try {
+     const matches = await searchOfflineInventoryMaterials({ query: String(query ?? "").slice(0, 100), limit: 10 });
+     return matches.map((m) => ({ key: m.key, name: m.display_name, unit: m.unit, itemCode: m.item_code, balance: m.balance }));
+diff --git a/app/api/store/opening-stock-template/route.ts b/app/api/store/opening-stock-template/route.ts
+index 2aa5cc7..16b55dd 100644
+--- a/app/api/store/opening-stock-template/route.ts
++++ b/app/api/store/opening-stock-template/route.ts
+@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
+ import { NextResponse } from "next/server";
+ 
+ import { getCurrentUserContext } from "@/lib/auth/context";
+-import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
++import { canAddOpeningStock } from "@/lib/backend/store/opening-stock-right";
+ 
+ const COLUMNS: Array<{ header: string; key: string; width: number }> = [
+   { header: "Material Name",     key: "material_name", width: 28 },
+@@ -29,7 +29,7 @@ const EXAMPLE_ROW = {
+ export async function GET() {
+   const context = await getCurrentUserContext();
+   if (!context) return new NextResponse("Unauthorized", { status: 401 });
+-  const canImport = canManageOfflineInventory(context);
++  const canImport = canAddOpeningStock(context);
+   if (!canImport) return new NextResponse("Forbidden", { status: 403 });
+ 
+   const workbook = new ExcelJS.Workbook();
+diff --git a/components/store/add-new-material-form.tsx b/components/store/add-new-material-form.tsx
+index 6416849..7919519 100644
+--- a/components/store/add-new-material-form.tsx
++++ b/components/store/add-new-material-form.tsx
+@@ -69,10 +69,13 @@ function fmtQty(n: number): string {
+ export function AddNewMaterialForm({
+   modalMode = false,
+   canViewCosts = false,
++  canAddOpeningStock = false,
+   categories,
+ }: {
+   modalMode?: boolean;
+   canViewCosts?: boolean;
++  // Super Admin only; the server checks it again.
++  canAddOpeningStock?: boolean;
+   // The shared category list (fixed list plus custom categories in use).
+   // Without it, the fixed list.
+   categories?: readonly string[];
+@@ -448,7 +451,7 @@ export function AddNewMaterialForm({
+         </div>
+ 
+         {/* Section 3 — Opening Stock (OFF by default: register only). */}
+-        <div className="border-t border-[#F3F4F6] pt-5">
++        {canAddOpeningStock && <div className="border-t border-[#F3F4F6] pt-5">
+           <p className="mb-3 text-[11px] font-black uppercase tracking-wide text-[#9CA3AF]">3. Opening Stock</p>
+           <label className="flex items-center gap-2 text-sm font-semibold text-[#111827]">
+             <input
+@@ -549,7 +552,7 @@ export function AddNewMaterialForm({
+               </div>
+             </>
+           )}
+-        </div>
++        </div>}
+ 
+         {/* Section 4 — Optional Stock Alerts */}
+         <div className="border-t border-[#F3F4F6] pt-5">
+diff --git a/components/store/needs-verification-view.tsx b/components/store/needs-verification-view.tsx
+index 9cfab80..32e9cdb 100644
+--- a/components/store/needs-verification-view.tsx
++++ b/components/store/needs-verification-view.tsx
+@@ -1,6 +1,6 @@
+ "use client";
+ 
+-import { useMemo, useState } from "react";
++import { useEffect, useMemo, useRef, useState } from "react";
+ import { useRouter } from "next/navigation";
+ import { AlertTriangle, CheckCircle2, ClipboardCheck, History, Pencil, Search } from "lucide-react";
+ 
+@@ -31,7 +31,7 @@ const STATUS_STYLE: Record<VerificationStatus, string> = {
+ 
+ const ACTION_LABEL: Record<string, string> = {
+   draft_saved: "Correction saved as draft",
+-  submitted: "Submitted for Manager review",
++  submitted: "Submitted for review",
+   returned: "Returned for correction",
+   kept_on_hold: "Kept on hold",
+   posted_existing: "Stock added to existing material",
+@@ -93,8 +93,8 @@ export function NeedsVerificationView({ list }: { list: VerificationList }) {
+           {list.roles.canApprove
+             ? "You can correct details and decide: Use Existing, Register New, Return for Correction, Keep on Hold or Do Not Import."
+             : list.roles.canEdit
+-              ? "You can correct details, save a draft and submit it. The Maintenance Manager then decides and the stock is recorded."
+-              : "You can view these materials. Maintenance Data Entry corrects them and the Maintenance Manager decides."}
++              ? "You can correct details, save a draft and submit it. A Super Admin then decides and the stock is recorded."
++              : "You can view these materials. Maintenance Data Entry corrects them and a Super Admin decides."}
+         </p>
+       </div>
+ 
+@@ -195,7 +195,7 @@ function EntryCard({ entry: e, roles, onOpen }: { entry: VerificationEntry; role
+       {qtyChanged && (
+         <p className="mt-2 text-sm font-semibold text-blue-800">
+           Quantity changed from the Excel value {e.original.quantity} {e.original.unit}
+-          {pending ? " — needs Manager approval." : e.status === "completed" ? " — approved by the Manager." : "."}
++          {pending ? " — needs Super Admin approval." : e.status === "completed" ? " — approved." : "."}
+         </p>
+       )}
+ 
+@@ -208,11 +208,11 @@ function EntryCard({ entry: e, roles, onOpen }: { entry: VerificationEntry; role
+           <p className="mt-1 text-sm font-semibold text-[#111827]">What to do: {e.issue.action}</p>
+         </div>
+       )}
+-      {e.reviewNote && e.status === "returned" && <p className="mt-2 text-sm font-semibold text-[#ED1C24]">Manager: {e.reviewNote}</p>}
++      {e.reviewNote && e.status === "returned" && <p className="mt-2 text-sm font-semibold text-[#ED1C24]">Returned: {e.reviewNote}</p>}
+       {e.correction?.remarks && <p className="mt-2 text-sm text-[#4B5563]">Remarks: {e.correction.remarks}</p>}
+       {e.differentProposal && (
+         <p className="mt-2 rounded-md border border-purple-200 bg-purple-50 px-3 py-2 text-sm font-semibold text-purple-900">
+-          Data Entry proposes: register as a different material{e.differentProposal.reason ? ` — “${e.differentProposal.reason}”` : ""}. The Manager decides.
++          Data Entry proposes: register as a different material{e.differentProposal.reason ? ` — “${e.differentProposal.reason}”` : ""}. A Super Admin decides.
+         </p>
+       )}
+ 
+@@ -271,6 +271,13 @@ function VerificationDialog({
+   const [dirty, setDirty] = useState(false);
+   const [errors, setErrors] = useState<Record<string, string[]>>({});
+   const [error, setError] = useState<string | null>(null);
++  // The message is above a long form: bring it to the person who pressed the button.
++  const errorRef = useRef<HTMLDivElement>(null);
++  useEffect(() => {
++    if (!error) return;
++    errorRef.current?.focus({ preventScroll: true });
++    errorRef.current?.scrollIntoView({ block: "center" });
++  }, [error]);
+   const [busy, setBusy] = useState(false);
+   const [decision, setDecision] = useState<Decision>(e.suggested && e.suggested.unitCompatibility !== "incompatible" && e.candidates.length === 1 ? "use_existing" : "hold");
+   const [decisionKey, setDecisionKey] = useState<string>(e.correction?.proposed?.key ?? (e.candidates.find((c) => c.unitCompatibility !== "incompatible")?.key ?? ""));
+@@ -321,7 +328,7 @@ function VerificationDialog({
+       return;
+     }
+     router.refresh();
+-    onDone(submit ? `Row ${e.rowNumber} was submitted for Manager review. No stock has been recorded yet.` : `Row ${e.rowNumber}: draft saved. No stock has been recorded.`);
++    onDone(submit ? `Row ${e.rowNumber} was submitted for Super Admin review. No stock has been recorded yet.` : `Row ${e.rowNumber}: draft saved. No stock has been recorded.`);
+   }
+ 
+   async function decide() {
+@@ -387,7 +394,7 @@ function VerificationDialog({
+     <LargeFormModal title={`Excel row ${e.rowNumber} — ${e.effective.name}`} subtitle={`${STATUS_LABELS[e.status]} · ${e.batchReference}`} onClose={onClose}>
+       <div className="space-y-5 text-base">
+         {error && (
+-          <div className="rounded-md border border-[#ED1C24] bg-red-50 px-4 py-3 font-semibold text-[#ED1C24]" role="alert">
++          <div ref={errorRef} tabIndex={-1} className="rounded-md border border-[#ED1C24] bg-red-50 px-4 py-3 font-semibold text-[#ED1C24] outline-none" role="alert">
+             {error}
+           </div>
+         )}
+@@ -449,7 +456,7 @@ function VerificationDialog({
+                 <input className={inputCls} value={form.quantity} onChange={(ev) => set("quantity", ev.target.value.replace(/[^0-9]/g, ""))} inputMode="numeric" />
+                 {qtyDiff !== 0 && Number.isFinite(qtyDiff) && (
+                   <p className="mt-1 text-sm font-bold text-blue-800">
+-                    {qtyDiff > 0 ? "+" : ""}{qtyDiff} compared with the Excel quantity {e.original.quantity}. The Manager must approve this change.
++                    {qtyDiff > 0 ? "+" : ""}{qtyDiff} compared with the Excel quantity {e.original.quantity}. A Super Admin must approve this change.
+                   </p>
+                 )}
+                 {fieldErr("quantity")}
+@@ -484,7 +491,7 @@ function VerificationDialog({
+                     <input type="checkbox" checked={proposeDifferent} onChange={(ev) => { setProposeDifferent(ev.target.checked); setDirty(true); }} className="mt-1 h-5 w-5" />
+                     <span>
+                       <b>Propose: register as a different material</b> — only if this is physically a different item from{" "}
+-                      {e.sameReference.map((c) => c.itemCode ?? c.name).join(", ")}, which has the same part number. The Manager decides.
++                      {e.sameReference.map((c) => c.itemCode ?? c.name).join(", ")}, which has the same part number. A Super Admin decides.
+                       {e.exactMatch.length > 0 && (
+                         <span className="mt-1 block text-sm font-semibold text-[#ED1C24]">
+                           It matches {e.exactMatch.map((c) => c.itemCode ?? c.name).join(", ")} exactly (unit, type, make, equipment). Describe the measured difference or physical evidence — spelling is not a difference.
+@@ -517,7 +524,7 @@ function VerificationDialog({
+               </button>
+               {!roles.canApprove && (
+                 <button type="button" disabled={busy} onClick={() => save(true)} className="min-h-12 rounded-md bg-[#ED1C24] px-5 font-bold text-white disabled:opacity-50">
+-                  Submit for Manager Review
++                  Submit for Super Admin Review
+                 </button>
+               )}
+               {roles.canApprove && dirty && (
+@@ -532,7 +539,7 @@ function VerificationDialog({
+ 
+         {roles.canApprove && pending && (
+           <section className="rounded-md border-2 border-[#ED1C24] p-4">
+-            <p className="font-black text-[#111827]">Manager decision</p>
++            <p className="font-black text-[#111827]">Super Admin decision</p>
+             <p className="text-sm text-[#4B5563]">
+               The material is matched again with the saved details before anything is posted. Quantity to post: <b>{e.effective.quantity} {e.effective.unit}</b>
+               {e.effective.quantity !== e.original.quantity && ` (Excel: ${e.original.quantity} ${e.original.unit})`}.
+diff --git a/components/store/opening-stock-batch-panel.tsx b/components/store/opening-stock-batch-panel.tsx
+index 83ca19e..63d251d 100644
+--- a/components/store/opening-stock-batch-panel.tsx
++++ b/components/store/opening-stock-batch-panel.tsx
+@@ -14,7 +14,7 @@ import type { RowDecision } from "@/lib/store/opening-stock-matching";
+ import { ErrorBox, ResultCards, ResultTable } from "@/components/store/opening-stock-import-shared";
+ 
+ // One import batch: its result, and its held rows. An approver (System
+-// Administrator / Maintenance Manager) resolves held rows here — Use existing,
++// Administrator) resolves held rows here — Use existing,
+ // Register as new, or Do not import (with a reason) — without uploading the
+ // file again. Rows already resolved are never posted twice.
+ 
+@@ -23,6 +23,13 @@ type Choice = { value: string; reason: string };
+ export function OpeningStockBatchPanel({ batchReference, onClose }: { batchReference: string; onClose: () => void }) {
+   const [batch, setBatch] = useState<OpeningStockBatchView | null>(null);
+   const [error, setError] = useState<string | null>(null);
++  // The message is above a long form: bring it to the person who pressed the button.
++  const errorRef = useRef<HTMLDivElement>(null);
++  useEffect(() => {
++    if (!error) return;
++    errorRef.current?.focus({ preventScroll: true });
++    errorRef.current?.scrollIntoView({ block: "center" });
++  }, [error]);
+   const [loading, setLoading] = useState(true);
+   const [choices, setChoices] = useState<Record<number, Choice>>({});
+   const [picked, setPicked] = useState<Record<string, OpeningStockMaterialOption>>({});
+@@ -83,7 +90,7 @@ export function OpeningStockBatchPanel({ batchReference, onClose }: { batchRefer
+         <ArrowLeft className="h-4 w-4" aria-hidden /> Back to import
+       </button>
+ 
+-      {error && <ErrorBox message={error} />}
++      {error && <div ref={errorRef} tabIndex={-1} className="outline-none"><ErrorBox message={error} /></div>}
+       {!batch && loading && <p className="text-sm text-[#4B5563]">Loading batch…</p>}
+ 
+       {batch && (
+@@ -113,7 +120,7 @@ export function OpeningStockBatchPanel({ batchReference, onClose }: { batchRefer
+               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3">
+                 <div>
+                   <p className="text-xs font-black uppercase text-amber-900">Held for review — {held.length} row{held.length !== 1 ? "s" : ""}, no stock recorded</p>
+-                  {!batch.canResolve && <p className="mt-1 text-xs font-semibold text-amber-800">Only the System Administrator or Maintenance Manager can resolve held rows.</p>}
++                  {!batch.canResolve && <p className="mt-1 text-xs font-semibold text-amber-800">Only a Super Admin can resolve held rows.</p>}
+                 </div>
+                 {/* Re-checks every held row against Inventory as it is now, e.g. after a unit was corrected. */}
+                 <button type="button" onClick={() => void load()} disabled={loading} className="min-h-11 rounded-md border border-amber-300 bg-white px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50">
+@@ -281,7 +288,7 @@ function HeldRow({
+           </select>
+           {sameRef && (
+             <p className="mt-1 text-xs text-[#4B5563]">
+-              Register New is not offered: {sameRef.itemCode ?? sameRef.name} already has this part number, so a new record would be a duplicate. If the Manager confirms the two are physically different, use Needs Verification → Register as Different Material.
++              Register New is not offered: {sameRef.itemCode ?? sameRef.name} already has this part number, so a new record would be a duplicate. If the two are physically different, use Needs Verification → Register as Different Material.
+             </p>
+           )}
+           {choice.value === "exclude" && (
+diff --git a/components/store/opening-stock-import-form.tsx b/components/store/opening-stock-import-form.tsx
+index 474a0e4..0b2db11 100644
+--- a/components/store/opening-stock-import-form.tsx
++++ b/components/store/opening-stock-import-form.tsx
+@@ -133,7 +133,7 @@ export function OpeningStockImportForm({ recentBatches, canApprove }: { recentBa
+             <div className="mt-3 flex flex-wrap items-center gap-3">
+               <p className="text-sm font-semibold text-amber-900">
+                 {result.held} row{result.held !== 1 ? "s are" : " is"} held — no stock was recorded for {result.held !== 1 ? "them" : "it"}.
+-                {canApprove ? "" : " The System Administrator or Maintenance Manager resolves held rows."}
++                {canApprove ? "" : " A Super Admin resolves held rows."}
+               </p>
+               <button type="button" onClick={() => setOpenBatch(result.batchReference)} className="min-h-11 rounded-md bg-[#111827] px-4 text-sm font-bold text-white">
+                 {canApprove ? "Resolve held rows" : "View held rows"}
+diff --git a/components/store/opening-stock-not-allowed.tsx b/components/store/opening-stock-not-allowed.tsx
+new file mode 100644
+index 0000000..fff5fa2
+--- /dev/null
++++ b/components/store/opening-stock-not-allowed.tsx
+@@ -0,0 +1,17 @@
++import Link from "next/link";
++
++// Shown instead of the form to inventory users who are not Super Admin.
++export function OpeningStockNotAllowed({ action }: { action: string }) {
++  return (
++    <div className="mx-auto w-full max-w-2xl rounded-md border border-[#E5E7EB] bg-white p-6 text-sm text-[#111827] shadow-sm">
++      <p className="font-bold">Only a Super Admin can {action}.</p>
++      <p className="mt-1">To register a material at zero or receive a delivery, use Add New Material in Inventory Control.</p>
++      <Link
++        href="/store/offline-inventory"
++        className="mt-4 inline-flex min-h-[44px] items-center rounded-md border border-[#D1D5DB] bg-white px-4 text-sm font-bold hover:bg-gray-50"
++      >
++        Back to Inventory Control
++      </Link>
++    </div>
++  );
++}
+diff --git a/components/store/store-balance-view.tsx b/components/store/store-balance-view.tsx
+index c29382c..b5b9542 100644
+--- a/components/store/store-balance-view.tsx
++++ b/components/store/store-balance-view.tsx
+@@ -1443,7 +1443,7 @@ export function StoreBalanceView({
+           subtitle="Register a new material in Inventory Control."
+           onClose={closeFormModal}
+         >
+-          <AddNewMaterialForm modalMode canViewCosts={canViewCosts} categories={allCategories} />
++          <AddNewMaterialForm modalMode canViewCosts={canViewCosts} canAddOpeningStock={isSuperAdmin} categories={allCategories} />
+         </LargeFormModal>
+       )}
+       {showReceiveMaterial && (
+diff --git a/lib/backend/store/opening-stock-import.ts b/lib/backend/store/opening-stock-import.ts
+index fa5d5fe..0554acc 100644
+--- a/lib/backend/store/opening-stock-import.ts
++++ b/lib/backend/store/opening-stock-import.ts
+@@ -12,6 +12,7 @@ import { withBackendTransaction } from "@/lib/backend/shared/transaction";
+ import { MATERIAL_MASTER_IMPORT_LOCK_KEY, cellText } from "@/lib/backend/store/material-master";
+ import { emitOfflineInventoryRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
+ import { OTHER_CATEGORY, normalizeCategory } from "@/components/store/offline-inventory-types";
++import { OPENING_STOCK_FORBIDDEN_MESSAGE, canAddOpeningStock, requireOpeningStockRightNow } from "@/lib/backend/store/opening-stock-right";
+ import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
+ import { IMPORT_FILE_POLICY, IMPORT_FILE_TOO_LARGE_MESSAGE } from "@/lib/files/upload-policy";
+ import {
+@@ -64,15 +65,15 @@ const MAX_FILE_BYTES = IMPORT_FILE_POLICY.maxFileBytes;
+ const HEADER_SEARCH_ROWS = 10;
+ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+ 
+-// Uncertain matches are approved by the System Administrator or the
+-// Maintenance Manager only (approved 2026-11-25).
+-export function canApproveOpeningStockDecisions(context: CurrentUserContext): boolean {
+-  return context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager";
++// Checking a file, importing it and resolving held rows: Super Admin only
++// (business decision 2026-12-28), whether or not a row matches clearly.
++function requireImport(context: CurrentUserContext) {
++  if (!canAddOpeningStock(context)) throw new AppError(OPENING_STOCK_FORBIDDEN_MESSAGE, { code: "FORBIDDEN" });
+ }
+ 
+ function requireManage(context: CurrentUserContext) {
+   if (!canManageOfflineInventory(context)) {
+-    throw new AppError("You do not have permission to import opening stock.", { code: "FORBIDDEN" });
++    throw new AppError("You do not have permission to view opening stock imports.", { code: "FORBIDDEN" });
+   }
+ }
+ 
+@@ -283,7 +284,7 @@ export function withLabels(rows: ClassifiedOpeningStockRow[]): OpeningStockPrevi
+ 
+ // Reads the file and checks every row against Inventory. Never writes.
+ export async function previewOpeningStockImport(context: CurrentUserContext, file: unknown): Promise<OpeningStockPreview> {
+-  requireManage(context);
++  requireImport(context);
+   const parsed = await readOpeningStockFile(file);
+   const [inventory, previous] = await Promise.all([loadInventory(prisma), previousBatchFor(prisma, parsed)]);
+   const rows = classifyOpeningStockRows(parsed.rows, buildMaterialIndex(inventory.materials, inventory.postedImportKeys));
+@@ -294,7 +295,7 @@ export async function previewOpeningStockImport(context: CurrentUserContext, fil
+     fingerprint: sha256(previewFingerprintSource(rows)),
+     rows: withLabels(rows),
+     summary: summarizeOpeningStock(rows),
+-    canApprove: canApproveOpeningStockDecisions(context),
++    canApprove: canAddOpeningStock(context),
+     previousBatch: previous
+       ? { batchReference: previous.batch_reference, fileName: previous.file_name, importedAt: previous.created_at.toISOString() }
+       : null,
+@@ -560,13 +561,13 @@ export async function confirmOpeningStockImport(
+   clientSubmissionId: string,
+   expectedFingerprint: string
+ ): Promise<OpeningStockImportResult> {
+-  requireManage(context);
++  requireImport(context);
+   if (!UUID_RE.test(clientSubmissionId)) throw new AppError("Import request is not valid. Check the file again.", { code: "BAD_REQUEST" });
+   const parsed = await readOpeningStockFile(file);
+-  const canApprove = canApproveOpeningStockDecisions(context);
+ 
+   const outcome = await withBackendTransaction(context.userId, async (tx) => {
+     await takeImportLocks(tx);
++    await requireOpeningStockRightNow(tx, context.userId);
+ 
+     const repeat = await tx.opening_stock_import_batches.findUnique({ where: { client_submission_id: clientSubmissionId }, select: { id: true } });
+     if (repeat) return { repeatId: repeat.id };
+@@ -587,7 +588,7 @@ export async function confirmOpeningStockImport(
+     }
+     let resolved;
+     try {
+-      resolved = resolveOpeningStockDecisions(rows, decisions, index, canApprove);
++      resolved = resolveOpeningStockDecisions(rows, decisions, index, true);
+     } catch (error) {
+       if (error instanceof DecisionError) throw new AppError(error.message, { code: "VALIDATION_ERROR" });
+       throw error;
+@@ -776,7 +777,7 @@ export async function getOpeningStockBatch(context: CurrentUserContext, batchRef
+     failed: summary.failed,
+     excluded: summary.excluded,
+     postedQuantity: summary.postedQuantity,
+-    canResolve: canApproveOpeningStockDecisions(context),
++    canResolve: canAddOpeningStock(context),
+     rows: summary.rows.map((r, i) => ({
+       ...r,
+       classification: records[i].classification,
+@@ -795,7 +796,7 @@ export type OpeningStockResolveResult = {
+ };
+ 
+ // Resolves held rows of a batch: Use existing / Register as new / Exclude
+-// (with a reason) / keep holding. Approvers only. One transaction under the
++// (with a reason) / keep holding. Super Admin only. One transaction under the
+ // import lock with the batch's rows locked, so a retry or a second approver
+ // never posts a row twice: a row that is no longer held is reported, not
+ // changed. The source values come from the batch record — the file is not
+@@ -808,15 +809,13 @@ export async function resolveHeldOpeningStockRows(
+   // row changed since then is refused rather than posted on stale details.
+   options: { expectedVersions?: Record<number, number>; note?: string } = {}
+ ): Promise<OpeningStockResolveResult> {
+-  requireManage(context);
+-  if (!canApproveOpeningStockDecisions(context)) {
+-    throw new AppError("Only the System Administrator or Maintenance Manager can resolve held rows.", { code: "FORBIDDEN" });
+-  }
++  requireImport(context);
+   const decided = Object.entries(decisions).filter(([, d]) => d.action !== "hold");
+   if (decided.length === 0) throw new AppError("Choose a decision for at least one held row.", { code: "VALIDATION_ERROR" });
+ 
+   const outcome = await withBackendTransaction(context.userId, async (tx) => {
+     await takeImportLocks(tx);
++    await requireOpeningStockRightNow(tx, context.userId);
+     const batch = await tx.opening_stock_import_batches.findUnique({ where: { batch_reference: batchReference } });
+     if (!batch) throw new AppError("Import batch not found.", { code: "NOT_FOUND" });
+     await tx.$queryRaw`SELECT id FROM opening_stock_import_rows WHERE batch_id = ${batch.id}::uuid FOR UPDATE`;
+diff --git a/lib/backend/store/opening-stock-right.ts b/lib/backend/store/opening-stock-right.ts
+new file mode 100644
+index 0000000..73eb1ed
+--- /dev/null
++++ b/lib/backend/store/opening-stock-right.ts
+@@ -0,0 +1,26 @@
++import "server-only";
++
++import type { CurrentUserContext } from "@/lib/auth/context";
++import type { BackendTransaction } from "@/lib/backend/shared/transaction";
++import { AppError } from "@/lib/errors/app-error";
++
++// FALLBACK BUILD: opening stock stays Super Admin only through every route,
++// as in the release (lib/backend/store/register-material.ts there).
++export function canAddOpeningStock(context: CurrentUserContext): boolean {
++  return context.role?.slug === "super_admin";
++}
++
++export const OPENING_STOCK_FORBIDDEN_MESSAGE = "Only a Super Admin can add opening stock. Nothing was saved.";
++
++// The role as it is now, held until the save ends.
++export async function currentRoleSlug(tx: BackendTransaction, profileId: string): Promise<string | null> {
++  const rows = await tx.$queryRaw<{ slug: string }[]>`
++    SELECT r.slug FROM public.profiles p JOIN public.roles r ON r.id = p.role_id
++    WHERE p.id = ${profileId}::uuid AND p.is_active AND p.deleted_at IS NULL
++    FOR SHARE OF p`;
++  return rows[0]?.slug ?? null;
++}
++
++export async function requireOpeningStockRightNow(tx: BackendTransaction, profileId: string) {
++  if ((await currentRoleSlug(tx, profileId)) !== "super_admin") throw new AppError(OPENING_STOCK_FORBIDDEN_MESSAGE, { code: "FORBIDDEN" });
++}
+diff --git a/lib/backend/store/opening-stock-verification.ts b/lib/backend/store/opening-stock-verification.ts
+index bf8dfb8..8f32a18 100644
+--- a/lib/backend/store/opening-stock-verification.ts
++++ b/lib/backend/store/opening-stock-verification.ts
+@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db/prisma";
+ import type { CurrentUserContext } from "@/lib/auth/context";
+ import { AppError } from "@/lib/errors/app-error";
+ import { withBackendTransaction } from "@/lib/backend/shared/transaction";
++import { currentRoleSlug } from "@/lib/backend/store/opening-stock-right";
+ import { searchOfflineInventoryMaterials } from "@/lib/store/offline-inventory-data";
+ import {
+   DIFFERENT_REASON_MIN,
+@@ -48,13 +49,20 @@ export function verificationRoles(context: CurrentUserContext): VerificationRole
+   return verificationRolesFor(context.role?.slug, context.permissions);
+ }
+ 
++// The same check with the role as it is now, inside the saving transaction.
++async function requireRoleNow(tx: Prisma.TransactionClient, context: CurrentUserContext, need: "canEdit" | "canApprove"): Promise<VerificationRoles> {
++  const roles = verificationRolesFor(await currentRoleSlug(tx, context.userId), []);
++  requireRole(roles, need);
++  return roles;
++}
++
+ function requireRole(roles: VerificationRoles, need: "canView" | "canEdit" | "canApprove") {
+   if (roles[need]) return;
+   throw new AppError(
+     need === "canApprove"
+-      ? "Only the Maintenance Manager or System Administrator can do this."
++      ? "Only a Super Admin can decide on these materials. Nothing was saved."
+       : need === "canEdit"
+-        ? "Only Maintenance Data Entry, the Maintenance Manager or the System Administrator can correct materials."
++        ? "Only Maintenance Data Entry or a Super Admin can correct materials. Nothing was saved."
+         : "You do not have access to Needs Verification.",
+     { code: "FORBIDDEN" }
+   );
+@@ -252,13 +260,13 @@ async function lockRow(tx: Prisma.TransactionClient, rowId: string, version: num
+ 
+ // Saving a draft or submitting for review never posts stock.
+ export async function saveVerificationCorrection(context: CurrentUserContext, input: SaveCorrectionInput) {
+-  const roles = verificationRoles(context);
+-  requireRole(roles, "canEdit");
++  requireRole(verificationRoles(context), "canEdit");
+   return withBackendTransaction(context.userId, async (tx) => {
++    const roles = await requireRoleNow(tx, context, "canEdit");
+     const row = await lockRow(tx, input.rowId, input.version);
+     const from = deriveVerificationStatus(row.outcome, row.verification_status);
+     if (from === "waiting_for_manager" && !roles.canApprove) {
+-      throw new AppError("This material is waiting for the Manager. Ask the Manager to return it if it needs more changes.", { code: "CONFLICT" });
++      throw new AppError("This material is waiting for a Super Admin. Ask them to return it if it needs more changes.", { code: "CONFLICT" });
+     }
+     const source = sourceRowOf(row);
+     const errors = validateCorrection(input.values, input.reason, input.submit, source);
+@@ -334,7 +342,7 @@ export async function saveVerificationCorrection(context: CurrentUserContext, in
+         action: input.submit ? "offline_inventory.opening_stock_correction_submitted" : "offline_inventory.opening_stock_correction_saved",
+         entity_type: "opening_stock_import_row",
+         entity_id: row.id,
+-        summary: `Opening stock row ${row.row_number}: correction ${input.submit ? "submitted for Manager review" : "saved as draft"}`,
++        summary: `Opening stock row ${row.row_number}: correction ${input.submit ? "submitted for Super Admin review" : "saved as draft"}`,
+         metadata: { rowNumber: row.row_number, batchId: row.batch_id, ...details } as Prisma.InputJsonValue,
+       },
+     });
+@@ -342,7 +350,7 @@ export async function saveVerificationCorrection(context: CurrentUserContext, in
+   });
+ }
+ 
+-// ── Manager: return / keep on hold ─────────────────────────────────────────
++// ── Super Admin: return / keep on hold ─────────────────────────────────────────
+ 
+ async function setReviewStatus(context: CurrentUserContext, input: { rowId: string; version: number; note: string }, kind: "returned" | "on_hold") {
+   requireRole(verificationRoles(context), "canApprove");
+@@ -350,6 +358,7 @@ async function setReviewStatus(context: CurrentUserContext, input: { rowId: stri
+     throw new AppError("Explain what needs correcting (at least 5 characters).", { code: "VALIDATION_ERROR", fieldErrors: { note: ["Explain what needs correcting."] } });
+   }
+   return withBackendTransaction(context.userId, async (tx) => {
++    await requireRoleNow(tx, context, "canApprove");
+     const row = await lockRow(tx, input.rowId, input.version);
+     const from = deriveVerificationStatus(row.outcome, row.verification_status);
+     const now = new Date();
+@@ -383,7 +392,7 @@ export function keepVerificationOnHold(context: CurrentUserContext, input: { row
+   return setReviewStatus(context, input, "on_hold");
+ }
+ 
+-// ── Manager: Use Existing / Register New / Do Not Import ───────────────────
++// ── Super Admin: Use Existing / Register New / Do Not Import ───────────────────
+ 
+ // Posts through the existing safe resolution path: import locks, the
+ // batch rows locked, re-matching with the corrected details, duplicate and
 diff --git a/lib/store/offline-inventory-data.ts b/lib/store/offline-inventory-data.ts
 index 7a70c6f..463a5fe 100644
 --- a/lib/store/offline-inventory-data.ts
@@ -50,6 +814,71 @@ index 7a70c6f..463a5fe 100644
  // Inventory Clarity, Low Stock, and Bulk Unit Balance Unit 10G.62, Task 2/3
  // — called only from addNewMaterialAction, and only when the user actually
  // entered a minimum stock and/or reorder quantity (never creates an empty
+diff --git a/lib/store/opening-stock-matching.ts b/lib/store/opening-stock-matching.ts
+index 8480ea7..6a2ff91 100644
+--- a/lib/store/opening-stock-matching.ts
++++ b/lib/store/opening-stock-matching.ts
+@@ -997,7 +997,7 @@ export function resolveRowOutcome(
+ 
+   if (decision.action === "register_different") {
+     if (!canApproveUncertain) {
+-      throw new DecisionError(row.rowNumber, "Only the System Administrator or Maintenance Manager can register a material as different.");
++      throw new DecisionError(row.rowNumber, "Only a Super Admin can register a material as different.");
+     }
+     const blocked = registerDifferentBlock(row, index);
+     if (blocked) throw new DecisionError(row.rowNumber, blocked);
+@@ -1052,7 +1052,7 @@ export function resolveRowOutcome(
+     (decision.action === "register_new" && row.classification === "new") ||
+     (decision.action === "use_existing" && row.classification === "existing" && row.match?.key === decision.materialKey);
+   if (!isProposed && !canApproveUncertain) {
+-    throw new DecisionError(row.rowNumber, "Only the System Administrator or Maintenance Manager can approve this decision.");
++    throw new DecisionError(row.rowNumber, "Only a Super Admin can approve this decision.");
+   }
+ 
+   if (decision.action === "exclude") {
+@@ -1069,7 +1069,7 @@ export function resolveRowOutcome(
+     if (sameRef) {
+       throw new DecisionError(
+         row.rowNumber,
+-        `${sameRef.name}${sameRef.itemCode ? ` (${sameRef.itemCode})` : ""} already has this part number. Use that material (once its unit agrees) or do not import the row — a duplicate material is not created. If the Manager confirms the two are physically different, use Register as Different Material.`
++        `${sameRef.name}${sameRef.itemCode ? ` (${sameRef.itemCode})` : ""} already has this part number. Use that material (once its unit agrees) or do not import the row — a duplicate material is not created. If the two are physically different, use Register as Different Material.`
+       );
+     }
+     const spaced = spacedReferenceMaterials(row, index);
+diff --git a/lib/store/opening-stock-verification-rules.ts b/lib/store/opening-stock-verification-rules.ts
+index 33673df..ed42ee7 100644
+--- a/lib/store/opening-stock-verification-rules.ts
++++ b/lib/store/opening-stock-verification-rules.ts
+@@ -103,7 +103,7 @@ export type VerificationStatus =
+ export const STATUS_LABELS: Record<VerificationStatus, string> = {
+   needs_verification: "Needs Verification",
+   correction_in_progress: "Correction in Progress",
+-  waiting_for_manager: "Waiting for Manager",
++  waiting_for_manager: "Waiting for Super Admin",
+   returned: "Returned for Correction",
+   completed: "Completed",
+   excluded: "Excluded",
+@@ -136,7 +136,7 @@ export function verificationIssue(row: ClassifiedOpeningStockRow): VerificationI
+         row.classification === "existing"
+           ? `With the current details this row matches ${top?.itemCode ?? row.match?.itemCode ?? "an existing material"} exactly.`
+           : "With the current details nothing in Inventory resembles this material.",
+-      action: row.classification === "existing" ? "Manager: choose Use Existing to post the stock." : "Manager: choose Register New to create it with a new Item Code.",
++      action: row.classification === "existing" ? "Super Admin: choose Use Existing to post the stock." : "Super Admin: choose Register New to create it with a new Item Code.",
+     };
+   }
+   if (top && top.unitCompatibility === "incompatible") {
+@@ -185,7 +185,9 @@ export type VerificationRoles = { canView: boolean; canEdit: boolean; canApprove
+ 
+ export function verificationRolesFor(roleSlug: string | null | undefined, permissions: readonly string[]): VerificationRoles {
+   const slug = roleSlug ?? "";
+-  const canApprove = slug === "super_admin" || slug === "maintenance_manager";
++  // Deciding posts opening stock, so it is Super Admin only. The Manager
++  // reviews (view only); Data Entry corrects and submits, which posts nothing.
++  const canApprove = slug === "super_admin";
+   const canEdit = canApprove || slug === "maintenance_data_entry";
+-  return { canView: slug === "super_admin" || permissions.includes("parts.view") || canEdit, canEdit, canApprove };
++  return { canView: permissions.includes("parts.view") || canEdit || slug === "maintenance_manager", canEdit, canApprove };
+ }
 diff --git a/lib/work-orders/closed-card-stock-price.ts b/lib/work-orders/closed-card-stock-price.ts
 index 035210f..82e8a7c 100644
 --- a/lib/work-orders/closed-card-stock-price.ts
