@@ -1,12 +1,26 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 
 import { PageHeader } from "@/components/ui/page-header";
 import { OpeningStockForm } from "@/components/store/opening-stock-form";
+import { OpeningStockNotAllowed } from "@/components/store/opening-stock-not-allowed";
+import { canAddOpeningStock, getOpeningStockTarget } from "@/lib/backend/store/register-material";
 import { requireOfflineInventoryManage } from "@/lib/store/offline-inventory-data";
 
-export default async function AddOpeningStockPage() {
-  await requireOfflineInventoryManage();
+export default async function AddOpeningStockPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const context = await requireOfflineInventoryManage();
+  // ?material=<key>: opened from Add New Material for a material that already
+  // exists. Other roles see who can do it instead of the form.
+  const { material } = (await searchParams) ?? {};
+  const key = typeof material === "string" ? material.trim() : "";
+  const allowed = canAddOpeningStock(context);
+  const target = allowed && key ? await getOpeningStockTarget(context, key) : null;
+  if (allowed && key && !target) redirect("/store/offline-inventory?error=permission-denied");
 
   return (
     <>
@@ -24,7 +38,11 @@ export default async function AddOpeningStockPage() {
         }
       />
       <div className="p-4 lg:p-6">
-        <OpeningStockForm />
+        {allowed ? (
+          <OpeningStockForm existing={target} />
+        ) : (
+          <OpeningStockNotAllowed action="add opening stock" />
+        )}
       </div>
     </>
   );

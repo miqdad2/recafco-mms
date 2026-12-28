@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, ClipboardCheck, History, Pencil, Search } from "lucide-react";
 
@@ -31,7 +31,7 @@ const STATUS_STYLE: Record<VerificationStatus, string> = {
 
 const ACTION_LABEL: Record<string, string> = {
   draft_saved: "Correction saved as draft",
-  submitted: "Submitted for Manager review",
+  submitted: "Submitted for review",
   returned: "Returned for correction",
   kept_on_hold: "Kept on hold",
   posted_existing: "Stock added to existing material",
@@ -93,8 +93,8 @@ export function NeedsVerificationView({ list }: { list: VerificationList }) {
           {list.roles.canApprove
             ? "You can correct details and decide: Use Existing, Register New, Return for Correction, Keep on Hold or Do Not Import."
             : list.roles.canEdit
-              ? "You can correct details, save a draft and submit it. The Maintenance Manager then decides and the stock is recorded."
-              : "You can view these materials. Maintenance Data Entry corrects them and the Maintenance Manager decides."}
+              ? "You can correct details, save a draft and submit it. A Super Admin then decides and the stock is recorded."
+              : "You can view these materials. Maintenance Data Entry corrects them and a Super Admin decides."}
         </p>
       </div>
 
@@ -195,7 +195,7 @@ function EntryCard({ entry: e, roles, onOpen }: { entry: VerificationEntry; role
       {qtyChanged && (
         <p className="mt-2 text-sm font-semibold text-blue-800">
           Quantity changed from the Excel value {e.original.quantity} {e.original.unit}
-          {pending ? " — needs Manager approval." : e.status === "completed" ? " — approved by the Manager." : "."}
+          {pending ? " — needs Super Admin approval." : e.status === "completed" ? " — approved." : "."}
         </p>
       )}
 
@@ -208,11 +208,11 @@ function EntryCard({ entry: e, roles, onOpen }: { entry: VerificationEntry; role
           <p className="mt-1 text-sm font-semibold text-[#111827]">What to do: {e.issue.action}</p>
         </div>
       )}
-      {e.reviewNote && e.status === "returned" && <p className="mt-2 text-sm font-semibold text-[#ED1C24]">Manager: {e.reviewNote}</p>}
+      {e.reviewNote && e.status === "returned" && <p className="mt-2 text-sm font-semibold text-[#ED1C24]">Returned: {e.reviewNote}</p>}
       {e.correction?.remarks && <p className="mt-2 text-sm text-[#4B5563]">Remarks: {e.correction.remarks}</p>}
       {e.differentProposal && (
         <p className="mt-2 rounded-md border border-purple-200 bg-purple-50 px-3 py-2 text-sm font-semibold text-purple-900">
-          Data Entry proposes: register as a different material{e.differentProposal.reason ? ` — “${e.differentProposal.reason}”` : ""}. The Manager decides.
+          Data Entry proposes: register as a different material{e.differentProposal.reason ? ` — “${e.differentProposal.reason}”` : ""}. A Super Admin decides.
         </p>
       )}
 
@@ -271,6 +271,13 @@ function VerificationDialog({
   const [dirty, setDirty] = useState(false);
   const [errors, setErrors] = useState<Record<string, string[]>>({});
   const [error, setError] = useState<string | null>(null);
+  // The message is above a long form: bring it to the person who pressed the button.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!error) return;
+    errorRef.current?.focus({ preventScroll: true });
+    errorRef.current?.scrollIntoView({ block: "center" });
+  }, [error]);
   const [busy, setBusy] = useState(false);
   const [decision, setDecision] = useState<Decision>(e.suggested && e.suggested.unitCompatibility !== "incompatible" && e.candidates.length === 1 ? "use_existing" : "hold");
   const [decisionKey, setDecisionKey] = useState<string>(e.correction?.proposed?.key ?? (e.candidates.find((c) => c.unitCompatibility !== "incompatible")?.key ?? ""));
@@ -321,7 +328,7 @@ function VerificationDialog({
       return;
     }
     router.refresh();
-    onDone(submit ? `Row ${e.rowNumber} was submitted for Manager review. No stock has been recorded yet.` : `Row ${e.rowNumber}: draft saved. No stock has been recorded.`);
+    onDone(submit ? `Row ${e.rowNumber} was submitted for Super Admin review. No stock has been recorded yet.` : `Row ${e.rowNumber}: draft saved. No stock has been recorded.`);
   }
 
   async function decide() {
@@ -387,7 +394,7 @@ function VerificationDialog({
     <LargeFormModal title={`Excel row ${e.rowNumber} — ${e.effective.name}`} subtitle={`${STATUS_LABELS[e.status]} · ${e.batchReference}`} onClose={onClose}>
       <div className="space-y-5 text-base">
         {error && (
-          <div className="rounded-md border border-[#ED1C24] bg-red-50 px-4 py-3 font-semibold text-[#ED1C24]" role="alert">
+          <div ref={errorRef} tabIndex={-1} className="rounded-md border border-[#ED1C24] bg-red-50 px-4 py-3 font-semibold text-[#ED1C24] outline-none" role="alert">
             {error}
           </div>
         )}
@@ -449,7 +456,7 @@ function VerificationDialog({
                 <input className={inputCls} value={form.quantity} onChange={(ev) => set("quantity", ev.target.value.replace(/[^0-9]/g, ""))} inputMode="numeric" />
                 {qtyDiff !== 0 && Number.isFinite(qtyDiff) && (
                   <p className="mt-1 text-sm font-bold text-blue-800">
-                    {qtyDiff > 0 ? "+" : ""}{qtyDiff} compared with the Excel quantity {e.original.quantity}. The Manager must approve this change.
+                    {qtyDiff > 0 ? "+" : ""}{qtyDiff} compared with the Excel quantity {e.original.quantity}. A Super Admin must approve this change.
                   </p>
                 )}
                 {fieldErr("quantity")}
@@ -484,7 +491,7 @@ function VerificationDialog({
                     <input type="checkbox" checked={proposeDifferent} onChange={(ev) => { setProposeDifferent(ev.target.checked); setDirty(true); }} className="mt-1 h-5 w-5" />
                     <span>
                       <b>Propose: register as a different material</b> — only if this is physically a different item from{" "}
-                      {e.sameReference.map((c) => c.itemCode ?? c.name).join(", ")}, which has the same part number. The Manager decides.
+                      {e.sameReference.map((c) => c.itemCode ?? c.name).join(", ")}, which has the same part number. A Super Admin decides.
                       {e.exactMatch.length > 0 && (
                         <span className="mt-1 block text-sm font-semibold text-[#ED1C24]">
                           It matches {e.exactMatch.map((c) => c.itemCode ?? c.name).join(", ")} exactly (unit, type, make, equipment). Describe the measured difference or physical evidence — spelling is not a difference.
@@ -517,7 +524,7 @@ function VerificationDialog({
               </button>
               {!roles.canApprove && (
                 <button type="button" disabled={busy} onClick={() => save(true)} className="min-h-12 rounded-md bg-[#ED1C24] px-5 font-bold text-white disabled:opacity-50">
-                  Submit for Manager Review
+                  Submit for Super Admin Review
                 </button>
               )}
               {roles.canApprove && dirty && (
@@ -532,7 +539,7 @@ function VerificationDialog({
 
         {roles.canApprove && pending && (
           <section className="rounded-md border-2 border-[#ED1C24] p-4">
-            <p className="font-black text-[#111827]">Manager decision</p>
+            <p className="font-black text-[#111827]">Super Admin decision</p>
             <p className="text-sm text-[#4B5563]">
               The material is matched again with the saved details before anything is posted. Quantity to post: <b>{e.effective.quantity} {e.effective.unit}</b>
               {e.effective.quantity !== e.original.quantity && ` (Excel: ${e.original.quantity} ${e.original.unit})`}.

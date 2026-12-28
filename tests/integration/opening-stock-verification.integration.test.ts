@@ -4,7 +4,7 @@
 //   DATABASE_URL=postgresql://.../recafco_osi_test npm run test:integration
 //
 // Imports a small file whose uncertain rows are held, then walks them
-// through Data Entry corrections, Manager review and posting.
+// through Data Entry corrections, Super Admin review and posting.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { register } from "node:module";
@@ -116,8 +116,8 @@ describe("Needs Verification workflow (disposable DB)", () => {
       [itos("CLEAR NEW GASKET"), "Mechanical", "", "", 7, "PCS"], // row 6: clear new → posted at import
       [setMat2.name, "Mechanical", "", "", 9, "PCS"], //          row 7: Unit Mismatch (for duplicate test)
     ]);
-    const p = await importSvc.previewOpeningStockImport(dataEntry, file);
-    const r = await importSvc.confirmOpeningStockImport(dataEntry, file, {}, uuid(), p.fingerprint);
+    const p = await importSvc.previewOpeningStockImport(admin, file);
+    const r = await importSvc.confirmOpeningStockImport(admin, file, {}, uuid(), p.fingerprint);
     assert.deepEqual([r.held, r.registeredNew], [5, 1]);
     batchReference = r.batchReference;
     const batch = await prisma.opening_stock_import_batches.findUniqueOrThrow({ where: { batch_reference: batchReference } });
@@ -164,10 +164,10 @@ describe("Needs Verification workflow (disposable DB)", () => {
 
   it("3. Data Entry cannot approve, return, hold or post", async () => {
     const e2 = await entry(2, dataEntry);
-    await assert.rejects(svc.resolveVerificationEntry(dataEntry, { rowId: e2.id, version: e2.version, decision: { action: "use_existing", materialKey: setMat.key } }), /Maintenance Manager or System Administrator/);
-    await assert.rejects(svc.returnVerificationForCorrection(dataEntry, { rowId: e2.id, version: e2.version, note: "please fix" }), /Maintenance Manager or System Administrator/);
-    await assert.rejects(svc.keepVerificationOnHold(dataEntry, { rowId: e2.id, version: e2.version, note: "" }), /Maintenance Manager or System Administrator/);
-    await assert.rejects(importSvc.resolveHeldOpeningStockRows(dataEntry, batchReference, { 2: { action: "use_existing", materialKey: setMat.key } }), /System Administrator or Maintenance Manager/);
+    await assert.rejects(svc.resolveVerificationEntry(dataEntry, { rowId: e2.id, version: e2.version, decision: { action: "use_existing", materialKey: setMat.key } }), /Only a Super Admin/);
+    await assert.rejects(svc.returnVerificationForCorrection(dataEntry, { rowId: e2.id, version: e2.version, note: "please fix" }), /Only a Super Admin/);
+    await assert.rejects(svc.keepVerificationOnHold(dataEntry, { rowId: e2.id, version: e2.version, note: "" }), /Only a Super Admin/);
+    await assert.rejects(importSvc.resolveHeldOpeningStockRows(dataEntry, batchReference, { 2: { action: "use_existing", materialKey: setMat.key } }), /Only a Super Admin/);
   });
 
   it("Store Keeper can view the list but not correct it", async () => {
@@ -188,13 +188,13 @@ describe("Needs Verification workflow (disposable DB)", () => {
     await svc.saveVerificationCorrection(dataEntry, { rowId: e2.id, version: e2.version, values, proposedMaterialKey: setMat.key, reason: "Store count: 4 sets, sold as sets", submit: true });
     const waiting = await entry(2, dataEntry);
     assert.equal(waiting.status, "waiting_for_manager");
-    await assert.rejects(svc.saveVerificationCorrection(dataEntry, { rowId: waiting.id, version: waiting.version, values, proposedMaterialKey: null, reason: "x", submit: false }), /waiting for the Manager/);
+    await assert.rejects(svc.saveVerificationCorrection(dataEntry, { rowId: waiting.id, version: waiting.version, values, proposedMaterialKey: null, reason: "x", submit: false }), /waiting for a Super Admin/);
   });
 
-  it("4/5. Manager returns it; Data Entry resubmits; Manager approves Use Existing with the corrected unit and quantity", async () => {
+  it("4/5. Super Admin returns it; Data Entry resubmits; Super Admin approves Use Existing with the corrected unit and quantity", async () => {
     let e2 = await entry(2);
-    await assert.rejects(svc.returnVerificationForCorrection(manager, { rowId: e2.id, version: e2.version, note: "" }), /Explain what needs correcting/);
-    await svc.returnVerificationForCorrection(manager, { rowId: e2.id, version: e2.version, note: "Please confirm the count with the store." });
+    await assert.rejects(svc.returnVerificationForCorrection(admin, { rowId: e2.id, version: e2.version, note: "" }), /Explain what needs correcting/);
+    await svc.returnVerificationForCorrection(admin, { rowId: e2.id, version: e2.version, note: "Please confirm the count with the store." });
     e2 = await entry(2, dataEntry);
     assert.equal(e2.status, "returned");
     assert.equal(e2.reviewNote, "Please confirm the count with the store.");
@@ -204,7 +204,7 @@ describe("Needs Verification workflow (disposable DB)", () => {
     e2 = await entry(2);
     assert.equal(e2.issue?.label.startsWith("Ready"), true, "re-matched with the corrected unit: an exact match");
     const codeBefore = (await prisma.inventory_material_settings.findFirstOrThrow({ where: { manual_material_name: setMat.name, unit: setMat.unit } })).item_code;
-    const posted = await svc.resolveVerificationEntry(manager, { rowId: e2.id, version: e2.version, decision: { action: "use_existing", materialKey: setMat.key } });
+    const posted = await svc.resolveVerificationEntry(admin, { rowId: e2.id, version: e2.version, decision: { action: "use_existing", materialKey: setMat.key } });
     assert.deepEqual([posted.outcome, posted.quantity, posted.unit, posted.itemCode], ["posted_existing", 4, "Set", codeBefore]);
     const done = await entry(2);
     assert.equal(done.status, "completed");
@@ -234,7 +234,7 @@ describe("Needs Verification workflow (disposable DB)", () => {
     const e3 = await entry(3, admin);
     const results = await Promise.allSettled([
       svc.resolveVerificationEntry(admin, { rowId: e3.id, version: e3.version, decision: { action: "use_existing", materialKey: refMat.key } }),
-      svc.resolveVerificationEntry(manager, { rowId: e3.id, version: e3.version, decision: { action: "use_existing", materialKey: refMat.key } }),
+      svc.resolveVerificationEntry(admin, { rowId: e3.id, version: e3.version, decision: { action: "use_existing", materialKey: refMat.key } }),
       svc.resolveVerificationEntry(admin, { rowId: e3.id, version: e3.version, decision: { action: "use_existing", materialKey: refMat.key } }),
     ]);
     assert.equal(results.filter((x) => x.status === "fulfilled").length, 1, "one decision posts");
@@ -245,16 +245,16 @@ describe("Needs Verification workflow (disposable DB)", () => {
       /already been completed/
     );
     const e4 = await entry(4);
-    await svc.keepVerificationOnHold(manager, { rowId: e4.id, version: e4.version, note: "Waiting for the store" });
-    await assert.rejects(svc.keepVerificationOnHold(manager, { rowId: e4.id, version: e4.version, note: "again" }), /changed this material meanwhile/);
+    await svc.keepVerificationOnHold(admin, { rowId: e4.id, version: e4.version, note: "Waiting for the store" });
+    await assert.rejects(svc.keepVerificationOnHold(admin, { rowId: e4.id, version: e4.version, note: "again" }), /changed this material meanwhile/);
   });
 
   it("7/9. corrected details are matched again: an existing name is never registered twice; distinct items get unique AMSOS codes", async () => {
     // Row 7 corrected to the exact name of an existing material: Register New is refused.
     const e7 = await entry(7);
-    await svc.saveVerificationCorrection(manager, { rowId: e7.id, version: e7.version, values: { materialName: setMat2.name, partNumber: null, category: null, unit: "SET", quantity: null, remarks: null }, proposedMaterialKey: null, reason: "Unit is SET", submit: true });
+    await svc.saveVerificationCorrection(admin, { rowId: e7.id, version: e7.version, values: { materialName: setMat2.name, partNumber: null, category: null, unit: "SET", quantity: null, remarks: null }, proposedMaterialKey: null, reason: "Unit is SET", submit: true });
     const e7b = await entry(7);
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: e7b.id, version: e7b.version, decision: { action: "register_new" } }), /already exists/);
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: e7b.id, version: e7b.version, decision: { action: "register_new" } }), /already exists/);
     // The two "TWIN PUMP SEAL" lines: rename one to tell them apart, then register both.
     const e4 = await entry(4);
     await svc.saveVerificationCorrection(dataEntry, { rowId: e4.id, version: e4.version, values: { materialName: itos("TWIN PUMP SEAL LARGE"), partNumber: null, category: null, unit: null, quantity: null, remarks: null }, proposedMaterialKey: null, reason: "Two different sizes", submit: true });
@@ -272,8 +272,8 @@ describe("Needs Verification workflow (disposable DB)", () => {
 
   it("13/14. completed rows leave the pending list but keep their history; excluded rows keep theirs", async () => {
     const e7 = await entry(7);
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: e7.id, version: e7.version, decision: { action: "exclude", reason: "no" } }), /reason/);
-    await svc.resolveVerificationEntry(manager, { rowId: e7.id, version: e7.version, decision: { action: "exclude", reason: "Duplicate of an existing Set material — counted elsewhere" } });
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: e7.id, version: e7.version, decision: { action: "exclude", reason: "no" } }), /reason/);
+    await svc.resolveVerificationEntry(admin, { rowId: e7.id, version: e7.version, decision: { action: "exclude", reason: "Duplicate of an existing Set material — counted elsewhere" } });
     const list = await svc.listVerificationEntries(manager);
     const ours = list.entries.filter((e) => [...rowId.values()].includes(e.id));
     assert.equal(ours.filter((e) => ["needs_verification", "correction_in_progress", "waiting_for_manager", "returned"].includes(e.status)).length, 0, "nothing of this batch is pending");

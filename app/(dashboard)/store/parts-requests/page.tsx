@@ -43,6 +43,7 @@ import {
   OPEN_PR_STATUSES,
 } from "@/lib/display/parts-request-labels";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
+import { getInventoryMaterialForRequest } from "@/lib/backend/general-inventory-requests/service";
 import { canEnterMaterialRequestPrice, canViewCosts, isManagerRole } from "@/lib/security/permissions";
 import { isPriceBasis } from "@/lib/materials/request-pricing";
 import { getReviewedWorkOrderIds } from "@/lib/work-orders/review-status";
@@ -604,6 +605,10 @@ export default async function PartsRequestsPage({
     ? await prisma.profiles.findUnique({ where: { id: context.userId }, select: { full_name: true } })
     : null;
   const generalRequestDateLabel = formatDate(new Date());
+  // ?material=<key>: the request opens with this material and its units
+  // selected (Add New Material → Save and receive materials).
+  const presetMaterialKey = showGeneralFormData ? (single(params.material)?.trim() ?? "") : "";
+  const presetMaterial = presetMaterialKey ? await getInventoryMaterialForRequest(context, presetMaterialKey) : null;
 
   // ── General Inventory / Stock Request detail/receive popup data ──────────
   const genPreviewRequest = validGenPreviewId
@@ -1519,6 +1524,8 @@ export default async function PartsRequestsPage({
               canEnterPrices={showGeneralPrices}
               canRequestUnlinked={isManagerRole(context)}
               errorMessage={newRequestError}
+              presetMaterial={presetMaterial}
+              canReceive={canReceiveGeneral}
             />
           )}
         </LargeFormModal>

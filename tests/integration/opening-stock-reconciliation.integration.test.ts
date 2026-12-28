@@ -54,7 +54,7 @@ describe("Opening Stock — FINAL 275-row reconciliation (disposable DB)", { ski
   let data: typeof import("@/lib/store/offline-inventory-data");
   let actions: typeof import("@/app/actions/offline-inventory");
   type Ctx = Parameters<typeof import("@/lib/backend/store/opening-stock-import")["previewOpeningStockImport"]>[0];
-  let dataEntry: Ctx;
+  let admin: Ctx;
   let bytes: Buffer;
   let source: { row: number; name: string; qty: string; unit: string }[];
   let codesBefore: Map<string, string | null>;
@@ -67,8 +67,8 @@ describe("Opening Stock — FINAL 275-row reconciliation (disposable DB)", { ski
     svc = await import("@/lib/backend/store/opening-stock-import");
     data = await import("@/lib/store/offline-inventory-data");
     actions = await import("@/app/actions/offline-inventory");
-    const profile = await prisma.profiles.findFirstOrThrow({ where: { is_active: true, roles: { slug: "maintenance_data_entry" } }, include: { roles: true } });
-    dataEntry = {
+    const profile = await prisma.profiles.findFirstOrThrow({ where: { is_active: true, roles: { slug: "super_admin" } }, include: { roles: true } });
+    admin = {
       userId: profile.id, authUserId: profile.id, email: null, mustResetPassword: false,
       profile: { id: profile.id, full_name: profile.full_name, employee_number: null, phone: null, job_title: null, department_id: profile.department_id, role_id: profile.role_id, is_active: true, can_view_costs: true },
       department: null, role: { id: profile.roles!.id, name: profile.roles!.name, slug: profile.roles!.slug }, permissions: [],
@@ -100,8 +100,8 @@ describe("Opening Stock — FINAL 275-row reconciliation (disposable DB)", { ski
     assert.equal(source.length, 275);
     assert.equal(source.reduce((s, r) => s + Number(r.qty), 0), 1440);
     const file = new File([new Uint8Array(bytes)], "RECAFCO_MMS_Opening_Stock_FINAL.xlsx");
-    const p = await svc.previewOpeningStockImport(dataEntry, file);
-    const r = await svc.confirmOpeningStockImport(dataEntry, file, {}, crypto.randomUUID(), p.fingerprint);
+    const p = await svc.previewOpeningStockImport(admin, file);
+    const r = await svc.confirmOpeningStockImport(admin, file, {}, crypto.randomUUID(), p.fingerprint);
     batchReference = r.batchReference;
     const sum = (o: string) => r.rows.filter((x) => x.outcome === o).reduce((s, x) => s + Number(x.sourceQuantity), 0);
     assert.deepEqual([r.postedExisting, sum("posted_existing")], [...EXPECTED.existing]);
@@ -211,15 +211,15 @@ describe("Opening Stock — FINAL 275-row reconciliation (disposable DB)", { ski
     const total = (m: Map<string, number>) => [...m.values()].reduce((s, v) => s + v, 0);
     assert.equal(total(now) - total(balancesBefore), 1216, "inventory grew by exactly the posted quantity");
     // Re-import of the same file is refused.
-    const p = await svc.previewOpeningStockImport(dataEntry, new File([new Uint8Array(bytes)], "copy.xlsx"));
+    const p = await svc.previewOpeningStockImport(admin, new File([new Uint8Array(bytes)], "copy.xlsx"));
     assert.equal(p.previousBatch?.batchReference, batchReference);
   });
 
   it("imported stock appears in the Job Card material picker and issues through Issue Material", async () => {
     const token = randomBytes(32).toString("base64url");
-    const user = await prisma.auth_users.findFirstOrThrow({ where: { profile_id: dataEntry.userId } });
+    const user = await prisma.auth_users.findFirstOrThrow({ where: { profile_id: admin.userId } });
     await prisma.auth_sessions.create({
-      data: { user_id: user.id, profile_id: dataEntry.userId, session_token_hash: createHash("sha256").update(token).digest("hex"), expires_at: new Date(Date.now() + 3600_000) },
+      data: { user_id: user.id, profile_id: admin.userId, session_token_hash: createHash("sha256").update(token).digest("hex"), expires_at: new Date(Date.now() + 3600_000) },
     });
     (globalThis as { __TEST_SESSION_TOKEN?: string }).__TEST_SESSION_TOKEN = token;
     const batch = await prisma.opening_stock_import_batches.findUniqueOrThrow({ where: { batch_reference: batchReference } });

@@ -93,6 +93,9 @@ export async function searchInventoryMaterialsForRequestAction(
 
 export async function createGeneralInventoryRequestAction(formData: FormData) {
   const context = await requireUser();
+  // Opened from Add New Material: keep that material selected after an error.
+  const presetKey = String(formData.get("preset_material_key") ?? "").trim();
+  const formHref = `/store/parts-requests?newRequest=1&type=general${presetKey ? `&material=${encodeURIComponent(presetKey)}` : ""}`;
 
   const parsed = createGeneralInventoryRequestSchema.safeParse({
     purpose: String(formData.get("purpose") ?? ""),
@@ -104,10 +107,10 @@ export async function createGeneralInventoryRequestAction(formData: FormData) {
 
   if (!parsed.success) {
     const message = parsed.error.issues[0]?.message ?? "Please check the form and try again.";
-    redirect(`/store/parts-requests?newRequest=1&type=general&error=${encodeURIComponent(message)}`);
+    redirect(`${formHref}&error=${encodeURIComponent(message)}`);
   }
 
-  let targetPath = "/store/parts-requests?newRequest=1&type=general";
+  let targetPath = formHref;
   try {
     const result = await createGeneralInventoryRequest(context, parsed.data);
     revalidatePath("/store/parts-requests");
@@ -122,7 +125,7 @@ export async function createGeneralInventoryRequestAction(formData: FormData) {
     await logSystemError(errorToLogInput(error, "general-inventory-requests.createGeneralInventoryRequestAction", context.userId, {
       entityType: "general_inventory_request"
     }));
-    redirect(`/store/parts-requests?newRequest=1&type=general&error=${encodeURIComponent(safeErrorMessage(error))}`);
+    redirect(`${formHref}&error=${encodeURIComponent(safeErrorMessage(error))}`);
   }
   redirect(targetPath);
 }
@@ -130,7 +133,9 @@ export async function createGeneralInventoryRequestAction(formData: FormData) {
 const receiveItemSchema = z.object({
   itemId: z.uuid(),
   receivedQuantity: z.coerce.number().positive(),
-  receivedUnitPrice: z.coerce.number().min(0).optional()
+  receivedUnitPrice: z.coerce.number().min(0).optional(),
+  invoiceAmount: z.coerce.number().min(0).optional(),
+  amountChoice: z.enum(["invoice", "calculated"]).optional()
 });
 
 const MAX_RECEIVE_ROWS = 20;
@@ -149,7 +154,9 @@ export async function receiveGeneralInventoryRequestAction(formData: FormData) {
       const parsed = receiveItemSchema.safeParse({
         itemId,
         receivedQuantity: formData.get(`received_quantity_${i}`),
-        receivedUnitPrice: receivedUnitPriceRaw ? receivedUnitPriceRaw : undefined
+        receivedUnitPrice: receivedUnitPriceRaw ? receivedUnitPriceRaw : undefined,
+        invoiceAmount: String(formData.get(`invoice_amount_${i}`) ?? "").trim() || undefined,
+        amountChoice: String(formData.get(`amount_choice_${i}`) ?? "").trim() || undefined
       });
       return parsed.success ? parsed.data : null;
     })

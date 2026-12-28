@@ -99,9 +99,9 @@ describe("plain-language issues", () => {
 });
 
 describe("roles (existing role slugs)", () => {
-  it("Data Entry edits; Manager and System Administrator also decide; Store Keeper views", () => {
+  it("only a Super Admin decides; Data Entry corrects; Manager and Store Keeper view", () => {
     assert.deepEqual(verificationRolesFor("maintenance_data_entry", ["parts.view"]), { canView: true, canEdit: true, canApprove: false });
-    assert.deepEqual(verificationRolesFor("maintenance_manager", ["parts.view"]), { canView: true, canEdit: true, canApprove: true });
+    assert.deepEqual(verificationRolesFor("maintenance_manager", ["parts.view"]), { canView: true, canEdit: false, canApprove: false });
     assert.deepEqual(verificationRolesFor("super_admin", []), { canView: true, canEdit: true, canApprove: true });
     assert.deepEqual(verificationRolesFor("store_keeper", ["parts.view", "store.issue"]), { canView: true, canEdit: false, canApprove: false });
     assert.deepEqual(verificationRolesFor("technician", []), { canView: false, canEdit: false, canApprove: false });
@@ -142,7 +142,7 @@ describe("Register as Different Material (exception)", () => {
 
   it("requires an approver, the confirmation, an explanation and the full comparison", () => {
     const r = classify("FUEL FILTER -FF5488");
-    assert.throws(() => resolveRowOutcome(r, different([primary.key, secondary.key]), index, false), /Only the System Administrator or Maintenance Manager/);
+    assert.throws(() => resolveRowOutcome(r, different([primary.key, secondary.key]), index, false), /Only a Super Admin/);
     assert.throws(() => resolveRowOutcome(r, different([primary.key, secondary.key], { confirmedDifferent: false }), index, true), /physically different/);
     assert.throws(() => resolveRowOutcome(r, different([primary.key, secondary.key], { reason: "  different " }), index, true), /at least 15 characters/);
     assert.throws(() => resolveRowOutcome(r, different([primary.key]), index, true), /Compare the row with AMSHV1128/);
@@ -175,7 +175,7 @@ describe("Register as Different Material (exception)", () => {
     assert.throws(() => resolveRowOutcome(r, different(keys, { exactMatchOverride: { ...override, confirmed: false } }), index, true), /exceptional approval/);
     assert.throws(() => resolveRowOutcome(r, different(keys, { exactMatchOverride: { ...override, evidence: "different size" } }), index, true), /at least 30 characters/);
     assert.throws(() => resolveRowOutcome(r, different(keys, { reason: override.evidence, exactMatchOverride: override }), index, true), /its own evidence/);
-    assert.throws(() => resolveRowOutcome(r, different(keys, { exactMatchOverride: override }), index, false), /Only the System Administrator or Maintenance Manager/);
+    assert.throws(() => resolveRowOutcome(r, different(keys, { exactMatchOverride: override }), index, false), /Only a Super Admin/);
     assert.equal(resolveRowOutcome(r, different(keys, { exactMatchOverride: { ...override, evidenceType: "physical_evidence" } }), index, true).outcome, "register_new");
   });
 

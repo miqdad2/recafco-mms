@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db/prisma";
 import type { CurrentUserContext } from "@/lib/auth/context";
 import { AppError } from "@/lib/errors/app-error";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
+import { currentRoleSlug } from "@/lib/backend/store/register-material";
 import { searchOfflineInventoryMaterials } from "@/lib/store/offline-inventory-data";
 import {
   DIFFERENT_REASON_MIN,
@@ -48,13 +49,20 @@ export function verificationRoles(context: CurrentUserContext): VerificationRole
   return verificationRolesFor(context.role?.slug, context.permissions);
 }
 
+// The same check with the role as it is now, inside the saving transaction.
+async function requireRoleNow(tx: Prisma.TransactionClient, context: CurrentUserContext, need: "canEdit" | "canApprove"): Promise<VerificationRoles> {
+  const roles = verificationRolesFor(await currentRoleSlug(tx, context.userId), []);
+  requireRole(roles, need);
+  return roles;
+}
+
 function requireRole(roles: VerificationRoles, need: "canView" | "canEdit" | "canApprove") {
   if (roles[need]) return;
   throw new AppError(
     need === "canApprove"
-      ? "Only the Maintenance Manager or System Administrator can do this."
+      ? "Only a Super Admin can decide on these materials. Nothing was saved."
       : need === "canEdit"
-        ? "Only Maintenance Data Entry, the Maintenance Manager or the System Administrator can correct materials."
+        ? "Only Maintenance Data Entry or a Super Admin can correct materials. Nothing was saved."
         : "You do not have access to Needs Verification.",
     { code: "FORBIDDEN" }
   );
@@ -252,13 +260,13 @@ async function lockRow(tx: Prisma.TransactionClient, rowId: string, version: num
 
 // Saving a draft or submitting for review never posts stock.
 export async function saveVerificationCorrection(context: CurrentUserContext, input: SaveCorrectionInput) {
-  const roles = verificationRoles(context);
-  requireRole(roles, "canEdit");
+  requireRole(verificationRoles(context), "canEdit");
   return withBackendTransaction(context.userId, async (tx) => {
+    const roles = await requireRoleNow(tx, context, "canEdit");
     const row = await lockRow(tx, input.rowId, input.version);
     const from = deriveVerificationStatus(row.outcome, row.verification_status);
     if (from === "waiting_for_manager" && !roles.canApprove) {
-      throw new AppError("This material is waiting for the Manager. Ask the Manager to return it if it needs more changes.", { code: "CONFLICT" });
+      throw new AppError("This material is waiting for a Super Admin. Ask them to return it if it needs more changes.", { code: "CONFLICT" });
     }
     const source = sourceRowOf(row);
     const errors = validateCorrection(input.values, input.reason, input.submit, source);
@@ -334,7 +342,7 @@ export async function saveVerificationCorrection(context: CurrentUserContext, in
         action: input.submit ? "offline_inventory.opening_stock_correction_submitted" : "offline_inventory.opening_stock_correction_saved",
         entity_type: "opening_stock_import_row",
         entity_id: row.id,
-        summary: `Opening stock row ${row.row_number}: correction ${input.submit ? "submitted for Manager review" : "saved as draft"}`,
+        summary: `Opening stock row ${row.row_number}: correction ${input.submit ? "submitted for Super Admin review" : "saved as draft"}`,
         metadata: { rowNumber: row.row_number, batchId: row.batch_id, ...details } as Prisma.InputJsonValue,
       },
     });
@@ -342,7 +350,7 @@ export async function saveVerificationCorrection(context: CurrentUserContext, in
   });
 }
 
-// ── Manager: return / keep on hold ─────────────────────────────────────────
+// ── Super Admin: return / keep on hold ─────────────────────────────────────────
 
 async function setReviewStatus(context: CurrentUserContext, input: { rowId: string; version: number; note: string }, kind: "returned" | "on_hold") {
   requireRole(verificationRoles(context), "canApprove");
@@ -350,6 +358,7 @@ async function setReviewStatus(context: CurrentUserContext, input: { rowId: stri
     throw new AppError("Explain what needs correcting (at least 5 characters).", { code: "VALIDATION_ERROR", fieldErrors: { note: ["Explain what needs correcting."] } });
   }
   return withBackendTransaction(context.userId, async (tx) => {
+    await requireRoleNow(tx, context, "canApprove");
     const row = await lockRow(tx, input.rowId, input.version);
     const from = deriveVerificationStatus(row.outcome, row.verification_status);
     const now = new Date();
@@ -383,7 +392,7 @@ export function keepVerificationOnHold(context: CurrentUserContext, input: { row
   return setReviewStatus(context, input, "on_hold");
 }
 
-// ── Manager: Use Existing / Register New / Do Not Import ───────────────────
+// ── Super Admin: Use Existing / Register New / Do Not Import ───────────────────
 
 // Posts through the existing safe resolution path: import locks, the
 // batch rows locked, re-matching with the corrected details, duplicate and

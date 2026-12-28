@@ -34,7 +34,7 @@ import { PageBackButton } from "@/components/layout/page-back-button";
 import { headerPrimaryBtn, headerSecondaryBtn } from "@/components/layout/header-actions";
 import { MaterialDetailModal } from "@/components/store/material-detail-modal";
 import { MaterialRemovalDialog } from "@/components/store/material-removal-dialog";
-import { AddNewMaterialForm } from "@/components/store/add-new-material-form";
+import { ADD_MATERIAL_SUBTITLE, AddNewMaterialForm } from "@/components/store/add-new-material-form";
 import { ReceiveMaterialForm } from "@/components/store/receive-material-form";
 import { IssueMaterialForm } from "@/components/store/issue-material-form";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
@@ -58,6 +58,8 @@ export interface StoreBalanceViewProps {
   totalIssued: number;
   balance: number;
   canManage: boolean;
+  // May request and receive a delivery (Add New Material's second save button).
+  canReceiveDelivery?: boolean;
   isSuperAdmin: boolean;
   // Opening stock rows held for verification (Needs Verification page).
   verificationPending?: number;
@@ -300,6 +302,7 @@ export function StoreBalanceView({
   totalIssued,
   balance,
   canManage,
+  canReceiveDelivery = false,
   isSuperAdmin,
   verificationPending = 0,
   canEditMaterial,
@@ -1440,10 +1443,21 @@ export function StoreBalanceView({
       {showAddMaterial && (
         <LargeFormModal
           title="Add New Material"
-          subtitle="Register a new material in Inventory Control."
+          subtitle={ADD_MATERIAL_SUBTITLE}
+          size="form"
           onClose={closeFormModal}
         >
-          <AddNewMaterialForm modalMode canViewCosts={canViewCosts} categories={allCategories} />
+          <AddNewMaterialForm
+            modalMode
+            canViewCosts={canViewCosts}
+            canReceive={canReceiveDelivery}
+            canAddOpeningStock={isSuperAdmin}
+            categories={allCategories}
+            onOpenExisting={(key) => {
+              setViewKey(key);
+              closeFormModal();
+            }}
+          />
         </LargeFormModal>
       )}
       {showReceiveMaterial && (

@@ -14,12 +14,15 @@ import { pickUploadedFile, validatePrivateFileWithOptions } from "@/lib/files/va
 import { getFileSecuritySettings } from "@/lib/files/settings";
 import { savePrivateFileThenRecord } from "@/lib/files/local-storage";
 import { writeAuditLog } from "@/lib/audit/log";
+import { canAddOpeningStock, OPENING_STOCK_FORBIDDEN_MESSAGE, recordOpeningStock, registerNewMaterial, type ExistingMaterial } from "@/lib/backend/store/register-material";
+import { canStartMaterialReceipt } from "@/lib/backend/general-inventory-requests/service";
+import { ITEM_CODE_MAX_LENGTH, normalizeDescription, normalizeItemCode } from "@/lib/store/material-master-import";
 import { resolveIssuePriceInTx } from "@/lib/backend/store/issue-pricing";
 import { parseIssueUnitPrice } from "@/lib/store/issue-price";
 import {
+  canManageOfflineInventory,
   requireOfflineInventoryManage,
   findExistingCategoryMatch,
-  findExistingMaterialByNormalizedName,
   buildBalanceKey,
   getOfflineInventoryBalance,
   searchOfflineInventoryMaterials,
@@ -41,13 +44,19 @@ export type OfflineMovementState =
   // it matched an existing category) back to the client for the success
   // message — every other action leaves it undefined, which is a no-op here
   // since the field is optional.
-  | { ok: true; category?: string; receiptId?: string }
+  // materialKey / receiveNext: Add New Material only — the saved material and
+  // whether the user chose "Save and receive materials".
+  | { ok: true; category?: string; receiptId?: string; materialKey?: string; receiveNext?: boolean }
   // Required Materials Inventory Matching Unit 5, Task 8: `existingMaterialKey`
   // is set only for the duplicate-material error on Add New Material / Add
   // Opening Stock, so the form can offer "View Existing" / "Receive More"
   // instead of a dead-end error message.
-  | { ok: false; error: string; existingMaterialKey?: string }
+  | { ok: false; error: string; existingMaterialKey?: string; existing?: ExistingMaterial & { canAddOpeningStock: boolean } }
   | null;
+
+function withOpeningStockRight(context: Parameters<typeof canAddOpeningStock>[0], existing: ExistingMaterial) {
+  return { ...existing, canAddOpeningStock: canAddOpeningStock(context) && !existing.archived && existing.openingStock <= 0 };
+}
 
 function parseQty(raw: string): number {
   const n = Number(raw);
@@ -146,35 +155,18 @@ async function findDuplicateMovement(opts: {
   });
 }
 
-// Task 6 — block a duplicate Opening Stock entry for the same material identity
-// (name + part number + SS Rec. Code + unit), regardless of quantity/date, unless
-// the current user is Super Admin.
-async function findDuplicateOpeningStock(opts: {
-  manualName: string;
-  manualPartNumber: string | null;
-  ssRecCode: string | null;
-  unit: string;
-}) {
-  return prisma.offline_inventory_movements.findFirst({
-    where: {
-      movement_type: "OPENING_STOCK",
-      manual_material_name: { equals: opts.manualName, mode: "insensitive" },
-      manual_part_number: opts.manualPartNumber,
-      ss_rec_code: opts.ssRecCode,
-      unit: { equals: opts.unit, mode: "insensitive" },
-      deleted_at: null,
-    },
-    select: { id: true },
-  });
-}
-
 // ── Add Opening Stock ─────────────────────────────────────────────────────────
 
 export async function addOpeningStockAction(
   _prev: OfflineMovementState,
   formData: FormData
 ): Promise<OfflineMovementState> {
-  const context = await requireOfflineInventoryManage();
+  // Refused before anything else, and as an answer rather than a redirect, so
+  // the form keeps its entries.
+  const context = await requireUser();
+  if (!canAddOpeningStock(context)) {
+    return { ok: false, error: OPENING_STOCK_FORBIDDEN_MESSAGE };
+  }
 
   try {
     const manualName    = toNullable(String(formData.get("manual_material_name") ?? ""));
@@ -187,59 +179,37 @@ export async function addOpeningStockAction(
     const referenceNote = toNullable(String(formData.get("reference_note") ?? ""));
     const remarks       = toNullable(String(formData.get("remarks") ?? ""));
 
-    if (!manualName) {
+    // Both ways in — opened for an existing material, or typed here — go
+    // through recordOpeningStock, which decides from the database.
+    const existingKey = toNullable(String(formData.get("material_key") ?? ""));
+    if (!existingKey && !manualName) {
       return { ok: false, error: "Material Name is required." };
     }
-    if (!category) {
+    if (!existingKey && !category) {
       return { ok: false, error: "Category is required." };
     }
 
-    const isSuperAdmin = context.role?.slug === "super_admin";
-    if (!isSuperAdmin) {
-      const dupe = await findDuplicateOpeningStock({
-        manualName,
-        manualPartNumber: manualPartNum,
-        ssRecCode,
-        unit,
-      });
-      if (dupe) {
-        return {
-          ok: false,
-          error:
-            "This material already has an initial stock entry. Use Receive Material to increase balance, or edit the existing record if allowed.",
-        };
-      }
-      // Task 8 — space/case-collapsing fallback: catches " oil   filter "
-      // when "Oil Filter" already exists, which the exact check above misses.
-      const normalizedDupe = await findExistingMaterialByNormalizedName({ manualName, unit });
-      if (normalizedDupe) {
-        return {
-          ok: false,
-          error: "This material already exists in Offline Inventory.",
-          existingMaterialKey: normalizedDupe.key,
-        };
-      }
+    const saved = await recordOpeningStock(context, {
+      material: existingKey
+        ? { key: existingKey }
+        : { typed: { name: manualName!, unit, category: normalizeCategory(category!), partNumber: manualPartNum, ssRecCode } },
+      quantity: qty,
+      movementDate: todayDateOnly(),
+      location,
+      reference: referenceNote,
+      remarks,
+    });
+    if (!saved.ok) {
+      const { existing, reason } = saved;
+      const error = {
+        recorded: `Opening stock is already recorded for this material (${existing.openingStock} ${existing.unit}). For a new delivery, use Receive Materials.`,
+        archived: "This material is archived. A Super Admin can restore it from Archived Materials.",
+        other_unit: `This material already exists in ${existing.unit}. Use the existing material instead of adding it in ${unit}.`,
+      }[reason];
+      return { ok: false, error, existingMaterialKey: existing.key, existing: withOpeningStockRight(context, existing) };
     }
 
-    const created = await prisma.offline_inventory_movements.create({
-      data: {
-        movement_type:         "OPENING_STOCK",
-        movement_date:         todayDateOnly(),
-        part_id:               null,
-        manual_material_name:  manualName,
-        manual_part_number:    manualPartNum,
-        ss_rec_code:           ssRecCode,
-        category:              normalizeCategory(category),
-        quantity:              qty,
-        unit,
-        counterparty:          location,
-        reference_number:      referenceNote,
-        remarks,
-        created_by:            context.userId,
-      },
-    });
-
-    await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, created.id, context.userId);
+    await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, saved.movementId, context.userId);
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Failed to save." };
   }
@@ -278,11 +248,25 @@ function parseNonNegativeDecimal(raw: string, label: string): number {
   return n;
 }
 
+function includesOpeningStock(formData: FormData): boolean {
+  const sent = (name: string) => formData.getAll(name).map((v) => String(v).trim()).filter(Boolean);
+  return sent("add_opening_stock").length > 0 || sent("purchase_unit_cost").length > 0 || sent("purchase_quantity").some((v) => Number(v) !== 0);
+}
+
 export async function addNewMaterialAction(
   _prev: OfflineMovementState,
   formData: FormData
 ): Promise<OfflineMovementState> {
-  const context = await requireOfflineInventoryManage();
+  const context = await requireUser();
+  // Any trace of opening stock from someone who may not add it refuses the
+  // whole save; it is never turned into a registration at zero.
+  if (!canAddOpeningStock(context) && includesOpeningStock(formData)) {
+    return {
+      ok: false,
+      error: `${OPENING_STOCK_FORBIDDEN_MESSAGE}${canManageOfflineInventory(context) ? " To register this material at zero, choose Register only." : ""}`,
+    };
+  }
+  await requireOfflineInventoryManage();
 
   try {
     const manualName     = toNullable(String(formData.get("manual_material_name") ?? ""));
@@ -292,6 +276,12 @@ export async function addNewMaterialAction(
     const ssRecCode      = toNullable(String(formData.get("ss_rec_code") ?? ""));
     const location       = toNullable(String(formData.get("location") ?? ""));
     const userRemarks    = toNullable(String(formData.get("remarks") ?? ""));
+    // Kept apart from Part Number and SS Rec. Code; stored where Edit Material
+    // stores it (inventory_material_settings.item_code).
+    const itemCode       = normalizeItemCode(String(formData.get("item_code") ?? "")) || null;
+    if (itemCode && itemCode.length > ITEM_CODE_MAX_LENGTH) {
+      return { ok: false, error: `Item Code can be at most ${ITEM_CODE_MAX_LENGTH} characters.` };
+    }
 
     // Inventory Add New Material Cost and Unit Conversion UI Unit 10G.73,
     // Task 1/4 — Purchase Unit/Purchase Quantity/Purchase Unit Cost are the
@@ -318,6 +308,16 @@ export async function addNewMaterialAction(
     // purchase_quantity value were posted while this is off, it is ignored
     // below rather than trusted.
     const openingStockOn = String(formData.get("add_opening_stock") ?? "") === "on";
+
+    // "Save and receive materials": the delivery itself goes through a
+    // Materials Request receipt, never through opening stock.
+    const receiveNext = String(formData.get("after_save") ?? "") === "receive";
+    if (receiveNext && !canStartMaterialReceipt(context)) {
+      return { ok: false, error: "You do not have permission to request and receive materials." };
+    }
+    if (receiveNext && openingStockOn) {
+      return { ok: false, error: "A new delivery is not opening stock. Choose Register only, then Save and receive materials." };
+    }
 
     // inventoryUnit is what the form calls "Stock Unit" (the unit used for
     // inventory balance and material issue). When the purchase unit is NOT
@@ -459,81 +459,47 @@ export async function addNewMaterialAction(
       resolvedCategory = normalizeCategory(categoryField);
     }
 
-    // Task 8/9 — a material's real identity (for duplicate-checking, the
-    // saved movement, and Inventory Material Settings) is always its
-    // INVENTORY unit, never the purchase unit — the purchase side is only a
-    // costing input, exactly as it already was before this unit when
-    // Purchase Unit didn't exist as a separate concept from Unit.
-    const isSuperAdmin = context.role?.slug === "super_admin";
-    if (!isSuperAdmin) {
-      const dupe = await findDuplicateOpeningStock({
-        manualName,
-        manualPartNumber: manualPartNum,
-        ssRecCode,
-        unit: inventoryUnit,
-      });
-      if (dupe) {
-        return {
-          ok: false,
-          error: "This material already exists in Offline Inventory.",
-          existingMaterialKey: buildBalanceKey({ part_id: null, manual_material_name: manualName, unit: inventoryUnit }),
-        };
-      }
-      // Task 8 — space/case-collapsing fallback: catches "OIL FILTER" / " oil
-      // filter " typed against an existing "Oil Filter" that the exact check
-      // above (different spacing) would miss.
-      const normalizedDupe = await findExistingMaterialByNormalizedName({ manualName, unit: inventoryUnit });
-      if (normalizedDupe) {
-        return {
-          ok: false,
-          error: "This material already exists in Offline Inventory.",
-          existingMaterialKey: normalizedDupe.key,
-        };
-      }
-    }
-
-    const created = await prisma.offline_inventory_movements.create({
-      data: {
-        movement_type:         "OPENING_STOCK",
-        movement_date:         todayDateOnly(),
-        part_id:               null,
-        manual_material_name:  manualName,
-        manual_part_number:    manualPartNum,
-        ss_rec_code:           ssRecCode,
-        category:              resolvedCategory,
-        quantity:              qty,
-        unit:                  inventoryUnit,
-        counterparty:          location,
-        remarks,
-        unit_cost:             inventoryUnitCost,
-        total_cost:            openingStockValue,
-        created_by:            context.userId,
-      },
+    // A material's identity is always its name and STOCK unit, never the
+    // purchase unit. An existing material is offered instead of being added
+    // a second time, for every role: more stock for it goes through Add
+    // Opening Stock or a receipt.
+    const saved = await registerNewMaterial({
+      name: normalizeDescription(manualName),
+      itemCode,
+      partNumber: manualPartNum,
+      ssRecCode,
+      category: resolvedCategory,
+      location,
+      remarks,
+      stockUnit: inventoryUnit,
+      purchaseUnit: useConversion ? purchaseUnit : null,
+      conversionQuantity: useConversion ? conversionQty : null,
+      minimumStock,
+      reorderQuantity: reorderQty,
+      openingQuantity: qty,
+      unitCost: inventoryUnitCost,
+      totalCost: openingStockValue,
+      movementDate: todayDateOnly(),
+      createdBy: context.userId,
     });
-
-    await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, created.id, context.userId);
-
-    // Task 2/3 — only ever writes a settings row when the user actually
-    // configured something (stock alerts or a purchase unit different from
-    // the stock unit); never creates an empty row just because a material
-    // was added. Inventory-First Material Request Workflow: the unit setup
-    // saved here is what Materials Requests read for this material.
-    if (minimumStock !== null || reorderQty !== null || useConversion) {
-      await upsertInventoryMaterialSettings({
-        partId: null,
-        manualMaterialName: manualName,
-        unit: inventoryUnit,
-        minimumStockQuantity: minimumStock,
-        reorderQuantity: reorderQty,
-        purchaseUnit: useConversion ? purchaseUnit : null,
-        conversionQuantity: useConversion ? conversionQty : null,
-        createdBy: context.userId,
-      });
+    if (!saved.ok) {
+      const { existing } = saved;
+      return {
+        ok: false,
+        error:
+          existing.matchedBy === "item_code"
+            ? `Item Code ${existing.itemCode} is already used by "${existing.name}".`
+            : "This material already exists in Inventory Control.",
+        existingMaterialKey: existing.key,
+        existing: withOpeningStockRight(context, existing),
+      };
     }
+
+    await emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_OPENING_STOCK_ADDED, saved.movementId, context.userId);
 
     revalidatePath("/store/offline-inventory");
     revalidatePath("/store/offline-inventory/movements");
-    return { ok: true, category: resolvedCategory };
+    return { ok: true, category: resolvedCategory, materialKey: saved.key, receiveNext };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Failed to save." };
   }

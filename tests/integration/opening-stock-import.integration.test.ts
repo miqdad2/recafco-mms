@@ -106,7 +106,6 @@ async function batchRows(batchReference: string) {
 }
 
 let admin: Ctx;
-let manager: Ctx;
 let dataEntry: Ctx;
 let technician: Ctx;
 type Mat = { key: string; name: string; unit: string };
@@ -137,7 +136,6 @@ const newGasket = () => itos("GASKET   SET ZQ-91002");
 describe("Opening Stock import — partial import with held rows (disposable DB with the 1,523 materials)", () => {
   before(async () => {
     admin = await contextFor("super_admin");
-    manager = await contextFor("maintenance_manager");
     dataEntry = await contextFor("maintenance_data_entry");
     technician = await contextFor("technician");
     assert.ok((await prisma.inventory_material_settings.count()) >= 1523, "the 1,523-material master data is required");
@@ -209,10 +207,10 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
     assert.deepEqual(await counts(), c0, "preview wrote nothing");
   });
 
-  it("refuses a user without Inventory manage permission", async () => {
+  it("refuses a user who is not Super Admin", async () => {
     const file = await xlsx("x.xlsx", [[itos("PERM"), "Automotive", "", "", 1, "PCS"]]);
-    await assert.rejects(svc.previewOpeningStockImport(technician, file), /permission/);
-    await assert.rejects(svc.confirmOpeningStockImport(technician, file, {}, uuid(), "x"), /permission/);
+    await assert.rejects(svc.previewOpeningStockImport(technician, file), /Only a Super Admin/);
+    await assert.rejects(svc.confirmOpeningStockImport(technician, file, {}, uuid(), "x"), /Only a Super Admin/);
   });
 
   let mainFile: File;
@@ -232,12 +230,12 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
       [autoRef.probe, "Automotive", "", "", 4, "PCS"], //                         10 existing (exact part reference)
       [heldRef.probe, "Automotive", "", "", 5, "PCS"], //                         11 held: partial reference
     ]);
-    const p = await svc.previewOpeningStockImport(dataEntry, mainFile);
+    const p = await svc.previewOpeningStockImport(admin, mainFile);
     assert.deepEqual(p.rows.map((r) => r.proposedAction), ["post_existing", "post_existing", "hold", "register_new", "register_new", "hold", "hold", "none", "post_existing", "hold"]);
     const c0 = await counts();
     mainSub = uuid();
     // Data Entry imports: no approval needed for the clear rows.
-    const r = await svc.confirmOpeningStockImport(dataEntry, mainFile, {}, mainSub, p.fingerprint);
+    const r = await svc.confirmOpeningStockImport(admin, mainFile, {}, mainSub, p.fingerprint);
     mainBatch = r.batchReference;
     assert.deepEqual([r.postedExisting, r.registeredNew, r.held, r.failed, r.excluded, r.totalRows], [3, 2, 4, 1, 0, 10]);
     assert.equal(r.postedQuantity, 6 + 2 + 10 + 3 + 4);
@@ -281,33 +279,33 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
 
   it("refresh, retry or a re-saved copy never imports the file twice", async () => {
     const c0 = await counts();
-    const again = await svc.confirmOpeningStockImport(dataEntry, mainFile, {}, mainSub, "ignored-for-a-repeat");
+    const again = await svc.confirmOpeningStockImport(admin, mainFile, {}, mainSub, "ignored-for-a-repeat");
     assert.equal(again.alreadyProcessed, true);
     assert.equal(again.batchReference, mainBatch);
-    await assert.rejects(confirm(dataEntry, mainFile), new RegExp(`already imported \\(batch ${mainBatch}\\)`));
+    await assert.rejects(confirm(admin, mainFile), new RegExp(`already imported \\(batch ${mainBatch}\\)`));
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(Buffer.from(await mainFile.arrayBuffer()) as never);
     wb.creator = "re-saved";
     wb.modified = new Date(2020, 0, 1);
-    await assert.rejects(confirm(dataEntry, new File([await wb.xlsx.writeBuffer()], "partial-copy.xlsx")), /already imported/);
-    assert.equal((await svc.previewOpeningStockImport(dataEntry, mainFile)).previousBatch?.batchReference, mainBatch);
+    await assert.rejects(confirm(admin, new File([await wb.xlsx.writeBuffer()], "partial-copy.xlsx")), /already imported/);
+    assert.equal((await svc.previewOpeningStockImport(admin, mainFile)).previousBatch?.batchReference, mainBatch);
     assert.deepEqual(await counts(), c0);
   });
 
   it("held rows are resolved later from the batch; completed rows are never re-posted", async () => {
-    const view = await svc.getOpeningStockBatch(manager, mainBatch);
+    const view = await svc.getOpeningStockBatch(admin, mainBatch);
     assert.equal(view.canResolve, true);
     assert.deepEqual(view.rows.filter((r) => r.outcome === "held").map((r) => r.rowNumber), [4, 7, 8, 11]);
     assert.equal(view.rows.find((r) => r.rowNumber === 11)!.current?.candidates[0]?.key, heldRef.key);
     assert.equal((await svc.getOpeningStockBatch(dataEntry, mainBatch)).canResolve, false);
-    await assert.rejects(svc.resolveHeldOpeningStockRows(dataEntry, mainBatch, { 11: { action: "use_existing", materialKey: heldRef.key } }), /System Administrator or Maintenance Manager/);
+    await assert.rejects(svc.resolveHeldOpeningStockRows(dataEntry, mainBatch, { 11: { action: "use_existing", materialKey: heldRef.key } }), /Only a Super Admin/);
 
     // Not allowed: a unit conversion, or a decision on a row that is not held.
-    await assert.rejects(svc.resolveHeldOpeningStockRows(manager, mainBatch, { 4: { action: "use_existing", materialKey: setMaterial2.key } }), /never converted/);
+    await assert.rejects(svc.resolveHeldOpeningStockRows(admin, mainBatch, { 4: { action: "use_existing", materialKey: setMaterial2.key } }), /never converted/);
 
     const { rows: rowsBefore } = await batchRows(mainBatch);
     const movementsBefore = await prisma.offline_inventory_movements.count({ where: { reference_number: mainBatch } });
-    const res = await svc.resolveHeldOpeningStockRows(manager, mainBatch, {
+    const res = await svc.resolveHeldOpeningStockRows(admin, mainBatch, {
       11: { action: "use_existing", materialKey: heldRef.key },
       7: { action: "register_new" },
       8: { action: "exclude", reason: "Same item as row 7 — counted once" },
@@ -323,7 +321,7 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
       const was = rowsBefore.find((x) => x.row_number === n)!;
       assert.equal(byRow.get(n)!.movement_id, was.movement_id, `row ${n} untouched`);
     }
-    assert.equal(byRow.get(11)!.decided_by, manager.userId);
+    assert.equal(byRow.get(11)!.decided_by, admin.userId);
     assert.ok(byRow.get(11)!.resolved_at);
     assert.match(byRow.get(7)!.item_code ?? "", /^AMSOS\d{4,}$/);
     assert.equal(byRow.get(8)!.resolution_note, "Same item as row 7 — counted once");
@@ -371,7 +369,7 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
 
   it("a retried or concurrent resolution never posts a row twice", async () => {
     const c0 = await prisma.offline_inventory_movements.count({ where: { reference_number: mainBatch } });
-    const retry = await svc.resolveHeldOpeningStockRows(manager, mainBatch, { 11: { action: "use_existing", materialKey: heldRef.key }, 7: { action: "register_new" } });
+    const retry = await svc.resolveHeldOpeningStockRows(admin, mainBatch, { 11: { action: "use_existing", materialKey: heldRef.key }, 7: { action: "register_new" } });
     assert.deepEqual([retry.resolved.length, retry.alreadyResolved], [0, [7, 11]]);
 
     const f = await xlsx("held-only.xlsx", [[itos("PARALLEL A ZQ-91010"), "Electrical", "", "", 3, "PCS"], [itos("parallel a ZQ-91010"), "Electrical", "", "", 4, "PCS"]]);
@@ -379,9 +377,9 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
     assert.deepEqual([r.held, r.postedExisting + r.registeredNew], [2, 0]);
     const d = { 2: { action: "register_new" } } as const;
     const results = await Promise.allSettled([
-      svc.resolveHeldOpeningStockRows(manager, r.batchReference, d),
       svc.resolveHeldOpeningStockRows(admin, r.batchReference, d),
-      svc.resolveHeldOpeningStockRows(manager, r.batchReference, d),
+      svc.resolveHeldOpeningStockRows(admin, r.batchReference, d),
+      svc.resolveHeldOpeningStockRows(admin, r.batchReference, d),
     ]);
     assert.ok(results.every((x) => x.status === "fulfilled"));
     const resolvedCounts = results.map((x) => (x.status === "fulfilled" ? x.value.resolved.length : -1)).sort();
@@ -396,8 +394,8 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
     const p = await svc.previewOpeningStockImport(admin, file);
     const results = await Promise.allSettled([
       svc.confirmOpeningStockImport(admin, file, {}, uuid(), p.fingerprint),
-      svc.confirmOpeningStockImport(dataEntry, file, {}, uuid(), p.fingerprint),
-      svc.confirmOpeningStockImport(manager, file, {}, uuid(), p.fingerprint),
+      svc.confirmOpeningStockImport(admin, file, {}, uuid(), p.fingerprint),
+      svc.confirmOpeningStockImport(admin, file, {}, uuid(), p.fingerprint),
     ]);
     assert.equal(results.filter((x) => x.status === "fulfilled").length, 1);
     for (const x of results) if (x.status === "rejected") assert.match(String(x.reason?.message), /already imported/);

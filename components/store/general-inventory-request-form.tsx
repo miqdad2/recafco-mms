@@ -1,7 +1,8 @@
 "use client";
 
 import { Fragment, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { useFormStatus } from "react-dom";
+import { Loader2, Plus, X } from "lucide-react";
 
 import {
   createGeneralInventoryRequestAction,
@@ -142,13 +143,29 @@ function rowUnits(row: RowUi): { purchaseUnit: string; stockUnit: string; conver
   return { purchaseUnit: "", stockUnit: "", conversion: null };
 }
 
+function SubmitRequestButton() {
+  const { pending } = useFormStatus();
+  return (
+    <button
+      type="submit"
+      disabled={pending}
+      className="focus-ring inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#c8181e] disabled:opacity-60"
+    >
+      {pending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+      {pending ? "Submitting…" : "Submit Materials Request"}
+    </button>
+  );
+}
+
 export function GeneralInventoryRequestForm({
   requesterName,
   requestedDateLabel,
   canEnterPrices,
   canRequestUnlinked = false,
   modalMode = false,
-  errorMessage
+  errorMessage,
+  presetMaterial = null,
+  canReceive = false
 }: {
   requesterName: string | null;
   requestedDateLabel: string;
@@ -158,6 +175,9 @@ export function GeneralInventoryRequestForm({
   canRequestUnlinked?: boolean;
   modalMode?: boolean;
   errorMessage?: string | null;
+  // Row 1 starts linked to this material, with its Inventory units.
+  presetMaterial?: MaterialsRequestInventoryMatch | null;
+  canReceive?: boolean;
 }) {
   const modal = useLargeFormModal();
   const formRef = useRef<HTMLFormElement>(null);
@@ -165,7 +185,9 @@ export function GeneralInventoryRequestForm({
   // slot, Remove drops one — real removal (not just hiding a fixed count of
   // trailing rows), since a row can now be removed from the middle.
   const [rowSlots, setRowSlots] = useState<number[]>([0]);
-  const [rows, setRows] = useState<Record<number, RowUi>>({ 0: emptyRow() });
+  const [rows, setRows] = useState<Record<number, RowUi>>({
+    0: presetMaterial ? { ...emptyRow(), materialName: presetMaterial.display_name, existing: presetMaterial } : emptyRow()
+  });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const searchTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const searchSeq = useRef<Record<number, number>>({});
@@ -331,6 +353,21 @@ export function GeneralInventoryRequestForm({
       )}
 
       <form ref={formRef} action={createGeneralInventoryRequestAction} onSubmit={handleSubmit}>
+        {presetMaterial && (
+          <>
+            <input type="hidden" name="preset_material_key" value={presetMaterial.key} />
+            <div role="note" className="mb-4 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-sm text-[#1E3A8A]">
+              <p className="font-bold">
+                Receiving {presetMaterial.display_name}
+              </p>
+              <p className="mt-0.5">
+                1. Enter the ordered quantity{canEnterPrices ? ", unit price" : ""} and supplier, then submit.
+                {canReceive ? " 2. Choose Receive Materials and enter the quantity that actually arrived." : ""} Stock does not
+                change until it is received.
+              </p>
+            </div>
+          </>
+        )}
         <div className="rounded-lg border border-[#E5E7EB] bg-white p-5 shadow-sm">
           <div className="mb-5 border-b border-[#E5E7EB] pb-4">
             <h2 className="text-base font-bold text-[#111827]">Request details</h2>
@@ -828,12 +865,7 @@ export function GeneralInventoryRequestForm({
           ) : (
             <span />
           )}
-          <button
-            type="submit"
-            className="focus-ring inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#c8181e]"
-          >
-            Submit Materials Request
-          </button>
+          <SubmitRequestButton />
         </div>
       </form>
     </div>

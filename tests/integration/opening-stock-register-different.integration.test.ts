@@ -8,7 +8,7 @@
 //   OPENING_STOCK_HELD_SCENARIOS=1 \
 //   node --import ./tests/integration/register.mjs --test tests/integration/opening-stock-register-different.integration.test.ts
 //
-// It never decides whether two physical items are the same: the "Manager"
+// It never decides whether two physical items are the same: the Super Admin
 // decisions here only exercise the rules.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -116,20 +116,20 @@ describe("Register as Different Material — production-like batch, 13 held rows
     const proposed = await row(88);
     assert.equal(proposed.status, "waiting_for_manager");
     assert.deepEqual(await balances(), before0, "a proposal posts nothing");
-    await assert.rejects(svc.resolveVerificationEntry(dataEntry, { rowId: proposed.id, version: proposed.version, decision: different(proposed.sameReference.map((c) => c.key), { exactMatchOverride: override }) }), /Maintenance Manager or System Administrator/);
+    await assert.rejects(svc.resolveVerificationEntry(dataEntry, { rowId: proposed.id, version: proposed.version, decision: different(proposed.sameReference.map((c) => c.key), { exactMatchOverride: override }) }), /Only a Super Admin/);
   });
 
   it("an exact match is blocked by default; the exceptional approval needs its own documented evidence", async () => {
     const r = await row(88);
     const keys = r.sameReference.map((c) => c.key);
     assert.equal(r.exactMatch.length, 2);
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: r.id, version: r.version, decision: { action: "register_new" } }), /already has this part number/, "normal duplicate prevention");
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: r.id, version: r.version, decision: different(keys) }), /exact match to AMSHV1127, AMSHV1128.*separate exceptional approval/);
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: { ...override, confirmed: false } }) }), /exceptional approval/);
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: { ...override, evidence: "It is a different filter" } }) }), /at least 30 characters/);
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: r.id, version: r.version, decision: different(keys, { reason: override.evidence, exactMatchOverride: override }) }), /its own evidence/);
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: { action: "register_new" } }), /already has this part number/, "normal duplicate prevention");
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys) }), /exact match to AMSHV1127, AMSHV1128.*separate exceptional approval/);
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: { ...override, confirmed: false } }) }), /exceptional approval/);
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: { ...override, evidence: "It is a different filter" } }) }), /at least 30 characters/);
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys, { reason: override.evidence, exactMatchOverride: override }) }), /its own evidence/);
     assert.deepEqual(await balances(), before0, "nothing posted by refused decisions");
-    const result = await svc.resolveVerificationEntry(manager, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) });
+    const result = await svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) });
     assert.equal(result.outcome, "registered_new");
     assert.match(result.itemCode ?? "", /^AMSOS\d{4,}$/);
     assert.deepEqual([result.quantity, result.unit, result.materialName], [2, "PCS", "FUEL FILTER -FF5488"], "Excel quantity, unit and description kept");
@@ -139,10 +139,10 @@ describe("Register as Different Material — production-like batch, 13 held rows
     assert.deepEqual((ev.details.exactMatchOverride as { evidenceType: string; evidence: string }).evidenceType, "specification");
     const audits = await prisma.audit_logs.findMany({ where: { entity_id: done.id, action: { in: ["offline_inventory.opening_stock_registered_different", "offline_inventory.opening_stock_exact_match_override"] } } });
     assert.deepEqual(audits.map((a) => a.action).sort(), ["offline_inventory.opening_stock_exact_match_override", "offline_inventory.opening_stock_registered_different"], "separate exceptional approval record");
-    assert.ok(audits.every((a) => a.actor_id === manager.userId));
+    assert.ok(audits.every((a) => a.actor_id === admin.userId));
     const b = await balances();
     for (const k of keys) assert.equal(b.get(k), before0.get(k), "existing materials untouched");
-    await assert.rejects(svc.resolveVerificationEntry(manager, { rowId: done.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) }), /already completed|changed by someone else/);
+    await assert.rejects(svc.resolveVerificationEntry(admin, { rowId: done.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) }), /already completed|changed by someone else/);
   });
 
   it("a genuinely distinct material (a real difference found) needs no exceptional approval", async () => {
@@ -161,7 +161,7 @@ describe("Register as Different Material — production-like batch, 13 held rows
     const r = await row(61);
     const keys = r.sameReference.map((c) => c.key);
     const results = await Promise.allSettled([
-      svc.resolveVerificationEntry(manager, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) }),
+      svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) }),
       svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) }),
       svc.resolveVerificationEntry(admin, { rowId: r.id, version: r.version, decision: different(keys, { exactMatchOverride: override }) }),
     ]);

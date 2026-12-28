@@ -133,7 +133,7 @@ export function OpeningStockImportForm({ recentBatches, canApprove }: { recentBa
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <p className="text-sm font-semibold text-amber-900">
                 {result.held} row{result.held !== 1 ? "s are" : " is"} held — no stock was recorded for {result.held !== 1 ? "them" : "it"}.
-                {canApprove ? "" : " The System Administrator or Maintenance Manager resolves held rows."}
+                {canApprove ? "" : " A Super Admin resolves held rows."}
               </p>
               <button type="button" onClick={() => setOpenBatch(result.batchReference)} className="min-h-11 rounded-md bg-[#111827] px-4 text-sm font-bold text-white">
                 {canApprove ? "Resolve held rows" : "View held rows"}

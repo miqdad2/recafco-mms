@@ -8,7 +8,6 @@ import { requireUser } from "@/lib/auth/context";
 import { AppError } from "@/lib/errors/app-error";
 import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
 import {
-  canApproveOpeningStockDecisions,
   confirmOpeningStockImport,
   getOpeningStockBatch,
   previewOpeningStockImport,
@@ -18,13 +17,14 @@ import {
   type OpeningStockPreview,
   type OpeningStockResolveResult,
 } from "@/lib/backend/store/opening-stock-import";
+import { canAddOpeningStock } from "@/lib/backend/store/register-material";
 import { searchOfflineInventoryMaterials } from "@/lib/store/offline-inventory-data";
 import type { RowDecision } from "@/lib/store/opening-stock-matching";
 
 // Import Opening Stock (Offline Inventory Control). Check reads the file and
 // writes nothing; Import re-reads the same file on the server, posts clear
 // rows and holds uncertain ones, in one transaction; held rows are resolved
-// later from the stored batch. Every service re-checks permissions.
+// later from the stored batch. Super Admin only; every service re-checks it.
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -103,7 +103,7 @@ export type OpeningStockMaterialOption = { key: string; name: string; unit: stri
 // the wrong) candidate for. Same search as Inventory Control's own pickers.
 export async function searchOpeningStockMaterialsAction(query: string): Promise<OpeningStockMaterialOption[]> {
   const context = await requireUser();
-  if (!canApproveOpeningStockDecisions(context)) return [];
+  if (!canAddOpeningStock(context)) return [];
   try {
     const matches = await searchOfflineInventoryMaterials({ query: String(query ?? "").slice(0, 100), limit: 10 });
     return matches.map((m) => ({ key: m.key, name: m.display_name, unit: m.unit, itemCode: m.item_code, balance: m.balance }));

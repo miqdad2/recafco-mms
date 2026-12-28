@@ -9,11 +9,13 @@ import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { assertActiveUser } from "@/lib/backend/security/guards";
 import { AppError } from "@/lib/errors/app-error";
 import { canEnterMaterialRequestPrice, canViewCosts, isManagerRole } from "@/lib/security/permissions";
+import { resolveReceiptCost, type ReceiptAmountChoice } from "@/lib/materials/receipt-amount";
 import { pricePerPurchaseUnit } from "@/lib/materials/request-pricing";
 import {
   buildBalanceKey,
   canManageOfflineInventory,
   getMaterialUnitSetupByKey,
+  getOfflineInventoryBalance,
   getOfflineInventoryMaterialByKey,
   searchOfflineInventoryMaterials,
   unitSetupFromSettings
@@ -95,7 +97,15 @@ export type CreateGeneralInventoryRequestInput = z.infer<typeof createGeneralInv
 
 export type ReceiveGeneralInventoryRequestInput = {
   requestId: string;
-  items: Array<{ itemId: string; receivedQuantity: number; receivedUnitPrice?: number }>;
+  // invoiceAmount: the line amount printed on the invoice. amountChoice is
+  // required when it differs from quantity × unit price.
+  items: Array<{
+    itemId: string;
+    receivedQuantity: number;
+    receivedUnitPrice?: number;
+    invoiceAmount?: number;
+    amountChoice?: ReceiptAmountChoice;
+  }>;
 };
 
 // Task 11: identical gate to Materials Request creation (parts_requests.create)
@@ -118,6 +128,24 @@ export function assertCanReceiveGeneralInventoryRequest(context: CurrentUserCont
   assertActiveUser(context);
   if (canManageOfflineInventory(context)) return;
   throw new AppError("You do not have permission to receive materials into inventory.", { code: "FORBIDDEN" });
+}
+
+// Add New Material → Save and receive materials: the user must be able to
+// open Materials Requests, create one and receive it. Each step still checks
+// its own permission.
+export function canStartMaterialReceipt(context: CurrentUserContext): boolean {
+  if (!canManageOfflineInventory(context)) return false;
+  if (context.role?.slug === "super_admin") return true;
+  return (
+    context.permissions.includes("parts_requests.view") &&
+    (context.permissions.includes("parts_requests.create") || context.permissions.includes("work_orders.manage"))
+  );
+}
+
+// Two receipts of the same request at once: the second waits here, then finds
+// the request already Completed.
+async function lockGeneralInventoryRequest(tx: BackendTransaction, requestId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM public.general_inventory_requests WHERE id = ${requestId}::uuid FOR UPDATE`;
 }
 
 async function nextGeneralInventoryRequestNumber(tx: BackendTransaction): Promise<string> {
@@ -157,7 +185,26 @@ export async function searchInventoryMaterialsForRequest(
 ): Promise<MaterialsRequestInventoryMatch[]> {
   assertCanCreateGeneralInventoryRequest(context);
 
-  const matches = await searchOfflineInventoryMaterials({ query, limit: 10 });
+  return toRequestMatches(await searchOfflineInventoryMaterials({ query, limit: 10 }));
+}
+
+// One known material, for a request opened with it already selected
+// (?material=<key>). null when the key no longer resolves or is archived.
+export async function getInventoryMaterialForRequest(
+  context: CurrentUserContext,
+  key: string
+): Promise<MaterialsRequestInventoryMatch | null> {
+  assertCanCreateGeneralInventoryRequest(context);
+  const material = await getOfflineInventoryMaterialByKey(key);
+  if (!material) return null;
+  const { balanceItems } = await getOfflineInventoryBalance();
+  const item = balanceItems.find((b) => b.key === material.key);
+  return item ? (await toRequestMatches([item]))[0] : null;
+}
+
+async function toRequestMatches(
+  matches: { key: string; display_name: string; part_number: string | null; ss_rec_code: string | null; unit: string; balance: number }[]
+): Promise<MaterialsRequestInventoryMatch[]> {
   if (matches.length === 0) return [];
 
   const settingsRows = await prisma.inventory_material_settings.findMany({
@@ -329,6 +376,9 @@ export async function receiveGeneralInventoryRequest(
   // posted price from anyone else is ignored, and the request's own saved
   // price (if a cost-permitted requester entered one) is used instead.
   const showCosts = canViewCosts(context);
+  if (!showCosts && input.items.some((item) => item.invoiceAmount !== undefined || item.amountChoice !== undefined)) {
+    throw new AppError("You do not have permission to confirm receipt costs.", { code: "FORBIDDEN" });
+  }
 
   // Rows linked to an existing Offline Inventory material receive against
   // that exact identity. Resolved up front (read-only) from the keys saved
@@ -345,6 +395,7 @@ export async function receiveGeneralInventoryRequest(
   );
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
+    await lockGeneralInventoryRequest(tx, input.requestId);
     const request = await tx.general_inventory_requests.findUnique({
       where: { id: input.requestId },
       include: { items: true }
@@ -391,10 +442,20 @@ export async function receiveGeneralInventoryRequest(
       // whatever unit the movement itself is recorded in.
       const receivedUnitPrice = showCosts ? row.receivedUnitPrice : undefined;
       const actualUnitPrice = receivedUnitPrice ?? (item.unit_price !== null ? Number(item.unit_price) : null);
-      const movementUnitCost = actualUnitPrice !== null ? (conversionQty ? actualUnitPrice / conversionQty : actualUnitPrice) : null;
-      const totalCost = movementUnitCost !== null ? movementQuantity * movementUnitCost : null;
+      // An invoice line amount that differs from quantity × price is used only
+      // when the receiver confirmed it; the unit cost is then the confirmed
+      // total ÷ stock quantity, so the two stay consistent.
+      const cost = resolveReceiptCost({
+        receivedQuantity: row.receivedQuantity,
+        conversion: conversionQty,
+        unitPrice: actualUnitPrice,
+        invoiceAmount: row.invoiceAmount,
+        choice: row.amountChoice
+      });
+      if (!cost.ok) throw new AppError(`${item.material_name}: ${cost.error}`, { code: "BAD_REQUEST" });
+      const { unitCost: movementUnitCost, totalCost } = cost;
 
-      await tx.offline_inventory_movements.create({
+      const movement = await tx.offline_inventory_movements.create({
         data: {
           movement_type: "RECEIVED",
           movement_date: now,
@@ -427,6 +488,31 @@ export async function receiveGeneralInventoryRequest(
           received_unit_price: receivedUnitPrice ?? item.unit_price
         }
       });
+
+      if (cost.confirmed) {
+        const { calculated, invoice, difference, choice } = cost.confirmed;
+        await tx.audit_logs.create({
+          data: {
+            actor_id: context.userId,
+            action: "general_inventory_request.receipt_amount_confirmed",
+            entity_type: "general_inventory_request",
+            entity_id: request.id,
+            summary: `${choice === "invoice" ? "Invoice amount" : "Calculated amount"} ${(choice === "invoice" ? invoice : calculated).toFixed(3)} KWD confirmed for ${item.material_name} (${request.request_number ?? request.id})`,
+            metadata: {
+              item_id: item.id,
+              movement_id: movement.id,
+              material: item.material_name,
+              received_quantity: row.receivedQuantity,
+              unit: item.unit,
+              unit_price: actualUnitPrice,
+              calculated_amount: calculated,
+              invoice_amount: invoice,
+              difference,
+              confirmed: choice
+            }
+          }
+        });
+      }
     }
 
     const updated = await tx.general_inventory_requests.update({

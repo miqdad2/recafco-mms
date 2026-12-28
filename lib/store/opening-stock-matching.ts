@@ -997,7 +997,7 @@ export function resolveRowOutcome(
 
   if (decision.action === "register_different") {
     if (!canApproveUncertain) {
-      throw new DecisionError(row.rowNumber, "Only the System Administrator or Maintenance Manager can register a material as different.");
+      throw new DecisionError(row.rowNumber, "Only a Super Admin can register a material as different.");
     }
     const blocked = registerDifferentBlock(row, index);
     if (blocked) throw new DecisionError(row.rowNumber, blocked);
@@ -1052,7 +1052,7 @@ export function resolveRowOutcome(
     (decision.action === "register_new" && row.classification === "new") ||
     (decision.action === "use_existing" && row.classification === "existing" && row.match?.key === decision.materialKey);
   if (!isProposed && !canApproveUncertain) {
-    throw new DecisionError(row.rowNumber, "Only the System Administrator or Maintenance Manager can approve this decision.");
+    throw new DecisionError(row.rowNumber, "Only a Super Admin can approve this decision.");
   }
 
   if (decision.action === "exclude") {
@@ -1069,7 +1069,7 @@ export function resolveRowOutcome(
     if (sameRef) {
       throw new DecisionError(
         row.rowNumber,
-        `${sameRef.name}${sameRef.itemCode ? ` (${sameRef.itemCode})` : ""} already has this part number. Use that material (once its unit agrees) or do not import the row — a duplicate material is not created. If the Manager confirms the two are physically different, use Register as Different Material.`
+        `${sameRef.name}${sameRef.itemCode ? ` (${sameRef.itemCode})` : ""} already has this part number. Use that material (once its unit agrees) or do not import the row — a duplicate material is not created. If the two are physically different, use Register as Different Material.`
       );
     }
     const spaced = spacedReferenceMaterials(row, index);

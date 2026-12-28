@@ -4,6 +4,7 @@ import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
 import { StoreBalanceView } from "@/components/store/store-balance-view";
 import { prisma } from "@/lib/db/prisma";
 import { canViewCosts as canViewCostsPermission } from "@/lib/security/permissions";
+import { canStartMaterialReceipt } from "@/lib/backend/general-inventory-requests/service";
 import { canEditMaterialMaster } from "@/lib/backend/store/material-master";
 import { countPendingVerification } from "@/lib/backend/store/opening-stock-verification";
 import {
@@ -129,6 +130,7 @@ export default async function StoreBalancePage({
         totalIssued={totalIssued}
         balance={balance}
         canManage={canManage}
+        canReceiveDelivery={canStartMaterialReceipt(context)}
         isSuperAdmin={isSuperAdmin}
         verificationPending={verificationPending}
         canEditMaterial={canEditMaterialMaster(context)}

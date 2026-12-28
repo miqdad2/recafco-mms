@@ -583,6 +583,7 @@ export async function getPricedStockHistoryForIdentities(
 // as it is, so saving the unit setup never wipes a minimum stock level and
 // vice versa.
 export async function upsertInventoryMaterialSettings(opts: {
+  itemCode?: string | null;
   partId: string | null;
   manualMaterialName: string | null;
   unit: string;
@@ -591,8 +592,9 @@ export async function upsertInventoryMaterialSettings(opts: {
   purchaseUnit?: string | null;
   conversionQuantity?: number | null;
   createdBy: string;
-}): Promise<void> {
+}, db: Prisma.TransactionClient = prisma): Promise<void> {
   const values = {
+    ...(opts.itemCode !== undefined ? { item_code: opts.itemCode } : {}),
     ...(opts.minimumStockQuantity !== undefined ? { minimum_stock_quantity: opts.minimumStockQuantity } : {}),
     ...(opts.reorderQuantity !== undefined ? { reorder_quantity: opts.reorderQuantity } : {}),
     ...(opts.purchaseUnit !== undefined ? { purchase_unit: opts.purchaseUnit } : {}),
@@ -606,14 +608,14 @@ export async function upsertInventoryMaterialSettings(opts: {
         unit: { equals: opts.unit, mode: "insensitive" as const },
       };
 
-  const existing = await prisma.inventory_material_settings.findFirst({ where });
+  const existing = await db.inventory_material_settings.findFirst({ where });
   if (existing) {
-    await prisma.inventory_material_settings.update({
+    await db.inventory_material_settings.update({
       where: { id: existing.id },
       data: { ...values, updated_at: new Date() },
     });
   } else {
-    await prisma.inventory_material_settings.create({
+    await db.inventory_material_settings.create({
       data: {
         part_id: opts.partId,
         manual_material_name: opts.manualMaterialName,
@@ -1103,6 +1105,12 @@ export type OfflineInventoryMaterialIdentity = {
   category: string;
 };
 
+// Prisma's case-insensitive equals is a pattern match: "_" and "%" match other
+// characters and "\" is dropped. Escaped, the text matches only itself.
+export function literalText(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
 const MATERIAL_KEY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Materials Request Existing-vs-New Material and Unit Conversion UX Fix —
@@ -1117,7 +1125,8 @@ const MATERIAL_KEY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 // then fall back to plain typed-name behavior, never to a different
 // material.
 export async function getOfflineInventoryMaterialByKey(
-  key: string | null | undefined
+  key: string | null | undefined,
+  db: Prisma.TransactionClient = prisma
 ): Promise<OfflineInventoryMaterialIdentity | null> {
   const trimmedKey = (key ?? "").trim();
   if (!trimmedKey) return null;
@@ -1133,15 +1142,15 @@ export async function getOfflineInventoryMaterialByKey(
     if (sepIndex <= 0) return null;
     where = {
       part_id: null,
-      manual_material_name: { equals: rest.slice(0, sepIndex), mode: "insensitive" },
-      unit: { equals: rest.slice(sepIndex + 1), mode: "insensitive" },
+      manual_material_name: { equals: literalText(rest.slice(0, sepIndex)), mode: "insensitive" },
+      unit: { equals: literalText(rest.slice(sepIndex + 1)), mode: "insensitive" },
       deleted_at: null,
     };
   } else {
     return null;
   }
 
-  const latest = await prisma.offline_inventory_movements.findFirst({
+  const latest = await db.offline_inventory_movements.findFirst({
     where,
     orderBy: [{ movement_date: "desc" }, { created_at: "desc" }],
     select: {
@@ -1190,12 +1199,12 @@ export type ExistingMaterialMatch = {
 export async function findExistingMaterialByNormalizedName(opts: {
   manualName: string;
   unit: string;
-}): Promise<ExistingMaterialMatch | null> {
+}, db: Prisma.TransactionClient = prisma): Promise<ExistingMaterialMatch | null> {
   const targetName = normalizeMaterialKey(opts.manualName);
   const targetUnit = normalizeMaterialKey(opts.unit);
   if (!targetName) return null;
 
-  const distinct = await prisma.offline_inventory_movements.findMany({
+  const distinct = await db.offline_inventory_movements.findMany({
     where: { deleted_at: null, part_id: null, manual_material_name: { not: null } },
     distinct: ["manual_material_name", "unit"],
     select: { manual_material_name: true, manual_part_number: true, unit: true },

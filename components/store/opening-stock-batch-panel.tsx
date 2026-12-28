@@ -14,7 +14,7 @@ import type { RowDecision } from "@/lib/store/opening-stock-matching";
 import { ErrorBox, ResultCards, ResultTable } from "@/components/store/opening-stock-import-shared";
 
 // One import batch: its result, and its held rows. An approver (System
-// Administrator / Maintenance Manager) resolves held rows here — Use existing,
+// Administrator) resolves held rows here — Use existing,
 // Register as new, or Do not import (with a reason) — without uploading the
 // file again. Rows already resolved are never posted twice.
 
@@ -23,6 +23,13 @@ type Choice = { value: string; reason: string };
 export function OpeningStockBatchPanel({ batchReference, onClose }: { batchReference: string; onClose: () => void }) {
   const [batch, setBatch] = useState<OpeningStockBatchView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The message is above a long form: bring it to the person who pressed the button.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!error) return;
+    errorRef.current?.focus({ preventScroll: true });
+    errorRef.current?.scrollIntoView({ block: "center" });
+  }, [error]);
   const [loading, setLoading] = useState(true);
   const [choices, setChoices] = useState<Record<number, Choice>>({});
   const [picked, setPicked] = useState<Record<string, OpeningStockMaterialOption>>({});
@@ -83,7 +90,7 @@ export function OpeningStockBatchPanel({ batchReference, onClose }: { batchRefer
         <ArrowLeft className="h-4 w-4" aria-hidden /> Back to import
       </button>
 
-      {error && <ErrorBox message={error} />}
+      {error && <div ref={errorRef} tabIndex={-1} className="outline-none"><ErrorBox message={error} /></div>}
       {!batch && loading && <p className="text-sm text-[#4B5563]">Loading batch…</p>}
 
       {batch && (
@@ -113,7 +120,7 @@ export function OpeningStockBatchPanel({ batchReference, onClose }: { batchRefer
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-3">
                 <div>
                   <p className="text-xs font-black uppercase text-amber-900">Held for review — {held.length} row{held.length !== 1 ? "s" : ""}, no stock recorded</p>
-                  {!batch.canResolve && <p className="mt-1 text-xs font-semibold text-amber-800">Only the System Administrator or Maintenance Manager can resolve held rows.</p>}
+                  {!batch.canResolve && <p className="mt-1 text-xs font-semibold text-amber-800">Only a Super Admin can resolve held rows.</p>}
                 </div>
                 {/* Re-checks every held row against Inventory as it is now, e.g. after a unit was corrected. */}
                 <button type="button" onClick={() => void load()} disabled={loading} className="min-h-11 rounded-md border border-amber-300 bg-white px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50">
@@ -281,7 +288,7 @@ function HeldRow({
           </select>
           {sameRef && (
             <p className="mt-1 text-xs text-[#4B5563]">
-              Register New is not offered: {sameRef.itemCode ?? sameRef.name} already has this part number, so a new record would be a duplicate. If the Manager confirms the two are physically different, use Needs Verification → Register as Different Material.
+              Register New is not offered: {sameRef.itemCode ?? sameRef.name} already has this part number, so a new record would be a duplicate. If the two are physically different, use Needs Verification → Register as Different Material.
             </p>
           )}
           {choice.value === "exclude" && (

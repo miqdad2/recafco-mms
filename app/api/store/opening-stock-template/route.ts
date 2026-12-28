@@ -2,7 +2,7 @@ import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 
 import { getCurrentUserContext } from "@/lib/auth/context";
-import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
+import { canAddOpeningStock } from "@/lib/backend/store/register-material";
 
 const COLUMNS: Array<{ header: string; key: string; width: number }> = [
   { header: "Material Name",     key: "material_name", width: 28 },
@@ -29,7 +29,7 @@ const EXAMPLE_ROW = {
 export async function GET() {
   const context = await getCurrentUserContext();
   if (!context) return new NextResponse("Unauthorized", { status: 401 });
-  const canImport = canManageOfflineInventory(context);
+  const canImport = canAddOpeningStock(context);
   if (!canImport) return new NextResponse("Forbidden", { status: 403 });
 
   const workbook = new ExcelJS.Workbook();

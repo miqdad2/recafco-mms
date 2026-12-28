@@ -12,6 +12,7 @@ import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { MATERIAL_MASTER_IMPORT_LOCK_KEY, cellText } from "@/lib/backend/store/material-master";
 import { emitOfflineInventoryRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { OTHER_CATEGORY, normalizeCategory } from "@/components/store/offline-inventory-types";
+import { OPENING_STOCK_FORBIDDEN_MESSAGE, canAddOpeningStock, requireOpeningStockRightNow } from "@/lib/backend/store/register-material";
 import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { IMPORT_FILE_POLICY, IMPORT_FILE_TOO_LARGE_MESSAGE } from "@/lib/files/upload-policy";
 import {
@@ -64,15 +65,15 @@ const MAX_FILE_BYTES = IMPORT_FILE_POLICY.maxFileBytes;
 const HEADER_SEARCH_ROWS = 10;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Uncertain matches are approved by the System Administrator or the
-// Maintenance Manager only (approved 2026-11-25).
-export function canApproveOpeningStockDecisions(context: CurrentUserContext): boolean {
-  return context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager";
+// Checking a file, importing it and resolving held rows: Super Admin only
+// (business decision 2026-12-28), whether or not a row matches clearly.
+function requireImport(context: CurrentUserContext) {
+  if (!canAddOpeningStock(context)) throw new AppError(OPENING_STOCK_FORBIDDEN_MESSAGE, { code: "FORBIDDEN" });
 }
 
 function requireManage(context: CurrentUserContext) {
   if (!canManageOfflineInventory(context)) {
-    throw new AppError("You do not have permission to import opening stock.", { code: "FORBIDDEN" });
+    throw new AppError("You do not have permission to view opening stock imports.", { code: "FORBIDDEN" });
   }
 }
 
@@ -283,7 +284,7 @@ export function withLabels(rows: ClassifiedOpeningStockRow[]): OpeningStockPrevi
 
 // Reads the file and checks every row against Inventory. Never writes.
 export async function previewOpeningStockImport(context: CurrentUserContext, file: unknown): Promise<OpeningStockPreview> {
-  requireManage(context);
+  requireImport(context);
   const parsed = await readOpeningStockFile(file);
   const [inventory, previous] = await Promise.all([loadInventory(prisma), previousBatchFor(prisma, parsed)]);
   const rows = classifyOpeningStockRows(parsed.rows, buildMaterialIndex(inventory.materials, inventory.postedImportKeys));
@@ -294,7 +295,7 @@ export async function previewOpeningStockImport(context: CurrentUserContext, fil
     fingerprint: sha256(previewFingerprintSource(rows)),
     rows: withLabels(rows),
     summary: summarizeOpeningStock(rows),
-    canApprove: canApproveOpeningStockDecisions(context),
+    canApprove: canAddOpeningStock(context),
     previousBatch: previous
       ? { batchReference: previous.batch_reference, fileName: previous.file_name, importedAt: previous.created_at.toISOString() }
       : null,
@@ -560,13 +561,13 @@ export async function confirmOpeningStockImport(
   clientSubmissionId: string,
   expectedFingerprint: string
 ): Promise<OpeningStockImportResult> {
-  requireManage(context);
+  requireImport(context);
   if (!UUID_RE.test(clientSubmissionId)) throw new AppError("Import request is not valid. Check the file again.", { code: "BAD_REQUEST" });
   const parsed = await readOpeningStockFile(file);
-  const canApprove = canApproveOpeningStockDecisions(context);
 
   const outcome = await withBackendTransaction(context.userId, async (tx) => {
     await takeImportLocks(tx);
+    await requireOpeningStockRightNow(tx, context.userId);
 
     const repeat = await tx.opening_stock_import_batches.findUnique({ where: { client_submission_id: clientSubmissionId }, select: { id: true } });
     if (repeat) return { repeatId: repeat.id };
@@ -587,7 +588,7 @@ export async function confirmOpeningStockImport(
     }
     let resolved;
     try {
-      resolved = resolveOpeningStockDecisions(rows, decisions, index, canApprove);
+      resolved = resolveOpeningStockDecisions(rows, decisions, index, true);
     } catch (error) {
       if (error instanceof DecisionError) throw new AppError(error.message, { code: "VALIDATION_ERROR" });
       throw error;
@@ -776,7 +777,7 @@ export async function getOpeningStockBatch(context: CurrentUserContext, batchRef
     failed: summary.failed,
     excluded: summary.excluded,
     postedQuantity: summary.postedQuantity,
-    canResolve: canApproveOpeningStockDecisions(context),
+    canResolve: canAddOpeningStock(context),
     rows: summary.rows.map((r, i) => ({
       ...r,
       classification: records[i].classification,
@@ -795,7 +796,7 @@ export type OpeningStockResolveResult = {
 };
 
 // Resolves held rows of a batch: Use existing / Register as new / Exclude
-// (with a reason) / keep holding. Approvers only. One transaction under the
+// (with a reason) / keep holding. Super Admin only. One transaction under the
 // import lock with the batch's rows locked, so a retry or a second approver
 // never posts a row twice: a row that is no longer held is reported, not
 // changed. The source values come from the batch record — the file is not
@@ -808,15 +809,13 @@ export async function resolveHeldOpeningStockRows(
   // row changed since then is refused rather than posted on stale details.
   options: { expectedVersions?: Record<number, number>; note?: string } = {}
 ): Promise<OpeningStockResolveResult> {
-  requireManage(context);
-  if (!canApproveOpeningStockDecisions(context)) {
-    throw new AppError("Only the System Administrator or Maintenance Manager can resolve held rows.", { code: "FORBIDDEN" });
-  }
+  requireImport(context);
   const decided = Object.entries(decisions).filter(([, d]) => d.action !== "hold");
   if (decided.length === 0) throw new AppError("Choose a decision for at least one held row.", { code: "VALIDATION_ERROR" });
 
   const outcome = await withBackendTransaction(context.userId, async (tx) => {
     await takeImportLocks(tx);
+    await requireOpeningStockRightNow(tx, context.userId);
     const batch = await tx.opening_stock_import_batches.findUnique({ where: { batch_reference: batchReference } });
     if (!batch) throw new AppError("Import batch not found.", { code: "NOT_FOUND" });
     await tx.$queryRaw`SELECT id FROM opening_stock_import_rows WHERE batch_id = ${batch.id}::uuid FOR UPDATE`;

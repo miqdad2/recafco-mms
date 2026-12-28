@@ -103,7 +103,7 @@ export type VerificationStatus =
 export const STATUS_LABELS: Record<VerificationStatus, string> = {
   needs_verification: "Needs Verification",
   correction_in_progress: "Correction in Progress",
-  waiting_for_manager: "Waiting for Manager",
+  waiting_for_manager: "Waiting for Super Admin",
   returned: "Returned for Correction",
   completed: "Completed",
   excluded: "Excluded",
@@ -136,7 +136,7 @@ export function verificationIssue(row: ClassifiedOpeningStockRow): VerificationI
         row.classification === "existing"
           ? `With the current details this row matches ${top?.itemCode ?? row.match?.itemCode ?? "an existing material"} exactly.`
           : "With the current details nothing in Inventory resembles this material.",
-      action: row.classification === "existing" ? "Manager: choose Use Existing to post the stock." : "Manager: choose Register New to create it with a new Item Code.",
+      action: row.classification === "existing" ? "Super Admin: choose Use Existing to post the stock." : "Super Admin: choose Register New to create it with a new Item Code.",
     };
   }
   if (top && top.unitCompatibility === "incompatible") {
@@ -185,7 +185,9 @@ export type VerificationRoles = { canView: boolean; canEdit: boolean; canApprove
 
 export function verificationRolesFor(roleSlug: string | null | undefined, permissions: readonly string[]): VerificationRoles {
   const slug = roleSlug ?? "";
-  const canApprove = slug === "super_admin" || slug === "maintenance_manager";
+  // Deciding posts opening stock, so it is Super Admin only. The Manager
+  // reviews (view only); Data Entry corrects and submits, which posts nothing.
+  const canApprove = slug === "super_admin";
   const canEdit = canApprove || slug === "maintenance_data_entry";
-  return { canView: slug === "super_admin" || permissions.includes("parts.view") || canEdit, canEdit, canApprove };
+  return { canView: permissions.includes("parts.view") || canEdit || slug === "maintenance_manager", canEdit, canApprove };
 }

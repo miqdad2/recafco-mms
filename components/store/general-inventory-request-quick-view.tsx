@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { useFormStatus } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, X } from "lucide-react";
 
 import { StatusBadge } from "@/components/ui/status-badge";
 import { receiveGeneralInventoryRequestAction } from "@/app/actions/general-inventory-requests";
+import { calculatedLineAmount, resolveReceiptCost, type ReceiptAmountChoice } from "@/lib/materials/receipt-amount";
 import { formatKwd, round3, type PriceBasis } from "@/lib/materials/request-pricing";
 
 export type GeneralInventoryRequestQuickViewItem = {
@@ -147,6 +149,40 @@ function statusTone(status: string): "green" | "amber" | "gray" {
 // table. Entirely separate from MaterialsRequestQuickView/
 // StoreSendMaterialsPopup (the Job Card-linked equivalents), which are
 // unchanged.
+type ReceiveDraft = {
+  qty: string;
+  price: string;
+  // Line amount printed on the invoice; optional.
+  amount: string;
+  // The confirmed amount, valid only for the exact figures it was given for.
+  choice: { for: string; value: ReceiptAmountChoice } | null;
+};
+
+const draftFigures = (d: ReceiveDraft) => `${d.qty}|${d.price}|${d.amount}`;
+
+function draftAmounts(d: ReceiveDraft) {
+  const qty = Number(d.qty) || 0;
+  const calculated = qty > 0 && d.price.trim() !== "" ? calculatedLineAmount(qty, Number(d.price)) : null;
+  const invoice = d.amount.trim() !== "" ? round3(Number(d.amount)) : null;
+  const differs = calculated !== null && invoice !== null && calculated !== invoice;
+  const choice = d.choice?.for === draftFigures(d) ? d.choice.value : null;
+  return { calculated, invoice, differs, choice };
+}
+
+function AddToInventoryButton({ waiting }: { waiting: boolean }) {
+  const { pending } = useFormStatus();
+  return (
+    <button
+      type="submit"
+      disabled={pending || waiting}
+      title={waiting ? "Choose the correct amount first." : undefined}
+      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md bg-[#111827] px-4 py-2 text-sm font-bold text-white hover:bg-[#2b2b2b] disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-0"
+    >
+      {pending ? "Saving…" : "Add to Inventory"}
+    </button>
+  );
+}
+
 export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInventoryRequestQuickViewData }) {
   const router = useRouter();
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -154,20 +190,23 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
   // Task 8 — live-recalculated Inventory Quantity/Unit Cost as the user
   // edits Received Qty / Unit Price in the receive form below; keyed by
   // item id, seeded from the requested values.
-  const [receiveDrafts, setReceiveDrafts] = useState<Record<string, { qty: string; price: string }>>({});
+  const [receiveDrafts, setReceiveDrafts] = useState<Record<string, ReceiveDraft>>({});
 
-  function receiveDraft(item: GeneralInventoryRequestQuickViewItem) {
+  function receiveDraft(item: GeneralInventoryRequestQuickViewItem): ReceiveDraft {
     return (
       receiveDrafts[item.id] ?? {
         // Received quantity is entered in the purchase unit (the same unit
-        // as the request when there is no conversion).
-        qty: fmtQty(itemQuantities(item).purchaseQty),
-        price: item.unitPrice !== null ? String(item.unitPrice) : ""
+        // as the request when there is no conversion). It starts blank: the
+        // ordered quantity is not proof of what was delivered.
+        qty: "",
+        price: item.unitPrice !== null ? String(item.unitPrice) : "",
+        amount: "",
+        choice: null
       }
     );
   }
 
-  function updateReceiveDraft(item: GeneralInventoryRequestQuickViewItem, patch: Partial<{ qty: string; price: string }>) {
+  function updateReceiveDraft(item: GeneralInventoryRequestQuickViewItem, patch: Partial<ReceiveDraft>) {
     setReceiveDrafts((prev) => ({ ...prev, [item.id]: { ...receiveDraft(item), ...patch } }));
   }
 
@@ -412,11 +451,20 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                           const price = draft.price ? Number(draft.price) : null;
                           const conversion = q.conversion ?? 1;
                           const invQty = qty * conversion;
-                          const unitCost = price !== null ? price / conversion : null;
+                          const { calculated, invoice, differs, choice } = draftAmounts(draft);
+                          const cost = resolveReceiptCost({
+                            receivedQuantity: qty,
+                            conversion: q.conversion,
+                            unitPrice: price,
+                            invoiceAmount: invoice ?? undefined,
+                            choice: choice ?? undefined
+                          });
+                          const unitCost = cost.ok && qty > 0 ? cost.unitCost : price !== null ? price / conversion : null;
                           return (
-                            <tr key={item.id}>
-                              <input type="hidden" name={`item_id_${i}`} value={item.id} />
+                            <Fragment key={item.id}>
+                            <tr>
                               <td className="px-3 py-2 font-semibold text-[#111827]">
+                                <input type="hidden" name={`item_id_${i}`} value={item.id} />
                                 {item.materialName}
                                 <p className="text-xs font-normal text-[#4B5563]">
                                   {item.isExistingMaterial
@@ -443,6 +491,8 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                                   type="number"
                                   step="any"
                                   min="0.0001"
+                                  required
+                                  placeholder="Count"
                                   value={draft.qty}
                                   onChange={(e) => updateReceiveDraft(item, { qty: e.target.value })}
                                   aria-label={`Received quantity in ${q.purchaseUnit}`}
@@ -470,27 +520,93 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                                   {fmtQty(invQty)} {q.requestedUnit}
                                 </span>
                                 {data.canViewCosts && unitCost !== null && (
-                                  <p className="text-[#4B5563]">{unitCost.toFixed(3)} / {q.requestedUnit}</p>
+                                  <p className="text-[#4B5563]">{unitCost.toFixed(choice === "invoice" ? 6 : 3)} / {q.requestedUnit}</p>
                                 )}
                               </td>
                             </tr>
+                            {data.canViewCosts && (
+                              <tr>
+                                <td colSpan={5} className="bg-[#FAFAFA] px-3 py-2">
+                                  <div className="sticky left-3 max-w-[min(660px,calc(100vw-6rem))] text-sm">
+                                    <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+                                      <p className="text-[#4B5563]">
+                                        Quantity × unit price:{" "}
+                                        <span className="font-bold tabular-nums text-[#111827]">
+                                          {calculated !== null ? `${formatKwd(calculated)} KWD` : "—"}
+                                        </span>
+                                      </p>
+                                      <label className="text-xs font-bold text-[#4B5563]">
+                                        Invoice line amount (KWD) <span className="font-normal">Optional</span>
+                                        <input
+                                          name={`invoice_amount_${i}`}
+                                          type="number"
+                                          step="0.001"
+                                          min="0"
+                                          inputMode="decimal"
+                                          value={draft.amount}
+                                          onChange={(e) => updateReceiveDraft(item, { amount: e.target.value })}
+                                          className="focus-ring mt-1 block w-40 rounded border border-[#E5E7EB] bg-white px-2 py-1.5 text-right text-sm font-normal"
+                                        />
+                                      </label>
+                                    </div>
+                                    {invoice !== null && price === null && (
+                                      <p className="mt-2 text-xs font-semibold text-[#B91C1C]">Enter the unit price as well.</p>
+                                    )}
+                                    {differs && (
+                                      <fieldset className="mt-2 rounded-md border-2 border-amber-400 bg-amber-50 px-3 py-2.5 text-amber-900">
+                                        <legend className="sr-only">Confirm the correct amount for {item.materialName}</legend>
+                                        <p className="font-bold">
+                                          The amounts differ by {formatKwd(Math.abs(round3(invoice! - calculated!)))} KWD. Check the invoice and choose
+                                          the correct amount.
+                                        </p>
+                                        {(
+                                          [
+                                            ["invoice", `Invoice amount: ${formatKwd(invoice!)} KWD`],
+                                            ["calculated", `Quantity × unit price: ${formatKwd(calculated!)} KWD`]
+                                          ] as const
+                                        ).map(([value, label]) => (
+                                          <label key={value} className="mt-1.5 flex min-h-[32px] items-center gap-2 font-semibold">
+                                            <input
+                                              type="radio"
+                                              name={`amount_choice_${i}`}
+                                              value={value}
+                                              required
+                                              checked={choice === value}
+                                              onChange={() => updateReceiveDraft(item, { choice: { for: draftFigures(draft), value } })}
+                                              className="h-4 w-4 accent-[#ED1C24]"
+                                            />
+                                            {label}
+                                          </label>
+                                        ))}
+                                        {choice === "invoice" && unitCost !== null && (
+                                          <p className="mt-1 text-xs">
+                                            Saved cost: {unitCost.toFixed(6)} KWD per {q.requestedUnit} (invoice amount ÷ quantity).
+                                          </p>
+                                        )}
+                                      </fieldset>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                            </Fragment>
                           );
                         })}
                       </tbody>
                     </table>
                   </div>
                   <p className="mt-2 text-xs text-[#9CA3AF]">
-                    All items are received together and added into inventory. Enter the received quantity in the unit shown
-                    under each field; where an item is purchased in a different unit, it is converted to the request unit
+                    All items are received together and added into inventory. Count what arrived and enter it in the unit shown
+                    under each field, even if it is less than ordered; where an item is purchased in a different unit, it is converted to the request unit
                     shown under Added to Inventory.
                   </p>
                   <div className="mt-4 flex items-center gap-2">
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#111827] px-4 py-2 text-sm font-bold text-white hover:bg-[#2b2b2b]"
-                    >
-                      Add to Inventory
-                    </button>
+                    <AddToInventoryButton
+                      waiting={data.items.some((item) => {
+                        const amounts = draftAmounts(receiveDraft(item));
+                        return amounts.differs && amounts.choice === null;
+                      })}
+                    />
                     <button
                       type="button"
                       onClick={() => setReceiving(false)}

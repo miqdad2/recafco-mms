@@ -267,10 +267,10 @@ describe("resolveRowOutcome / resolveOpeningStockDecisions", () => {
   });
 
   it("only an approver can resolve a held row", () => {
-    assert.throws(() => resolveRowOutcome(byRow.get(3)!, { action: "use_existing", materialKey: primary }, index, false), /System Administrator or Maintenance Manager/);
+    assert.throws(() => resolveRowOutcome(byRow.get(3)!, { action: "use_existing", materialKey: primary }, index, false), /Only a Super Admin/);
     const ok = resolveRowOutcome(byRow.get(3)!, { action: "use_existing", materialKey: primary }, index, true);
     assert.ok(ok.outcome === "post_existing" && ok.material.unit === "Nos" && ok.approvedDecision);
-    assert.throws(() => resolveRowOutcome(byRow.get(6)!, { action: "exclude", reason: "same as row 7" }, index, false), /System Administrator/);
+    assert.throws(() => resolveRowOutcome(byRow.get(6)!, { action: "exclude", reason: "same as row 7" }, index, false), /Only a Super Admin/);
   });
 
   it("incompatible units are refused even for an approver; a same-name second material is never created", () => {
