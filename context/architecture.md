@@ -67,6 +67,8 @@ Active auth tables:
 - `public.role_permissions`
 - `public.user_permission_overrides`
 
+Material price rights (`lib/permissions/material-prices.ts`) are ordinary role permissions, but every price write re-reads them inside its transaction (`hasPriceRightNow`). Standalone requests stamp the authorized price (`general_inventory_request_items.authorized_*`); receipt uses it unchanged unless the receiver holds the receipt right (`lib/materials/receipt-price.ts`).
+
 Login sequence:
 
 1. Normalize email.

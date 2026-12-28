@@ -26,12 +26,17 @@ import { checkFileContent, validatePrivateFileWithOptions } from "@/lib/files/va
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { JOB_CARD_DATE_MESSAGES, jobCardOpenedAt } from "@/lib/work-orders/job-card-edit";
 import { isManualEntry } from "@/lib/work-orders/manual-requirements";
-import { canEnterMaterialRequestPrice } from "@/lib/security/permissions";
+import { DefaultPriceConflictError, saveDefaultsFromJobCard } from "@/lib/backend/material-prices/default-prices";
+import { assertMayPriceMaterialRows, decideLinePrices, defaultRequests } from "@/lib/backend/material-prices/job-card-prices";
+import { PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { AppError } from "@/lib/errors/app-error";
+import { defaultPriceConflictMessage } from "@/lib/store/default-price";
 import {
   cleanPayload,
   parseLaborRows,
   parseMaterialRows,
   parseRequiredPartRows,
+  readLinePriceFields,
   parseWizardAssignment,
   RequiredPartRowError,
   sumWorkerEstimates,
@@ -118,7 +123,7 @@ const FIELD_PROBLEMS: Record<string, { step: JobCardWizardStep; message: string 
 const WORKER_UNAVAILABLE_MESSAGE =
   "One selected worker is no longer available. Please review Work Team & Assignment.";
 
-async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boolean, canEnterPrices: boolean): Promise<PreparedJobCard> {
+async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boolean): Promise<PreparedJobCard> {
   const createStatus = intent === "submit_for_approval" ? "Approved" : "Created";
 
   // A create never carries an id or a status — whatever is posted is ignored.
@@ -193,12 +198,8 @@ async function prepareJobCard(formData: FormData, intent: Intent, canAssign: boo
     if (error instanceof RequiredPartRowError) throw new JobCardValidationError(4, "required_parts", error.message);
     throw error;
   }
-  // Estimated Unit Cost: only users allowed to enter material request prices
-  // (Data Entry, Maintenance Manager, Super Admin, cost viewers) see the
-  // field; a value posted by anyone else is refused, not silently saved.
-  if (requiredPartRows.some((row) => row.estimated_unit_cost != null) && !canEnterPrices) {
-    throw new JobCardValidationError(4, "required_parts", "You do not have permission to enter material prices.");
-  }
+  // Who may set a Unit Price is decided when the lines are saved, in the
+  // creating transaction (decideLinePrices).
   // Whole stock units apply to Inventory materials only; a manual material /
   // outside service line was already checked by its own rules (e.g. 1.5 MTR).
   if (requiredPartRows.some((row) => !isManualEntry(row.entry_type) && (!Number.isInteger(row.quantity_required) || row.quantity_required <= 0))) {
@@ -504,8 +505,7 @@ export async function createJobCardFromForm(
     prepared = await prepareJobCard(
       formData,
       rawIntent,
-      context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign"),
-      canEnterMaterialRequestPrice(context)
+      context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign")
     );
     const p = prepared;
 
@@ -539,14 +539,42 @@ export async function createJobCardFromForm(
       }
       const work_order_id = wo.id;
       if (p.laborRows.length) await tx.work_order_labor.createMany({ data: p.laborRows.map((row) => ({ ...row!, work_order_id })) });
+      if (p.materialRows.length) await assertMayPriceMaterialRows(tx, context, p.materialRows.map((row) => row!), []);
       if (p.materialRows.length) await tx.work_order_materials.createMany({ data: p.materialRows.map((row) => ({ ...row!, work_order_id })) });
       if (p.requiredPartRows.length) {
         // One millisecond apart, in the order entered: the lines are listed
         // by created_at, and one shared timestamp would show them in any order.
         const base = Date.now();
+        const fields = p.requiredPartRows.map((row) => readLinePriceFields(formData, row.form_index ?? -1));
+        const prices = await decideLinePrices(
+          tx,
+          context,
+          p.requiredPartRows.map((row, index) => ({
+            newMaterialKey: isManualEntry(row.entry_type) ? null : row.inventory_material_key ?? null,
+            saved: undefined,
+            posted: fields[index].pricePosted ? row.estimated_unit_cost ?? null : undefined,
+          }))
+        );
         await tx.workOrderRequiredPart.createMany({
-          data: p.requiredPartRows.map((row, index) => ({ ...row, work_order_id, created_by: context.userId, created_at: new Date(base + index) })),
+          data: p.requiredPartRows.map(({ form_index: _formIndex, ...row }, index) => {
+            void _formIndex;
+            return { ...row, estimated_unit_cost: prices[index], work_order_id, created_by: context.userId, created_at: new Date(base + index) };
+          }),
         });
+        await saveDefaultsFromJobCard(
+          tx,
+          context,
+          work_order_id,
+          defaultRequests(
+            p.requiredPartRows.map((row, index) => ({
+              key: isManualEntry(row.entry_type) ? null : row.inventory_material_key,
+              name: row.description,
+              price: prices[index],
+              useAsDefault: fields[index].useAsDefault,
+              expected: fields[index].expectedDefault,
+            }))
+          )
+        );
       }
       return { id: wo.id, number: wo.work_order_number, replayed: false };
     });
@@ -560,6 +588,22 @@ export async function createJobCardFromForm(
         step: error.step,
         field: error.field,
         retryable: false,
+        reference: correlationId,
+      };
+    }
+    // Refused prices: nothing was saved; the wizard returns to Required
+    // Materials with everything still filled in.
+    if (error instanceof PricePermissionChangedError || error instanceof DefaultPriceConflictError || (error instanceof AppError && error.code === "VALIDATION_ERROR")) {
+      logJobCardAttempt(logBase, { outcome: "failed", category: "validation", step: 4, field: "required_parts" });
+      return {
+        ok: false,
+        category: "validation",
+        message: error instanceof DefaultPriceConflictError ? defaultPriceConflictMessage(error.conflicts) : error.message,
+        step: 4,
+        field: "required_parts",
+        retryable: false,
+        ...(error instanceof PricePermissionChangedError ? { pricePermissionChanged: true as const } : {}),
+        ...(error instanceof DefaultPriceConflictError ? { defaultPriceConflicts: error.conflicts } : {}),
         reference: correlationId,
       };
     }

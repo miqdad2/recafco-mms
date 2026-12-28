@@ -12,7 +12,14 @@ import {
   searchInventoryMaterialsForRequest,
   type MaterialsRequestInventoryMatch
 } from "@/lib/backend/general-inventory-requests/service";
+import {
+  verifyGeneralInventoryRequestPrices,
+  verifyRequestPricesSchema,
+  type VerifyRequestPricesInput
+} from "@/lib/backend/general-inventory-requests/price-verification";
 import { CUSTOM_UNIT_VALUE } from "@/components/store/general-inventory-units";
+import { PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { AppError } from "@/lib/errors/app-error";
 import { safeErrorMessage } from "@/lib/errors/error-handler";
 import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
 
@@ -64,7 +71,8 @@ function parseGeneralItems(formData: FormData) {
         unit: resolveUnit(formData, "unit", index),
         purchaseUnit: resolveUnit(formData, "purchase_unit", index),
         conversionQuantity: num(field(formData, "conversion_quantity", index)),
-        unitPrice: num(field(formData, "unit_price", index)),
+        // Not a number = a validation error, never a price dropped quietly.
+        unitPrice: field(formData, "unit_price", index) === "" ? undefined : Number(field(formData, "unit_price", index)),
         priceBasis: priceBasis || undefined,
         // Manager / Super Admin "request without an Inventory link".
         unlinkedOverride: formData.get(`unlinked_override_${index}`) === "1",
@@ -91,7 +99,8 @@ export async function searchInventoryMaterialsForRequestAction(
   }
 }
 
-export async function createGeneralInventoryRequestAction(formData: FormData) {
+/** Redirects, except when the price right was switched off: the form then stays open with its entries. */
+export async function createGeneralInventoryRequestAction(formData: FormData): Promise<{ error: string }> {
   const context = await requireUser();
   // Opened from Add New Material: keep that material selected after an error.
   const presetKey = String(formData.get("preset_material_key") ?? "").trim();
@@ -122,6 +131,7 @@ export async function createGeneralInventoryRequestAction(formData: FormData) {
     // (list link, receive error redirect) has no such flag.
     targetPath = `/store/parts-requests?genPreview=${result.id}&submitted=1`;
   } catch (error) {
+    if (error instanceof PricePermissionChangedError) return { error: error.message };
     await logSystemError(errorToLogInput(error, "general-inventory-requests.createGeneralInventoryRequestAction", context.userId, {
       entityType: "general_inventory_request"
     }));
@@ -140,7 +150,8 @@ const receiveItemSchema = z.object({
 
 const MAX_RECEIVE_ROWS = 20;
 
-export async function receiveGeneralInventoryRequestAction(formData: FormData) {
+/** Same rule as above: a refused price keeps the receive form and its quantities. */
+export async function receiveGeneralInventoryRequestAction(formData: FormData): Promise<{ error: string }> {
   const context = await requireUser();
   const requestId = String(formData.get("request_id") ?? "");
 
@@ -167,6 +178,7 @@ export async function receiveGeneralInventoryRequestAction(formData: FormData) {
     await receiveGeneralInventoryRequest(context, { requestId, items });
     revalidatePath("/store/parts-requests");
   } catch (error) {
+    if (error instanceof PricePermissionChangedError) return { error: error.message };
     await logSystemError(errorToLogInput(error, "general-inventory-requests.receiveGeneralInventoryRequestAction", context.userId, {
       entityType: "general_inventory_request",
       entityId: requestId
@@ -174,4 +186,24 @@ export async function receiveGeneralInventoryRequestAction(formData: FormData) {
     targetPath = `/store/parts-requests?genPreview=${requestId}&error=${encodeURIComponent(safeErrorMessage(error))}`;
   }
   redirect(targetPath);
+}
+
+/** Verify Price: confirms or corrects a pending request's price. Receives nothing. */
+export async function verifyGeneralInventoryRequestPricesAction(input: VerifyRequestPricesInput): Promise<{ ok: true } | { ok: false; error: string }> {
+  const context = await requireUser();
+  const parsed = verifyRequestPricesSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "The prices could not be read. Refresh and try again." };
+  try {
+    await verifyGeneralInventoryRequestPrices(context, parsed.data);
+    revalidatePath("/store/parts-requests");
+    return { ok: true };
+  } catch (error) {
+    if (!(error instanceof AppError)) {
+      await logSystemError(errorToLogInput(error, "general-inventory-requests.verifyGeneralInventoryRequestPricesAction", context.userId, {
+        entityType: "general_inventory_request",
+        entityId: parsed.data.requestId
+      }));
+    }
+    return { ok: false, error: safeErrorMessage(error) };
+  }
 }

@@ -1736,6 +1736,12 @@ model general_inventory_request_items {
   // estimate). All four are NULL on rows created before this unit.
   inventory_material_key    String?
   inventory_part_id         String?                    @db.Uuid
+  // The price saved by a user with the request-price right (same unit as
+  // unit_price). Different from unit_price or NULL = not verified: never
+  // turned into stock cost without the receiving-price right.
+  authorized_unit_price     Decimal?                   @db.Decimal(12, 3)
+  price_authorized_by       String?                    @db.Uuid
+  price_authorized_at       DateTime?                  @db.Timestamptz(6)
   request_unit              String?
   request_quantity          Decimal?                   @db.Decimal(14, 4)
   created_at                DateTime                   @default(now()) @db.Timestamptz(6)
@@ -1784,8 +1790,55 @@ model inventory_material_settings {
   part_number            String?
   ss_rec_code            String?
   location               String?
+  // Migration 20261227000000: Default Job Card Price, KWD per stock unit —
+  // only suggested on new Job Cards. NULL = none, 0 = a real zero. Never used
+  // for stock value, Last Unit Cost, closure or reports.
+  default_job_card_price Decimal?  @db.Decimal(12, 3)
 
   @@index([part_id])
+}
+
+// Every change of a Default Job Card Price (migration 20261227000000). Foreign
+// keys exist in SQL only. source: 'inventory_control' | 'job_card'.
+model inventory_default_price_changes {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  settings_id    String?  @db.Uuid
+  material_key   String
+  material_name  String
+  unit           String
+  previous_price Decimal? @db.Decimal(12, 3)
+  new_price      Decimal? @db.Decimal(12, 3)
+  source         String
+  work_order_id  String?  @db.Uuid
+  changed_by     String   @db.Uuid
+  changed_at     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([settings_id, changed_at(sort: Desc)], map: "idx_idpc_settings")
+}
+
+// ─── Unit cost corrections (migration 20261230000000) ───────────────────────
+// Append-only (a trigger refuses UPDATE / DELETE): what a receipt or opening
+// stock's cost was before each correction. previous_unit_cost NULL = missing.
+model inventory_unit_cost_corrections {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  client_submission_id String   @unique(map: "inventory_unit_cost_corrections_submission_unique") @db.Uuid
+  movement_id          String   @db.Uuid
+  material_key         String
+  material_name        String
+  unit                 String
+  movement_type        String
+  movement_date        DateTime @db.Date
+  quantity             Decimal  @db.Decimal(12, 3)
+  previous_unit_cost   Decimal? @db.Decimal(14, 6)
+  previous_total_cost  Decimal? @db.Decimal(14, 3)
+  new_unit_cost        Decimal  @db.Decimal(14, 6)
+  new_total_cost       Decimal  @db.Decimal(14, 3)
+  // NULL since 20270101000000: staff no longer enter one. Older rows keep theirs.
+  reason               String?
+  corrected_by         String   @db.Uuid
+  corrected_at         DateTime @default(dbgenerated("clock_timestamp()")) @db.Timestamptz(6)
+
+  @@index([movement_id, corrected_at], map: "idx_iucc_movement")
 }
 
 // ─── Material Master Excel import history (migration 20261029000000) ───────

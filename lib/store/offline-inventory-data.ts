@@ -3,8 +3,10 @@ import "server-only";
 import { redirect } from "next/navigation";
 import type { Prisma } from "@prisma/client";
 
+import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { prisma } from "@/lib/db/prisma";
 import { requireUser, type CurrentUserContext } from "@/lib/auth/context";
+import type { StockCostCorrection } from "@/lib/work-orders/closed-card-stock-price";
 import { normalizeMaterialKey } from "@/lib/materials/normalize-material";
 import {
   normalizeCategory,
@@ -490,7 +492,8 @@ export async function getOfflineInventoryBalance(): Promise<OfflineInventoryBala
 // with no priced movement recorded at all — callers must show "Unpriced"
 // for those, never invent a cost.
 export async function getLastUnitCostsForIdentities(
-  identities: { part_id: string | null; manual_material_name: string | null; unit: string }[]
+  identities: { part_id: string | null; manual_material_name: string | null; unit: string }[],
+  db: typeof prisma | BackendTransaction = prisma
 ): Promise<Map<string, number | null>> {
   const result = new Map<string, number | null>();
   for (const id of identities) result.set(buildBalanceKey(id), null);
@@ -507,7 +510,7 @@ export async function getLastUnitCostsForIdentities(
         }
   );
 
-  const rows = await prisma.offline_inventory_movements.findMany({
+  const rows = await db.offline_inventory_movements.findMany({
     // Not ISSUED: an issue's stored price is never the material's last cost.
     where: { OR: identityOr, unit_cost: { not: null }, movement_type: { not: "ISSUED" } },
     distinct: ["part_id", "manual_material_name", "unit"],
@@ -528,12 +531,14 @@ export async function getLastUnitCostsForIdentities(
 // Closed Job Cards (lib/work-orders/closed-card-stock-price.ts): every priced
 // non-ISSUED movement of these materials that could have been the stock price
 // at some closure between `oldestCutoff` and `newestCutoff` — recorded by the
-// newest cutoff, and not deleted before the oldest one. The caller picks the
-// price per Job Card in memory (stockPricesAsOf). Read-only.
+// newest cutoff, and not deleted before the oldest one — each with its unit
+// cost corrections, so the cost in force at a past moment is known. The caller
+// picks the price per Job Card in memory (stockPricesAsOf). Read-only.
 export async function getPricedStockHistoryForIdentities(
   identities: { part_id: string | null; manual_material_name: string | null; unit: string }[],
   oldestCutoff: Date,
-  newestCutoff: Date
+  newestCutoff: Date,
+  db: typeof prisma | BackendTransaction = prisma
 ) {
   if (identities.length === 0) return [];
   const identityOr: Prisma.offline_inventory_movementsWhereInput[] = identities.map((id) =>
@@ -545,7 +550,7 @@ export async function getPricedStockHistoryForIdentities(
           unit: { equals: id.unit, mode: "insensitive" as const },
         }
   );
-  const rows = await prisma.offline_inventory_movements.findMany({
+  const rows = await db.offline_inventory_movements.findMany({
     where: {
       AND: [
         { OR: identityOr },
@@ -555,15 +560,37 @@ export async function getPricedStockHistoryForIdentities(
       movement_type: { not: "ISSUED" },
       created_at: { lte: newestCutoff },
     },
-    select: { part_id: true, manual_material_name: true, unit: true, unit_cost: true, movement_date: true, created_at: true, deleted_at: true },
+    select: { id: true, part_id: true, manual_material_name: true, unit: true, unit_cost: true, movement_date: true, created_at: true, deleted_at: true },
   });
+  const corrections = await getUnitCostCorrectionsFor(rows.map((r) => r.id), db);
   return rows.map((r) => ({
     key: buildBalanceKey(r),
     unitCost: Number(r.unit_cost),
     movementDate: r.movement_date,
     createdAt: r.created_at,
     deletedAt: r.deleted_at,
+    corrections: corrections.get(r.id) ?? [],
   }));
+}
+
+/** Every correction of these stock records, oldest first (inventory_unit_cost_corrections). */
+export async function getUnitCostCorrectionsFor(
+  movementIds: string[],
+  db: typeof prisma | BackendTransaction = prisma
+): Promise<Map<string, StockCostCorrection[]>> {
+  const result = new Map<string, StockCostCorrection[]>();
+  if (movementIds.length === 0) return result;
+  const rows = await db.inventory_unit_cost_corrections.findMany({
+    where: { movement_id: { in: movementIds } },
+    orderBy: { corrected_at: "asc" },
+    select: { movement_id: true, corrected_at: true, previous_unit_cost: true },
+  });
+  for (const r of rows) {
+    const list = result.get(r.movement_id) ?? [];
+    list.push({ correctedAt: r.corrected_at, previousUnitCost: r.previous_unit_cost !== null ? Number(r.previous_unit_cost) : null });
+    result.set(r.movement_id, list);
+  }
+  return result;
 }
 
 // Inventory Clarity, Low Stock, and Bulk Unit Balance Unit 10G.62, Task 2/3
@@ -780,6 +807,9 @@ export type OfflineInventorySearchMatch = {
   purchase_unit: string | null;
   conversion_quantity: number | null;
   item_code: string | null;
+  // Default Job Card Price (KWD per `unit`), added by the Job Card actions
+  // only for viewers of Job Card prices; null = none saved.
+  default_job_card_price?: number | null;
 };
 
 // Settings-row identity → the same Prisma where-clause shape every

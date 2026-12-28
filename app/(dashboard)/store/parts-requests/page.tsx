@@ -44,7 +44,9 @@ import {
 } from "@/lib/display/parts-request-labels";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getInventoryMaterialForRequest } from "@/lib/backend/general-inventory-requests/service";
-import { canEnterMaterialRequestPrice, canViewCosts, isManagerRole } from "@/lib/security/permissions";
+import { requestPriceState } from "@/lib/materials/receipt-price";
+import { getRequestPriceVerifications } from "@/lib/backend/general-inventory-requests/price-verification";
+import { canEditReceiptPrices, canEditRequestPrices, canEnterMaterialRequestPrice, canVerifyRequestPrices, canViewCosts, isManagerRole } from "@/lib/security/permissions";
 import { isPriceBasis } from "@/lib/materials/request-pricing";
 import { getReviewedWorkOrderIds } from "@/lib/work-orders/review-status";
 import { getMaterialFulfillmentForWorkOrder, summarizeMaterialAvailability } from "@/lib/work-orders/material-fulfillment";
@@ -145,6 +147,11 @@ function sendPreviewHref(requestId: string, state: ListState) {
   const p = listParams(state);
   p.set("sendPreview", requestId);
   return `/store/parts-requests?${p.toString()}`;
+}
+
+/** Whether a standalone request line's price was confirmed by a user with the right. */
+function generalPriceState(item: { unit_price: unknown; authorized_unit_price: unknown }) {
+  return requestPriceState(item.unit_price == null ? null : Number(item.unit_price), item.authorized_unit_price == null ? null : Number(item.authorized_unit_price));
 }
 
 // "03 Oct 2026, 10:15 AM" -> date line + time line, so the column stays narrow.
@@ -421,7 +428,7 @@ export default async function PartsRequestsPage({
           where: { id: { in: pageGeneralIds } },
           include: {
             items: {
-              select: { material_name: true, quantity_requested: true, received_quantity: true },
+              select: { material_name: true, quantity_requested: true, received_quantity: true, unit_price: true, authorized_unit_price: true },
               orderBy: { created_at: "asc" },
             },
           },
@@ -894,6 +901,12 @@ export default async function PartsRequestsPage({
 
   // ── General Inventory / Stock Request quick view props (Task 10) ─────────
   const genPreviewCloseHref = listHref(listState);
+  const genPreviewVerifications =
+    genPreviewRequest && showGeneralPrices ? await getRequestPriceVerifications(prisma, genPreviewRequest.id) : null;
+  const verificationOf = (item: { id: string; unit_price: unknown; authorized_unit_price: unknown }) => {
+    const v = genPreviewVerifications?.get(item.id);
+    return v && generalPriceState(item) === "verified" ? { by: v.by, atLabel: formatExactDateTime(v.at), original: v.original } : null;
+  };
   const genPreviewQuickViewData: GeneralInventoryRequestQuickViewData | null = genPreviewRequest
     ? {
         id: genPreviewRequest.id,
@@ -915,6 +928,8 @@ export default async function PartsRequestsPage({
           totalPrice: showGeneralPrices && item.total_price !== null ? Number(item.total_price) : null,
           enteredUnitPrice: showGeneralPrices && item.entered_unit_price !== null ? Number(item.entered_unit_price) : null,
           priceBasis: showGeneralPrices && isPriceBasis(item.price_basis) ? item.price_basis : null,
+          priceState: showGeneralPrices ? generalPriceState(item) : "none",
+          verification: verificationOf(item),
           supplier: item.supplier,
           receivedQuantity: Number(item.received_quantity),
           inventoryUnit: item.inventory_unit,
@@ -937,7 +952,11 @@ export default async function PartsRequestsPage({
         viewHref: genPreviewHref(genPreviewRequest.id, listState),
         canViewPrices: showGeneralPrices,
         canViewCosts: showGeneralCosts,
+        canEditReceiptPrices: canEditReceiptPrices(context),
         canReceive: canReceiveGeneral,
+        needsPriceVerification:
+          genPreviewRequest.status === "Pending" && genPreviewRequest.items.some((item) => generalPriceState(item) === "unverified"),
+        canVerifyPrices: canVerifyRequestPrices(context),
         inventoryReference: genPreviewRequest.status === "Completed" ? genPreviewRequest.request_number : null,
         errorMessage: genPreviewError,
       }
@@ -1111,6 +1130,7 @@ export default async function PartsRequestsPage({
                       const requested = req.items.reduce((n, i) => n + Number(i.quantity_requested), 0);
                       const received = req.items.reduce((n, i) => n + Number(i.received_quantity), 0);
                       const openHref = genPreviewHref(req.id, listState);
+                      const priceWaits = req.status === "Pending" && req.items.some((i) => generalPriceState(i) === "unverified");
                       return (
                         <tr key={`g-${req.id}`} className="hover:bg-gray-50">
                           <td className="whitespace-nowrap px-2.5 py-1.5">
@@ -1163,7 +1183,17 @@ export default async function PartsRequestsPage({
                               >
                                 Open
                               </Link>
-                              {canReceiveGeneral && req.status === "Pending" ? (
+                              {priceWaits && canVerifyRequestPrices(context) ? (
+                                <Link
+                                  href={openHref}
+                                  scroll={false}
+                                  className="inline-flex min-h-[28px] items-center justify-center whitespace-nowrap rounded-md bg-[#ED1C24] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#c8141b]"
+                                >
+                                  Verify Price
+                                </Link>
+                              ) : priceWaits ? (
+                                <span className="text-center text-xs font-semibold text-amber-800">Price not verified</span>
+                              ) : canReceiveGeneral && req.status === "Pending" ? (
                                 <Link
                                   href={openHref}
                                   scroll={false}
@@ -1521,7 +1551,7 @@ export default async function PartsRequestsPage({
               modalMode
               requesterName={currentProfile?.full_name ?? null}
               requestedDateLabel={generalRequestDateLabel}
-              canEnterPrices={showGeneralPrices}
+              canEnterPrices={canEditRequestPrices(context)}
               canRequestUnlinked={isManagerRole(context)}
               errorMessage={newRequestError}
               presetMaterial={presetMaterial}

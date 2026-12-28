@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db/prisma";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { canEditJobCardMaterialCosts, canViewCosts as canViewCostsForContext } from "@/lib/security/permissions";
 import { revalidatePath } from "next/cache";
+import { PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
 import { saveJobCardMaterialPrices } from "@/lib/backend/work-orders/material-cost-review";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
@@ -24,6 +25,7 @@ import {
 import { getJobCardIndirectCostSetting } from "@/lib/work-orders/job-card-indirect-cost";
 import { getWorkTimeSourceSummaries } from "@/lib/backend/work-orders/work-time-corrections";
 import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
+import { getCorrectedAutomaticPrices } from "@/lib/work-orders/issue-stock-prices";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import { byTeamRole, checkClosureRequirements, countedWorkers, type ClosureRequirementsCheck } from "@/lib/work-orders/closure-readiness";
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
@@ -115,6 +117,8 @@ export type ClosureReviewWorker = {
   totalMinutes: number;
 };
 
+export type ClosureReviewIssue = PricedIssue & { correctedUnitCost: number | null };
+
 export type ClosureReviewMaterial = {
   // work_order_required_parts.id
   id: string;
@@ -136,7 +140,9 @@ export type ClosureReviewMaterial = {
   // Job Card material pricing (cost viewers only; else "not_issued" / [] / null).
   priceStatus: MaterialPriceStatus;
   // Each issue of this line with its own price — the Manager corrects issue by issue.
-  issues: PricedIssue[];
+  // correctedUnitCost: the issue saved the stock price automatically and that
+  // receipt's cost was corrected since (open Job Card only; else null).
+  issues: ClosureReviewIssue[];
   // The New Job Card planning price (never part of any total).
   estimatedUnitCost: number | null;
 };
@@ -327,6 +333,8 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       )
     : null;
 
+  const correctedPrices = canViewCosts && wo.status !== "Closed" ? await getCorrectedAutomaticPrices(prisma, workOrderId) : new Map<string, number>();
+
   const approval = wo.approvals[0] ?? null;
   const profileIds = [
     approval?.decided_by,
@@ -364,7 +372,9 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       totalCost: canViewCosts ? line?.totalCost ?? null : null,
       isUnpriced: canViewCosts && (line?.isUnpriced ?? true),
       priceStatus: canViewCosts ? line?.priceStatus ?? "missing" : "not_issued",
-      issues: canViewCosts ? line?.issues ?? [] : [],
+      issues: canViewCosts
+        ? (line?.issues ?? []).map((i) => ({ ...i, correctedUnitCost: i.priceStatus === "stock_price" ? correctedPrices.get(i.movementId) ?? null : null }))
+        : [],
       estimatedUnitCost: canViewCosts ? estimatedById.get(f.id) ?? null : null,
     };
   });
@@ -504,7 +514,8 @@ export async function saveJobCardMaterialPricesAction(
     }
     return { ok: true, changed: result.changed, fingerprint: result.fingerprint };
   } catch (error) {
-    if (error instanceof AppError) return { ok: false, error: error.message, conflict: error.code === "CONFLICT" };
+    // conflict = reload the review: newer figures, or prices now read-only.
+    if (error instanceof AppError) return { ok: false, error: error.message, conflict: error.code === "CONFLICT" || error instanceof PricePermissionChangedError };
     console.error("[closure-requests.saveJobCardMaterialPricesAction] failed", error);
     return { ok: false, error: "Could not save the material prices. Nothing was changed.", conflict: false };
   }

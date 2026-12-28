@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { hashSessionToken, getSessionToken } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
+import { effectivePermissions } from "@/lib/permissions/material-prices";
 import { canManageAssets } from "@/lib/security/permissions";
 import type { PermissionKey, RoleSlug } from "@/types/database";
 
@@ -107,36 +108,25 @@ export async function getCurrentUserContext(): Promise<CurrentUserContext | null
       `
     : [];
 
-  const permissionSet = new Set<PermissionKey>();
-  permissionRows.forEach((permission) => {
-    if (permission.key) permissionSet.add(permission.key as PermissionKey);
-  });
-
-  if (row.can_view_costs) {
-    permissionSet.add("costs.view");
-  }
-
-  // Apply user-specific permission overrides.
+  // Apply user-specific permission overrides (effectivePermissions):
   // Super Admin role always retains full access — overrides are never applied.
-  // For all other roles:
-  //   1. 'allow' overrides add permissions not granted by the role.
-  //   2. 'deny' overrides remove permissions even if the role grants them.
-  //   Deny is evaluated last so it always wins over both role and allow overrides.
-  if (row.role_slug !== "super_admin") {
-    type OverrideRow = { permission_key: string; override_type: string };
-    const overrides = await prisma.$queryRaw<OverrideRow[]>`
-      select permission_key, override_type
-      from public.user_permission_overrides
-      where profile_id = ${row.profile_id}::uuid
-    `;
-
-    for (const o of overrides) {
-      if (o.override_type === "allow") permissionSet.add(o.permission_key as PermissionKey);
-    }
-    for (const o of overrides) {
-      if (o.override_type === "deny") permissionSet.delete(o.permission_key as PermissionKey);
-    }
-  }
+  // For all other roles 'allow' adds permissions and 'deny' removes them, with
+  // deny evaluated last so it always wins over both role and allow overrides.
+  type OverrideRow = { permission_key: string; override_type: string };
+  const overrides =
+    row.role_slug !== "super_admin"
+      ? await prisma.$queryRaw<OverrideRow[]>`
+          select permission_key, override_type
+          from public.user_permission_overrides
+          where profile_id = ${row.profile_id}::uuid
+        `
+      : [];
+  const permissionSet = effectivePermissions({
+    roleSlug: row.role_slug,
+    canViewCosts: row.can_view_costs,
+    rolePermissions: permissionRows.map((p) => p.key),
+    overrides,
+  });
 
   return {
     userId: row.profile_id,

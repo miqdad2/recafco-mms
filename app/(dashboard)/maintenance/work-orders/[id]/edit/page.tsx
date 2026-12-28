@@ -18,7 +18,8 @@ import { JOB_CARD_ATTACHMENT_CATEGORIES } from "@/lib/files/attachment-constants
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { toKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { canViewEntityFile } from "@/lib/security/file-access";
-import { canEnterMaterialRequestPrice, canViewCosts, hasPermission } from "@/lib/security/permissions";
+import { getDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
+import { canViewCosts, hasPermission, materialPriceFlags } from "@/lib/security/permissions";
 import { getPendingClarificationForWorkOrder } from "@/lib/backend/workflows/queries";
 import { assignmentGates } from "@/lib/work-orders/assignment-edit";
 import { getEditAssignmentData } from "@/lib/work-orders/assignment-edit-data";
@@ -61,7 +62,7 @@ export default async function EditWorkOrderPage({
   if (!isJobCardEditable(editable.status)) redirect(`/maintenance/work-orders/${id}?error=not-editable`);
 
   const showCosts = canViewCosts(context);
-  const canEnterPrices = canEnterMaterialRequestPrice(context);
+  const priceFlags = materialPriceFlags(context);
   const [rawWorkOrder, departments, assets, attachments, fulfillment, roster, externalAssignment, partsRequests, pendingClarification, laborSummary, timeCorrections, requiredLines, issuedMovements, canViewFiles] =
     await Promise.all([
       prisma.work_orders.findUnique({ where: { id } }),
@@ -86,7 +87,7 @@ export default async function EditWorkOrderPage({
       prisma.workOrderRequiredPart.findMany({
         where: { work_order_id: id },
         orderBy: [{ created_at: "asc" }, { id: "asc" }],
-        select: { id: true, entry_type: true, description: true, part_number: true, quantity_required: true, unit_of_measure: true, notes: true, estimated_unit_cost: true, confirmed_unit_cost: true },
+        select: { id: true, entry_type: true, description: true, part_number: true, quantity_required: true, unit_of_measure: true, notes: true, estimated_unit_cost: true, confirmed_unit_cost: true, inventory_material_key: true },
       }),
       // Issue prices saved on purpose (kept, shown to cost viewers).
       showCosts
@@ -175,6 +176,9 @@ export default async function EditWorkOrderPage({
     const explicit = own.find((m) => isExplicitIssuePrice(m.unit_cost !== null ? Number(m.unit_cost) : null, m.unit_cost_source));
     return explicit?.unit_cost != null ? Number(explicit.unit_cost) : null;
   };
+  const defaultPrices = priceFlags.canView
+    ? await getDefaultJobCardPrices(prisma, requiredLines.flatMap((l) => (l.inventory_material_key ? [l.inventory_material_key] : [])))
+    : new Map<string, number | null>();
   const inventoryLines = requiredLines
     .filter((l) => l.entry_type !== MANUAL_ENTRY_TYPE)
     .map((l) => {
@@ -188,7 +192,9 @@ export default async function EditWorkOrderPage({
         available: f?.available_now ?? 0,
         issued: f?.issued_qty ?? 0,
         notes: l.notes ?? "",
-        ...(canEnterPrices ? { price: l.estimated_unit_cost !== null ? Number(l.estimated_unit_cost) : null } : {}),
+        materialKey: l.inventory_material_key,
+        defaultPrice: l.inventory_material_key ? defaultPrices.get(l.inventory_material_key) ?? null : null,
+        ...(priceFlags.canView ? { price: l.estimated_unit_cost !== null ? Number(l.estimated_unit_cost) : null } : {}),
         ...(showCosts ? { actualIssuePrice: explicitIssuePrice(l, f?.part_id ?? null) } : {}),
       };
     });
@@ -200,7 +206,7 @@ export default async function EditWorkOrderPage({
       quantity: String(Number(l.quantity_required)),
       unit: l.unit_of_measure,
       notes: l.notes ?? "",
-      ...(canEnterPrices ? { price: l.estimated_unit_cost !== null ? Number(l.estimated_unit_cost) : null } : {}),
+      ...(priceFlags.canView ? { price: l.estimated_unit_cost !== null ? Number(l.estimated_unit_cost) : null } : {}),
       ...(showCosts ? { confirmedPrice: l.confirmed_unit_cost !== null ? Number(l.confirmed_unit_cost) : null } : {}),
     }));
 
@@ -212,7 +218,7 @@ export default async function EditWorkOrderPage({
     teamCount: team.length + (external ? 1 : 0),
     inventoryLines,
     manualLines,
-    canEnterPrices,
+    priceFlags,
   };
 
   // Worker time — the Job Card's own Work Time Tracking panel, same rules.

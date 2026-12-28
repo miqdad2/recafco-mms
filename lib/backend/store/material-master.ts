@@ -107,7 +107,7 @@ type MaterialIdentity = { part_id: string | null; manual_material_name: string |
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // "part:<uuid>" or "manual:<name>|<unit>" (buildBalanceKey) → identity.
-function parseMaterialKey(key: string): MaterialIdentity | null {
+export function parseMaterialKey(key: string): MaterialIdentity | null {
   const k = key.trim();
   if (k.startsWith("part:")) {
     const id = k.slice("part:".length);
@@ -122,7 +122,7 @@ function parseMaterialKey(key: string): MaterialIdentity | null {
   return null;
 }
 
-function movementWhere(identity: MaterialIdentity): Prisma.offline_inventory_movementsWhereInput {
+export function movementWhere(identity: MaterialIdentity): Prisma.offline_inventory_movementsWhereInput {
   return identity.part_id
     ? { part_id: identity.part_id, deleted_at: null }
     : {
@@ -133,7 +133,7 @@ function movementWhere(identity: MaterialIdentity): Prisma.offline_inventory_mov
       };
 }
 
-function settingsWhere(identity: MaterialIdentity): Prisma.inventory_material_settingsWhereInput {
+export function settingsWhere(identity: MaterialIdentity): Prisma.inventory_material_settingsWhereInput {
   return identity.part_id
     ? { part_id: identity.part_id }
     : {
@@ -145,7 +145,7 @@ function settingsWhere(identity: MaterialIdentity): Prisma.inventory_material_se
 
 // The same per-material advisory lock Issue Material takes, so a removal
 // and an issue of the same material never interleave.
-async function lockMaterial(tx: BackendTransaction, canonicalKey: string) {
+export async function lockMaterial(tx: BackendTransaction, canonicalKey: string) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${canonicalKey}, 0))`;
 }
 

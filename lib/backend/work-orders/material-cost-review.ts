@@ -6,8 +6,10 @@ import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/s
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import { lockJobCardActivity } from "@/lib/backend/work-orders/repository";
 import { AppError } from "@/lib/errors/app-error";
-import { canEditJobCardMaterialCosts } from "@/lib/security/permissions";
-import { getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
+import { hasPriceRightNow, lockPricePermissions, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { lockMaterial } from "@/lib/backend/store/material-master";
+import { canEditJobCardMaterialCosts, canViewCosts, isManagerRole } from "@/lib/security/permissions";
+import { buildBalanceKey, getLastUnitCostsForIdentities } from "@/lib/store/offline-inventory-data";
 import { issueTotalCost, MAX_ISSUE_UNIT_PRICE } from "@/lib/store/issue-price";
 import { priceJobCardMaterials, type IssuedMovementPrice, type ManualRequirementCost } from "@/lib/work-orders/job-card-cost-summary";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
@@ -66,6 +68,23 @@ export function assertValidPriceEdits(edits: MaterialPriceEdit[], allowEmpty = f
       throw new AppError("Unit cost can have at most 3 decimals.", { code: "VALIDATION_ERROR" });
     }
   }
+}
+
+/**
+ * Holds the stock costs this Job Card still reads (issues with no price saved on
+ * purpose) until the transaction ends, so a receipt or a cost correction can not
+ * land between the fingerprint check and the prices saved at closure. Call after
+ * the Job Card lock and before the fingerprint. Order: Job Card, price
+ * permissions, materials.
+ */
+export async function lockJobCardStockPrices(tx: BackendTransaction, workOrderId: string): Promise<void> {
+  const issues = await tx.offline_inventory_movements.findMany({
+    where: { related_work_order_id: workOrderId, movement_type: "ISSUED", deleted_at: null, OR: [{ unit_cost: null }, { unit_cost_source: "automatic" }] },
+    select: { part_id: true, manual_material_name: true, unit: true },
+  });
+  if (issues.length === 0) return;
+  await lockPricePermissions(tx);
+  for (const key of [...new Set(issues.map(buildBalanceKey))].sort()) await lockMaterial(tx, key);
 }
 
 /** Applies the Manager's price edits (and, at closure, saves every shown price) inside the caller's transaction. */
@@ -196,7 +215,7 @@ export async function applyMaterialPricesInTx(
     const fulfillment = await getMaterialFulfillmentForWorkOrder(tx, workOrderId);
     const unitCostByKey =
       fulfillment.length > 0
-        ? await getLastUnitCostsForIdentities(fulfillment.map((f) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit })))
+        ? await getLastUnitCostsForIdentities(fulfillment.map((f) => ({ part_id: f.part_id, manual_material_name: f.part_id ? null : f.description, unit: f.unit })), tx)
         : new Map<string, number | null>();
     const issued: IssuedMovementPrice[] = movements.map((m) => ({
       id: m.id,
@@ -261,6 +280,9 @@ export async function saveJobCardMaterialPrices(
   input: { edits: MaterialPriceEdit[]; reason: string | null; expectedFingerprint: string | null }
 ): Promise<SaveMaterialPricesResult> {
   if (!canEditJobCardMaterialCosts(context)) {
+    // A Manager whose right was switched off (possibly after opening the
+    // page) is told so; anyone else never had it.
+    if (isManagerRole(context) && canViewCosts(context)) throw new PricePermissionChangedError();
     throw new AppError("Only the Maintenance Manager can change material costs.", { code: "FORBIDDEN" });
   }
   assertValidPriceEdits(input.edits);
@@ -278,9 +300,11 @@ export async function saveJobCardMaterialPrices(
     if (wo.status === "Closed") {
       throw new AppError("This Job Card is closed. Its material costs can no longer be changed.", { code: "WORKFLOW_ERROR" });
     }
+    await lockJobCardStockPrices(tx, workOrderId);
     if (!input.expectedFingerprint || input.expectedFingerprint !== (await getWorkTimeFingerprint(tx, workOrderId))) {
       throw new AppError(PRICES_CHANGED_MESSAGE, { code: "CONFLICT" });
     }
+    if (!(await hasPriceRightNow(tx, context, "closure"))) throw new PricePermissionChangedError();
     const changes = await applyMaterialPricesInTx(tx, context, workOrderId, { edits: input.edits, reason: input.reason, confirmShown: false });
     return { workOrderNumber: wo.work_order_number, changes, fingerprint: await getWorkTimeFingerprint(tx, workOrderId) };
   });

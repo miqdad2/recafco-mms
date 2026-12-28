@@ -13,6 +13,7 @@ import { AppError } from "@/lib/errors/app-error";
 import { isSupervisionOnly, SUPERVISION_ONLY_NO_TIME } from "@/lib/work-orders/supervisor-involvement";
 import { formatDurationMinutes } from "@/lib/format/kuwait-time";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
+import { getUnsavedStockPrices } from "@/lib/work-orders/issue-stock-prices";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import {
   addedPeriodBounds,
@@ -346,7 +347,7 @@ function isUniqueViolation(error: unknown): boolean {
  * too, so two people editing at once cannot overwrite each other.
  */
 export async function getWorkTimeFingerprint(db: DbClient, workOrderId: string): Promise<string> {
-  const [rows, issues, manualLines] = await Promise.all([
+  const [rows, issues, manualLines, stockPrices] = await Promise.all([
     db.workOrderWorkSession.findMany({
       where: { work_order_id: workOrderId },
       select: { id: true, status: true, duration_minutes: true, calculated_amount: true },
@@ -363,6 +364,7 @@ export async function getWorkTimeFingerprint(db: DbClient, workOrderId: string):
       select: { id: true, quantity_required: true, confirmed_unit_cost: true, estimated_unit_cost: true },
       orderBy: { id: "asc" },
     }),
+    getUnsavedStockPrices(db, workOrderId),
   ]);
   const hash = createHash("sha256").update(rows.map((r) => `${r.id}|${r.status}|${r.duration_minutes}|${Number(r.calculated_amount).toFixed(3)}`).join("\n"));
   // Kept apart so a Job Card with no materials keeps its previous value.
@@ -376,5 +378,9 @@ export async function getWorkTimeFingerprint(db: DbClient, workOrderId: string):
         .join("\n")
     );
   }
+  // The stock price an issue would be closed at, and any corrected cost to
+  // point out: a cost corrected (or a new receipt) while a review is open
+  // makes that review stale. Added only when there is such an issue.
+  if (stockPrices.length) hash.update("\n#stock\n" + stockPrices.map((s) => `S|${s.movementId}|${s.price === null ? "-" : s.price.toFixed(6)}`).join("\n"));
   return hash.digest("hex").slice(0, 32);
 }

@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Loader2, Lock, Plus, Search, X } from "lucide-react";
 
-import { searchOfflineInventoryMaterialsAction } from "@/app/actions/offline-inventory";
+import { getDefaultJobCardPricesAction, getMaterialPriceFlagsAction, searchOfflineInventoryMaterialsAction } from "@/app/actions/offline-inventory";
+import { NO_DEFAULT_CHOICE, UseAsDefaultPrice, type DefaultChoice } from "@/components/work-orders/use-as-default-price";
+import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
+import { priceInputText as priceText, samePrice, type DefaultPriceConflict } from "@/lib/store/default-price";
 import { MAX_INVENTORY_EDIT_ROWS } from "@/lib/work-orders/job-card-edit-materials";
 import { MANUAL_DESCRIPTION_MAX, MANUAL_NOTES_MAX, MANUAL_REQUIREMENT_UNITS } from "@/lib/work-orders/manual-requirements";
 import { materialLineTotal, parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
@@ -27,6 +30,9 @@ export type EditInventoryLine = {
   notes: string;
   /** Job Card price; undefined when the viewer may not see / enter prices. */
   price?: number | null;
+  /** Inventory identity (older lines have none) and its current Default Job Card Price. */
+  materialKey: string | null;
+  defaultPrice: number | null;
   /** A price saved on purpose on an issue (cost viewers only): it is kept and wins over the Job Card price. */
   actualIssuePrice?: number | null;
 };
@@ -42,14 +48,13 @@ export type EditManualLine = {
   confirmedPrice?: number | null;
 };
 
-type InvRow = { kind: "inventory"; uid: string; id: string | null; key: string | null; description: string; partNumber: string | null; quantity: string; unit: string; available: number | null; issued: number; notes: string; price: string; actualIssuePrice: number | null };
+type InvRow = { kind: "inventory"; uid: string; id: string | null; key: string | null; description: string; partNumber: string | null; quantity: string; unit: string; available: number | null; issued: number; notes: string; price: string; actualIssuePrice: number | null; materialKey: string | null; defaultChoice: DefaultChoice };
 type ManRow = { kind: "manual"; uid: string; id: string | null; description: string; quantity: string; unit: string; notes: string; price: string; confirmedPrice: number | null };
 type Row = InvRow | ManRow;
 
 type SearchMatch = Awaited<ReturnType<typeof searchOfflineInventoryMaterialsAction>>[number];
 
 const MAX_MANUAL_ROWS = 8; // MAX_MANUAL_EDIT_ROWS in lib/work-orders/job-card-form.ts
-const priceText = (p: number | null | undefined) => (p === null || p === undefined ? "" : p.toFixed(3));
 const fmtQty = (n: number) => String(Math.round(n * 1000) / 1000);
 const kwd = (n: number) => `${n.toFixed(3)} KWD`;
 const ctrl = "focus-ring min-h-11 w-full rounded-md border border-[#D1D5DB] bg-white px-3 py-2 text-base text-[#111827] disabled:bg-[#F3F4F6] disabled:text-[#6B7280] sm:text-sm";
@@ -58,14 +63,17 @@ const cellLabel = "mb-1 block text-xs font-semibold text-[#4B5563] lg:sr-only";
 export function JobCardMaterialsEditor({
   inventoryLines,
   manualLines,
-  canEnterPrices,
+  initialPriceFlags,
+  saveProblem,
   openRequest,
   detailHref,
   onDirty,
 }: {
   inventoryLines: EditInventoryLine[];
   manualLines: EditManualLine[];
-  canEnterPrices: boolean;
+  initialPriceFlags: MaterialPriceFlags;
+  /** The last refused save (a new object each time). */
+  saveProblem: { pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[] } | null;
   openRequest: { number: string | null; status: string; href: string } | null;
   detailHref: string;
   onDirty: () => void;
@@ -77,6 +85,7 @@ export function JobCardMaterialsEditor({
       kind: "inventory", uid: l.id, id: l.id, key: null, description: l.description, partNumber: l.partNumber,
       quantity: fmtQty(l.quantity), unit: l.unit, available: l.available, issued: l.issued, notes: l.notes,
       price: priceText(l.price), actualIssuePrice: l.actualIssuePrice ?? null,
+      materialKey: l.materialKey, defaultChoice: { ...NO_DEFAULT_CHOICE, seen: l.defaultPrice },
     })),
     ...manualLines.map<ManRow>((l) => ({
       kind: "manual", uid: l.id, id: l.id, description: l.description, quantity: l.quantity, unit: l.unit, notes: l.notes,
@@ -84,6 +93,56 @@ export function JobCardMaterialsEditor({
     })),
   ]);
   const listLocked = openRequest !== null;
+  const [flags, setFlags] = useState(initialPriceFlags);
+  const showPrices = flags.canView;
+  const canEditPrices = flags.canEditJobCard;
+
+  // A save refused because another user changed a default: ask on that line.
+  const [seenProblem, setSeenProblem] = useState(saveProblem);
+  if (seenProblem !== saveProblem) {
+    setSeenProblem(saveProblem);
+    const conflicts = new Map((saveProblem?.defaultPriceConflicts ?? []).map((c) => [c.key, c.latest]));
+    if (conflicts.size > 0) {
+      setRows((prev) =>
+        prev.map((r) =>
+          r.kind === "inventory" && r.materialKey && r.defaultChoice.use && conflicts.has(r.materialKey)
+            ? { ...r, defaultChoice: { seen: conflicts.get(r.materialKey) ?? null, use: false, conflict: true } }
+            : r
+        )
+      );
+    }
+  }
+
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
+
+  // A save refused because a price right was switched off: read the rights
+  // again and, without the right to edit, put back the saved prices (the
+  // default on a new line). Every other entry stays as typed.
+  const savedPriceById = useRef(new Map([...inventoryLines, ...manualLines].map((l) => [l.id, priceText(l.price)])));
+  useEffect(() => {
+    if (!saveProblem?.pricePermissionChanged) return;
+    let alive = true;
+    const newKeys = rowsRef.current.flatMap((r) => (r.kind === "inventory" && r.id === null && r.materialKey ? [r.materialKey] : []));
+    Promise.all([getMaterialPriceFlagsAction(), newKeys.length ? getDefaultJobCardPricesAction(newKeys) : Promise.resolve({} as Record<string, number | null>)])
+      .then(([next, defaults]) => {
+        if (!alive) return;
+        setFlags(next);
+        if (next.canEditJobCard) return;
+        setRows((prev) =>
+          prev.map((r) => ({
+            ...r,
+            price: r.id ? savedPriceById.current.get(r.id) ?? "" : r.kind === "inventory" && r.materialKey ? priceText(defaults[r.materialKey]) : "",
+          }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [saveProblem]);
 
   const update = (uid: string, patch: Partial<InvRow> & Partial<ManRow>) => {
     setRows((prev) => prev.map((r) => (r.uid === uid ? ({ ...r, ...patch } as Row) : r)));
@@ -100,7 +159,8 @@ export function JobCardMaterialsEditor({
   const addInventory = (m: SearchMatch) => {
     setRows((prev) => [
       ...prev,
-      { kind: "inventory", uid: nextUid(), id: null, key: m.key, description: m.display_name, partNumber: m.part_number, quantity: "1", unit: m.unit, available: m.balance, issued: 0, notes: "", price: "", actualIssuePrice: null },
+      { kind: "inventory", uid: nextUid(), id: null, key: m.key, description: m.display_name, partNumber: m.part_number, quantity: "1", unit: m.unit, available: m.balance, issued: 0, notes: "", price: priceText(m.default_job_card_price), actualIssuePrice: null,
+        materialKey: m.key, defaultChoice: { ...NO_DEFAULT_CHOICE, seen: m.default_job_card_price ?? null } },
     ]);
     onDirty();
   };
@@ -128,7 +188,7 @@ export function JobCardMaterialsEditor({
       {/* Posting markers: an absent section is kept as it is on the server. */}
       <input type="hidden" name="inv_req_present" value="1" />
       <input type="hidden" name="manual_req_present" value="1" />
-      {canEnterPrices ? (
+      {canEditPrices ? (
         <>
           <input type="hidden" name="inv_req_price_present" value="1" />
           <input type="hidden" name="manual_req_price_present" value="1" />
@@ -253,7 +313,7 @@ export function JobCardMaterialsEditor({
 
                 <label className="min-w-0">
                   <span className={cellLabel}>Unit Price (KWD)</span>
-                  {canEnterPrices ? (
+                  {canEditPrices ? (
                     <input
                       name={n("price")}
                       value={r.price}
@@ -266,7 +326,7 @@ export function JobCardMaterialsEditor({
                       className={`${ctrl} text-right ${parsedPrice.ok ? "" : "border-red-400"}`}
                     />
                   ) : (
-                    <p className="text-right text-sm text-[#6B7280] lg:pt-3">—</p>
+                    <p data-readonly-price className="text-right text-sm tabular-nums text-[#111827] lg:pt-3">{showPrices && r.price ? r.price : <span className="text-[#6B7280]">—</span>}</p>
                   )}
                   {!parsedPrice.ok ? <span className="mt-1 block text-xs text-red-700">{parsedPrice.error.replace(/^Unit cost/, "Unit price")}</span> : null}
                   {r.kind === "inventory" && r.actualIssuePrice !== null ? (
@@ -279,7 +339,7 @@ export function JobCardMaterialsEditor({
 
                 <div className="min-w-0">
                   <span className={cellLabel}>Total (KWD)</span>
-                  <p className="text-right text-sm font-semibold text-[#111827] lg:pt-3">{canEnterPrices ? (lineTotal !== null ? lineTotal.toFixed(3) : "—") : "—"}</p>
+                  <p className="text-right text-sm font-semibold text-[#111827] lg:pt-3">{showPrices ? (lineTotal !== null ? lineTotal.toFixed(3) : "—") : "—"}</p>
                 </div>
 
 
@@ -314,6 +374,18 @@ export function JobCardMaterialsEditor({
                     className={ctrl}
                   />
                 </label>
+                {r.kind === "inventory" && r.materialKey && canEditPrices && flags.canEditDefault && parsedPrice.ok && parsedPrice.value !== null && !samePrice(parsedPrice.value, r.defaultChoice.seen) ? (
+                  <div className="col-span-2 lg:col-span-7 lg:col-start-2">
+                    <UseAsDefaultPrice
+                      names={{ use: n("use_default"), seen: n("default_seen") }}
+                      choice={r.defaultChoice}
+                      price={parsedPrice.value}
+                      unit={r.unit}
+                      material={r.description}
+                      onChange={(defaultChoice) => update(r.uid, { defaultChoice })}
+                    />
+                  </div>
+                ) : null}
                 {issuedLocked ? (
                   <p className="col-span-2 text-xs text-[#6B7280] lg:col-span-7 lg:col-start-2">
                     Already issued from stock: the quantity can be raised but not lowered below {fmtQty(r.issued)} {r.unit}, and the line cannot be removed. To return or replace issued material, use Inventory Control.
@@ -325,7 +397,7 @@ export function JobCardMaterialsEditor({
         </ol>
       </div>
 
-      {canEnterPrices ? (
+      {showPrices ? (
         <p className="text-sm text-[#111827]">
           Estimated Material Cost: <strong>{kwd(totals.sum)}</strong>
           {totals.missing > 0 ? <span className="text-[#6B7280]"> — {totals.missing} line{totals.missing === 1 ? " has" : "s have"} no price yet (blank means not known).</span> : null}

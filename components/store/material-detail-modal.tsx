@@ -10,6 +10,10 @@ import { setMaterialItemCodeAction } from "@/app/actions/material-master";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { MaterialUnitSetupEditor } from "@/components/store/material-unit-setup-editor";
 import { MaterialEditDialog } from "@/components/store/material-edit-dialog";
+import { UnitCostCorrectionDialog, UnitCostPanel, type UnitCostRequest } from "@/components/store/unit-cost-correction";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
+import { DefaultPriceEditor } from "@/components/store/default-price-editor";
+import { NO_MATERIAL_PRICE_FLAGS, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import {
   getMaterialRecentMovementsAction,
   getMaterialCostSummaryAction,
@@ -162,8 +166,10 @@ export function MaterialDetailModal({
   item,
   onClose,
   canViewCosts = false,
+  priceFlags = NO_MATERIAL_PRICE_FLAGS,
   canManage = false,
   isSuperAdmin = false,
+  canCorrectUnitCost = false,
   onRequestDelete,
   canEdit = false,
   onEdited,
@@ -173,6 +179,9 @@ export function MaterialDetailModal({
   // Inventory-First Material Request Workflow — may edit the Unit Setup.
   canManage?: boolean;
   canViewCosts?: boolean;
+  priceFlags?: MaterialPriceFlags;
+  // Correct Unit Cost / Add Missing Cost (its own right; does not give canViewCosts).
+  canCorrectUnitCost?: boolean;
   // Super Admin: may edit the Item Code and open the delete review.
   isSuperAdmin?: boolean;
   onRequestDelete?: () => void;
@@ -181,6 +190,9 @@ export function MaterialDetailModal({
   onEdited?: (key: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [correcting, setCorrecting] = useState<UnitCostRequest | null>(null);
+  // Counts closed correction dialogs: the movements and cost figures below are read again.
+  const [corrections, setCorrections] = useState(0);
   const [rows, setRows] = useState<MaterialMovementRow[] | null>(null);
   const [costSummary, setCostSummary] = useState<MaterialCostSummary | null>(null);
 
@@ -192,7 +204,7 @@ export function MaterialDetailModal({
     return () => {
       alive = false;
     };
-  }, [item.key]);
+  }, [item.key, corrections]);
 
   // Inventory Dashboard Spending and Simple Low Stock Rules Unit 10G.63,
   // Task 10 — only fetched for a cost-permitted viewer; the action itself
@@ -207,16 +219,28 @@ export function MaterialDetailModal({
     return () => {
       alive = false;
     };
-  }, [item.key, canViewCosts]);
+  }, [item.key, canViewCosts, corrections]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       // While editing, Escape belongs to the edit form's discard check.
-      if (e.key === "Escape" && !editing) onClose();
+      if (e.key === "Escape" && !editing && !correcting) onClose();
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, editing]);
+  }, [onClose, editing, correcting]);
+
+  if (correcting) {
+    return (
+      <UnitCostCorrectionDialog
+        request={correcting}
+        onClose={() => {
+          setCorrecting(null);
+          setCorrections((n) => n + 1);
+        }}
+      />
+    );
+  }
 
   if (editing) {
     return (
@@ -268,6 +292,13 @@ export function MaterialDetailModal({
 
           {/* Body — the only scrolling region */}
           <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+            {/* What stock cost, and what new Job Cards start with: two separate prices.
+                Each card takes the same four rows (amount, note, action, history), so
+                heights and buttons line up side by side. */}
+            <div className={`grid gap-4 ${canCorrectUnitCost && priceFlags.canView ? "lg:grid-cols-2" : ""}`}>
+              {canCorrectUnitCost && <UnitCostPanel materialKey={item.key} onOpen={setCorrecting} />}
+              {priceFlags.canView && <DefaultPriceEditor key={item.key} item={item} canEdit={priceFlags.canEditDefault} />}
+            </div>
             <div className="grid gap-6 md:grid-cols-2">
               {/* Left column — Material Information */}
               <section>
@@ -429,6 +460,11 @@ export function MaterialDetailModal({
                           <div>
                             <p className="font-bold uppercase tracking-wide text-[#9CA3AF]">Unit Cost (KWD)</p>
                             <p className="mt-0.5 font-semibold text-[#111827]">{r.unit_cost.toFixed(3)}</p>
+                            {r.original_unit_cost && (
+                              <p className="mt-0.5 font-semibold text-amber-800">
+                                {r.original_unit_cost.value === null ? "Added later – was missing" : `Corrected – originally ${formatUnitCost(r.original_unit_cost.value)}`}
+                              </p>
+                            )}
                           </div>
                         )}
                         {canViewCosts && r.total_cost !== null && (

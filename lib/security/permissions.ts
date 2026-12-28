@@ -1,4 +1,5 @@
 import type { CurrentUserContext } from "@/lib/auth/context";
+import { isMaterialPriceRole, MATERIAL_PRICE_PERMISSIONS, type MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import type { PermissionKey } from "@/types/database";
 
 export function hasPermission(context: CurrentUserContext, permission: PermissionKey | string) {
@@ -13,10 +14,10 @@ export function canViewCosts(context: CurrentUserContext) {
   return hasPermission(context, "costs.view") || context.profile.can_view_costs;
 }
 
-// Data Entry Material Request Price Entry Alignment — who may enter and see
-// the ESTIMATED price on a Materials Request line (General Inventory /
-// Stock Request and Job Card Materials Request: the request forms, their
-// detail views and the submitted popup). Deliberately separate from
+// Data Entry Material Request Price Entry Alignment — who may SEE the
+// ESTIMATED price on a General Inventory / Stock Request and Job Card /
+// Job Card Materials Request prices. Entering them needs canEditRequestPrices
+// or canEditJobCardPrices below. Deliberately separate from
 // canViewCosts above: that one also unlocks labor cost, worker rates,
 // indirect cost, final Job Card cost and inventory unit cost, none of which
 // this grants. Use this ONLY for material request price fields.
@@ -29,6 +30,65 @@ export function canEnterMaterialRequestPrice(context: CurrentUserContext) {
     // Anyone who already saw request pricing through cost visibility keeps it.
     canViewCosts(context)
   );
+}
+
+// Material prices — seeing and editing are separate, and each kind of edit has
+// its own right (lib/permissions/material-prices.ts), switched per role in
+// Admin Settings > Material Prices. These answer for the screens and the start
+// of a request; every write checks the live right again in its transaction
+// (hasPriceRightNow, lib/backend/material-prices/permissions.ts).
+export function canEditJobCardPrices(context: CurrentUserContext) {
+  return hasPermission(context, MATERIAL_PRICE_PERMISSIONS.job_card);
+}
+
+export function canEditDefaultMaterialPrices(context: CurrentUserContext) {
+  return hasPermission(context, MATERIAL_PRICE_PERMISSIONS.default);
+}
+
+// Typing a price on a stock issue. Cost visibility stays required, and an
+// issue linked to a Job Card also needs the right to edit Job Card prices.
+export function canEditIssuePrices(context: CurrentUserContext) {
+  return canViewCosts(context) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.issue);
+}
+
+export function canEditJobCardIssuePrices(context: CurrentUserContext) {
+  return canEditIssuePrices(context) && canEditJobCardPrices(context);
+}
+
+/** Pricing a standalone (General Inventory) Materials Request. */
+export function canEditRequestPrices(context: CurrentUserContext) {
+  return canEnterMaterialRequestPrice(context) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.request);
+}
+
+/** Entering or replacing a price while receiving a standalone request. */
+export function canEditReceiptPrices(context: CurrentUserContext) {
+  return canViewCosts(context) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.receipt);
+}
+
+/**
+ * Correct Unit Cost / Add Missing Cost. Super Admin always; Maintenance Manager
+ * and Data Entry by their switch; no other role, even with cost access. Does
+ * not need cost visibility and does not give it.
+ */
+export function canCorrectInventoryCosts(context: CurrentUserContext) {
+  const slug = context.role?.slug;
+  return (slug === "super_admin" || isMaterialPriceRole(slug)) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.inventory_cost);
+}
+
+/** Verify Price on a pending standalone request: Super Admin and Maintenance Manager only, with the receiving-price right. */
+export function canVerifyRequestPrices(context: CurrentUserContext) {
+  return isManagerRole(context) && canEditReceiptPrices(context);
+}
+
+// Job Card prices and Default Job Card Prices. Never stock value, Last Unit
+// Cost, labour cost or reports (canViewCosts). Switching editing off does not
+// hide them.
+export function canViewJobCardPrices(context: CurrentUserContext) {
+  return canEnterMaterialRequestPrice(context) || canEditJobCardPrices(context) || canEditDefaultMaterialPrices(context);
+}
+
+export function materialPriceFlags(context: CurrentUserContext): MaterialPriceFlags {
+  return { canView: canViewJobCardPrices(context), canEditJobCard: canEditJobCardPrices(context), canEditDefault: canEditDefaultMaterialPrices(context) };
 }
 
 // Worker Rate Visibility and Data Entry Lockdown Unit 10F.4: the "Manager or
@@ -46,11 +106,12 @@ export function isManagerRole(context: CurrentUserContext) {
 // Job Card material pricing — who may set or correct a Job Card's ACTUAL
 // material costs in Closure Review (an issue's saved price, or a manual
 // material / outside service's confirmed cost): the closure approvers
-// (Maintenance Manager, Super Admin) who can also see costs. Data Entry only
-// enters estimates (canEnterMaterialRequestPrice) and never changes an
-// actual cost after materials are processed.
+// (Maintenance Manager, Super Admin) who can also see costs and whose
+// "Edit prices at closure" right is on. Data Entry only enters Job Card prices
+// (canEditJobCardPrices) and never changes an actual cost after materials are
+// processed. The right to approve a closure is separate and does not need this.
 export function canEditJobCardMaterialCosts(context: CurrentUserContext) {
-  return isManagerRole(context) && canViewCosts(context);
+  return isManagerRole(context) && canViewCosts(context) && hasPermission(context, MATERIAL_PRICE_PERMISSIONS.closure);
 }
 
 // Job Card Level Indirect Cost Correction Unit 10G.72B, Task 2 — "Only

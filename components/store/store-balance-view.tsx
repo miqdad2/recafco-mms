@@ -51,6 +51,8 @@ import {
   type InventorySpendingSummary,
 } from "@/components/store/offline-inventory-types";
 import { StatusBadge } from "@/components/ui/status-badge";
+import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
+import { DEFAULT_PRICE_HELP, DEFAULT_PRICE_LABEL } from "@/lib/store/default-price";
 
 export interface StoreBalanceViewProps {
   balanceItems: BalanceItem[];
@@ -69,6 +71,12 @@ export interface StoreBalanceViewProps {
   // gates the Unit Cost/Stock Value table columns, the Current Stock Value
   // summary card, and the Opening Unit Cost field on Add New Material.
   canViewCosts: boolean;
+  // Default Job Card Price: who sees and who edits it (separate from costs).
+  priceFlags: MaterialPriceFlags;
+  // Correct Unit Cost / Add Missing Cost in Material Details.
+  canCorrectUnitCost: boolean;
+  /** Typing a price in the Issue Material form. */
+  issuePriceFlags: { canSetPrice: boolean; canSetJobCardPrice: boolean };
   totalStockValue: number;
   // Staff-Friendly Default View — ISO time; a material touched at or after
   // it counts as "recent" (Recent Materials tab, Recently Updated card and
@@ -307,6 +315,9 @@ export function StoreBalanceView({
   verificationPending = 0,
   canEditMaterial,
   canViewCosts,
+  priceFlags,
+  canCorrectUnitCost,
+  issuePriceFlags,
   totalStockValue,
   recentSince,
   spendingSummary,
@@ -613,7 +624,7 @@ export function StoreBalanceView({
   // (+ 2 cost columns, + the Super Admin selection column). Recent
   // Materials leaves Minimum Stock out.
   const showMinimumStock = tab !== "recent";
-  const columnCount = (canViewCosts ? 14 : 12) + (isSuperAdmin ? 1 : 0);
+  const columnCount = (canViewCosts ? 14 : 12) + (priceFlags.canView ? 1 : 0) + (isSuperAdmin ? 1 : 0);
 
   function renderRow(item: BalanceItem) {
     // Recent Materials stays calm: badge only. Review Issues says what is
@@ -666,6 +677,11 @@ export function StoreBalanceView({
             {item.minimum_stock_quantity !== null
               ? `${item.minimum_stock_quantity.toLocaleString("en-US", { maximumFractionDigits: 3 })} ${item.unit}`
               : "—"}
+          </td>
+        )}
+        {priceFlags.canView && (
+          <td className="whitespace-nowrap px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums text-[#111827]">
+            {item.default_job_card_price != null ? item.default_job_card_price.toFixed(3) : <span className="font-normal text-[#6B7280]">—</span>}
           </td>
         )}
         {canViewCosts && (
@@ -1189,6 +1205,11 @@ export function StoreBalanceView({
                     <th className="whitespace-nowrap px-2.5 py-2">Unit</th>
                     <th className="px-2.5 py-2">Stock Status</th>
                     {showMinimumStock && <th className="hidden px-2.5 py-2 text-right lg:table-cell">Minimum Stock</th>}
+                    {priceFlags.canView && (
+                      <th className="px-2.5 py-2 text-right" title={DEFAULT_PRICE_HELP}>
+                        {DEFAULT_PRICE_LABEL} (KWD)
+                      </th>
+                    )}
                     {canViewCosts && <th className="px-2.5 py-2 text-right">Unit Cost</th>}
                     {canViewCosts && <th className="px-2.5 py-2 text-right">Stock Value</th>}
                     <th className="px-2.5 py-2">Category</th>
@@ -1401,6 +1422,8 @@ export function StoreBalanceView({
           item={viewItem}
           onClose={() => setViewKey(null)}
           canViewCosts={canViewCosts}
+          priceFlags={priceFlags}
+          canCorrectUnitCost={canCorrectUnitCost && viewItem.archived_at === null}
           canManage={canManage}
           isSuperAdmin={isSuperAdmin}
           onRequestDelete={isSuperAdmin ? () => setRemovalKeys([viewItem.key]) : undefined}
@@ -1486,7 +1509,9 @@ export function StoreBalanceView({
             presetWorkOrderId={issueWorkOrderId}
             availableItems={balanceItems.filter((b) => b.balance > 0)}
             workOrders={workOrders}
-            canSetPrice={canViewCosts}
+            canSeePrice={canViewCosts}
+            canSetPrice={issuePriceFlags.canSetPrice}
+            canSetJobCardPrice={issuePriceFlags.canSetJobCardPrice}
           />
         </LargeFormModal>
       )}

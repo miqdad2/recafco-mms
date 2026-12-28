@@ -65,6 +65,8 @@ export type MovementRow = {
   // entirely for a viewer without cost permission (see canViewCosts).
   unit_cost: number | null;
   total_cost: number | null;
+  // Correct Unit Cost: the cost before its first correction (value null = it was missing).
+  original_unit_cost?: { value: number | null } | null;
 };
 
 export type RecentMovementRow = {
@@ -85,6 +87,10 @@ export type RecentMovementRow = {
 };
 
 export type BalanceItem = {
+  // Default Job Card Price (KWD per stock unit). Added by the Inventory
+  // Control page only for viewers of Job Card prices, never by
+  // getOfflineInventoryBalance(); null = none saved.
+  default_job_card_price?: number | null;
   key: string;
   part_id: string | null;
   display_name: string;

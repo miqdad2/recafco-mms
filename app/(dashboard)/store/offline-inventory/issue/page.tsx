@@ -4,7 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { PageHeader } from "@/components/ui/page-header";
 import { IssueMaterialForm } from "@/components/store/issue-material-form";
 import { prisma } from "@/lib/db/prisma";
-import { canViewCosts as canViewCostsPermission } from "@/lib/security/permissions";
+import { canEditIssuePrices, canEditJobCardIssuePrices, canViewCosts as canViewCostsPermission } from "@/lib/security/permissions";
 import {
   getOfflineInventoryBalance,
   getWorkOrderOptions,
@@ -56,7 +56,7 @@ export default async function IssueMaterialPage({
         }
       />
       <div className="p-4 lg:p-6">
-        <IssueMaterialForm availableItems={availableItems} workOrders={workOrders} canSetPrice={canViewCosts} />
+        <IssueMaterialForm availableItems={availableItems} workOrders={workOrders} canSeePrice={canViewCosts} canSetPrice={canEditIssuePrices(context)} canSetJobCardPrice={canEditJobCardIssuePrices(context)} />
       </div>
     </>
   );

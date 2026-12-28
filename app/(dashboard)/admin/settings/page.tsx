@@ -2,14 +2,19 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
 import { updateSettingsAction } from "@/app/actions/admin";
+import { MaterialPricePermissions } from "@/components/admin/material-price-permissions";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { requirePermission } from "@/lib/auth/context";
+import { getMaterialPriceSettings } from "@/lib/backend/material-prices/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { MAX_UPLOAD_SIZE_SETTING_MB } from "@/lib/files/upload-policy";
 
 export default async function SettingsPage() {
-  await requirePermission("admin.settings.manage");
+  const context = await requirePermission("admin.settings.manage");
+  // Material price permissions: the System Administrator only (IT Admin opens
+  // this page too, but never sees or changes them).
+  const materialPrices = context.role?.slug === "super_admin" ? await getMaterialPriceSettings(context) : null;
   const settings = await prisma.app_settings.findUnique({
     where: { id: "00000000-0000-0000-0000-000000000001" }
   });
@@ -115,6 +120,8 @@ export default async function SettingsPage() {
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Link>
         </div>
+
+        {materialPrices ? <MaterialPricePermissions settings={materialPrices.settings} history={materialPrices.history} /> : null}
       </div>
     </>
   );

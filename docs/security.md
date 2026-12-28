@@ -27,6 +27,10 @@ This document tracks RECAFCO security requirements and should be updated wheneve
 
 Sensitive pricing, labor cost, material cost, total work order cost, purchase values, and finance reports must be permission-protected. Do not rely only on UI hiding; restrict queries and server responses.
 
+Material price editing is separate from viewing: `material_prices.edit_default`, `material_prices.edit_job_card`, `material_prices.edit_closure`, `material_prices.edit_issue`, `material_prices.edit_request` and `material_prices.edit_receipt`, switched per role by a Super Admin only. Rights are re-read from the database inside each save. They never grant stock valuation, labour cost, financial reports or closure approval; typing an issue or receipt price also needs cost visibility, and an issue price for a Job Card needs both the issue and the Job Card right. A receiver without the receipt right can only use the unchanged price an authorized user saved on the request. A request price nobody confirmed blocks the receipt until a Super Admin or Maintenance Manager with cost access and the receipt right verifies it; the record is in `audit_logs`.
+
+`material_prices.edit_inventory_cost` (Correct inventory unit costs) is on for the Manager and Data Entry, each switched separately by a Super Admin, and always available to Super Admin; no other role can use it. It is re-read inside the saving transaction. A user without cost access sees that material's own stock cost, stock value and Received Value there, but no Job Card amounts, Cost Summary or financial reports. Every correction keeps the material, stock record, old and new cost, user and time in the append-only `inventory_unit_cost_corrections` table and in `audit_logs`. No reason is asked; reasons recorded earlier stay.
+
 ## File Uploads
 
 Logical private buckets:

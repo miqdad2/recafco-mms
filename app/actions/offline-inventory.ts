@@ -5,7 +5,10 @@ import { revalidatePath } from "next/cache";
 
 import { requirePermission, requireUser } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
-import { canEnterMaterialRequestPrice, canViewCosts, isManagerRole } from "@/lib/security/permissions";
+import { getAllDefaultJobCardPrices, getDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
+import { assertMayTypeIssuePrice } from "@/lib/backend/material-prices/permissions";
+import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
+import { canEditJobCardPrices, canViewCosts, canViewJobCardPrices, isManagerRole, materialPriceFlags } from "@/lib/security/permissions";
 import { reversedUnitsMessage, unitsLookReversed } from "@/lib/materials/request-pricing";
 import { canCreatePartsRequest } from "@/lib/parts-requests/visibility";
 import { normalizeCategory, ADD_NEW_CATEGORY_VALUE } from "@/components/store/offline-inventory-types";
@@ -29,6 +32,7 @@ import {
   upsertInventoryMaterialSettings,
   getOfflineInventoryMaterialByKey,
   type OfflineInventorySearchMatch,
+  getUnitCostCorrectionsFor,
 } from "@/lib/store/offline-inventory-data";
 import { pickInventoryPage, type InventoryPickerItem, type InventoryPickerPage, type InventoryPickerQuery } from "@/lib/store/inventory-picker";
 import { emitOfflineInventoryRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
@@ -704,9 +708,11 @@ export async function issueOfflineMaterialAction(
     const lockKey = buildBalanceKey({ part_id: partId, manual_material_name: manualName, unit });
 
     const created = await withBackendTransaction(context.userId, async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      // Lock order everywhere: Job Card, price permissions, material.
       // Job Card Deletion: activity lock + deleted Job Card refused.
       if (woIdRaw) await lockOpenJobCardForActivity(tx, woIdRaw);
+      if (manualUnitPrice !== null) await assertMayTypeIssuePrice(tx, context, woIdRaw !== null);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
 
       const movements = await tx.offline_inventory_movements.findMany({
         where: partId
@@ -823,6 +829,8 @@ export type MaterialMovementRow = {
   // before this ever reaches the client), not just hidden in the UI.
   unit_cost: number | null;
   total_cost: number | null;
+  // Correct Unit Cost: the cost before its first correction (value null = it was missing).
+  original_unit_cost: { value: number | null } | null;
 };
 
 // `key` is the same BalanceItem.key produced by buildBalanceKey() in
@@ -862,6 +870,7 @@ export async function getMaterialRecentMovementsAction(key: string): Promise<Mat
     orderBy: [{ movement_date: "desc" }, { created_at: "desc" }],
     take: 5,
   });
+  const corrections = showCosts ? await getUnitCostCorrectionsFor(rows.map((r) => r.id)) : null;
 
   return rows.map((r) => ({
     id: r.id,
@@ -875,6 +884,7 @@ export async function getMaterialRecentMovementsAction(key: string): Promise<Mat
     created_by_name: r.profiles.full_name,
     unit_cost: showCosts && r.unit_cost !== null ? Number(r.unit_cost) : null,
     total_cost: showCosts && r.total_cost !== null ? Number(r.total_cost) : null,
+    original_unit_cost: corrections?.get(r.id)?.[0] ? { value: corrections.get(r.id)![0].previousUnitCost } : null,
   }));
 }
 
@@ -948,7 +958,7 @@ export async function searchOfflineInventoryMaterialsAction(
 ): Promise<OfflineInventorySearchMatch[]> {
   const context = await requirePermission("work_orders.manage");
   try {
-    return await searchOfflineInventoryMaterials({
+    const matches = await searchOfflineInventoryMaterials({
       query,
       unit: opts?.unit ?? null,
       partNumber: opts?.partNumber ?? null,
@@ -959,6 +969,9 @@ export async function searchOfflineInventoryMaterialsAction(
       // wizard's own autocomplete never receives it otherwise.
       canViewCosts: canViewCosts(context),
     });
+    if (!canViewJobCardPrices(context)) return matches;
+    const defaults = await getDefaultJobCardPrices(prisma, matches.map((m) => m.key));
+    return matches.map((m) => ({ ...m, default_job_card_price: defaults.get(m.key) ?? null }));
   } catch {
     return [];
   }
@@ -971,7 +984,10 @@ export async function searchOfflineInventoryMaterialsAction(
 export async function browseInventoryForJobCardAction(query: InventoryPickerQuery): Promise<InventoryPickerPage> {
   const context = await requirePermission("work_orders.manage");
   const showCost = canViewCosts(context);
-  const { balanceItems } = await getOfflineInventoryBalance();
+  const [{ balanceItems }, defaults] = await Promise.all([
+    getOfflineInventoryBalance(),
+    canViewJobCardPrices(context) ? getAllDefaultJobCardPrices() : Promise.resolve(null),
+  ]);
   const items: InventoryPickerItem[] = balanceItems.map((b) => {
     const status = b.stock_status === "review_required"
       ? b.balance < 0 ? "negative" : b.balance === 0 ? "out_of_stock" : b.minimum_stock_quantity !== null && b.balance <= b.minimum_stock_quantity ? "low_stock" : "ok"
@@ -1005,6 +1021,7 @@ export async function browseInventoryForJobCardAction(query: InventoryPickerQuer
         purchase_unit: b.purchase_unit,
         conversion_quantity: b.conversion_quantity,
         item_code: b.item_code,
+        ...(defaults ? { default_job_card_price: defaults.get(b.key) ?? null } : {}),
       },
     };
   });
@@ -1017,27 +1034,20 @@ export async function browseInventoryForJobCardAction(query: InventoryPickerQuer
   });
 }
 
-// Job Card Required Materials Estimated Cost Visibility Unit 10G.73 (second
-// unit of this name), Task 5 — the New Job Card wizard needs to know its own
-// viewer's cost-view permission BEFORE any material search happens (e.g. to
-// decide whether a brand-new, unmatched material row should even show an
-// "Estimated Unit Cost" input), so this is fetched once on the wizard's own
-// mount rather than piggy-backing on a per-row search result. Same
-// `work_orders.manage` gate as the search action above (this wizard step
-// can't be reached without it) and the same `canViewCosts()` function every
-// other cost-gated surface in this app already uses.
-export async function getCostViewPermissionAction(): Promise<boolean> {
-  const context = await requirePermission("work_orders.manage");
-  return canViewCosts(context);
+// New Job Card Required Materials: what this user may do with Job Card and
+// default prices right now. It reveals no stock price; the server checks the
+// rights again when the Job Card is saved.
+export async function getMaterialPriceFlagsAction(): Promise<MaterialPriceFlags> {
+  return materialPriceFlags(await requirePermission("work_orders.manage"));
 }
 
-// New Job Card Required Materials: may this user type an Estimated Unit Cost?
-// The existing material-request-price permission (Data Entry, Maintenance
-// Manager, Super Admin, cost viewers) — it reveals no stock price; the
-// server re-checks it when the Job Card is saved.
-export async function getMaterialPriceEntryPermissionAction(): Promise<boolean> {
+// The current Default Job Card Prices of the materials already on the form
+// (restored drafts, or after a permission change). Empty without the right to
+// see Job Card prices.
+export async function getDefaultJobCardPricesAction(keys: string[]): Promise<Record<string, number | null>> {
   const context = await requirePermission("work_orders.manage");
-  return canEnterMaterialRequestPrice(context);
+  if (!canViewJobCardPrices(context) || !Array.isArray(keys)) return {};
+  return Object.fromEntries(await getDefaultJobCardPrices(prisma, keys.slice(0, 50).map(String)));
 }
 
 // Job Card Materials Request UX and Existing Inventory Selection Fix —
@@ -1077,14 +1087,14 @@ export async function searchOfflineInventoryMaterialsForPartsRequestAction(
 // Manager are the one existing "authorized override" role set this codebase
 // already uses for comparable worker-rate/cost unlocks.
 //
-// canEnterPrices is the material-request-price permission only
-// (canEnterMaterialRequestPrice — Manager, Super Admin, Data Entry), NOT
-// general cost visibility: the search action above still gates the
+// canEnterPrices: this wizard only makes Job Card Materials Requests, so it is
+// the right to edit Job Card prices (canEditJobCardPrices), NOT general cost
+// visibility: the search action above still gates the
 // inventory's own last unit cost on canViewCosts, unchanged.
 export async function getPartsRequestWizardFlagsAction(): Promise<{ canEnterPrices: boolean; canRequestUnlinked: boolean }> {
   const context = await requireUser();
   if (!canCreatePartsRequest(context)) return { canEnterPrices: false, canRequestUnlinked: false };
-  return { canEnterPrices: canEnterMaterialRequestPrice(context), canRequestUnlinked: isManagerRole(context) };
+  return { canEnterPrices: canEditJobCardPrices(context), canRequestUnlinked: isManagerRole(context) };
 }
 
 // ── Inventory-First Material Request Workflow: edit a material's unit setup ──

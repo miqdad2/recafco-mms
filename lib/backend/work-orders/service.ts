@@ -32,8 +32,9 @@ import { checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from 
 import { assertClosureRequirementsMet } from "@/lib/backend/work-orders/closure-requirements";
 import { assertNoPendingTimeCorrections } from "@/lib/backend/work-orders/work-time-corrections";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
-import { applyMaterialPricesInTx, assertValidPriceEdits, writeMaterialPriceAudit, type MaterialPriceChange } from "@/lib/backend/work-orders/material-cost-review";
-import { canEditJobCardMaterialCosts } from "@/lib/security/permissions";
+import { applyMaterialPricesInTx, assertValidPriceEdits, lockJobCardStockPrices, writeMaterialPriceAudit, type MaterialPriceChange } from "@/lib/backend/work-orders/material-cost-review";
+import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
+import { canViewCosts, isManagerRole } from "@/lib/security/permissions";
 import type { MaterialPriceEdit } from "@/lib/work-orders/material-cost-rules";
 
 type WorkflowResult = {
@@ -1166,6 +1167,7 @@ export const HOURS_CHANGED_MESSAGE =
   "The working hours or material costs have changed since you opened this page. Please reload to see the latest figures, then approve again.";
 
 async function assertHoursUnchanged(tx: BackendTransaction, workOrderId: string, expectedTimeFingerprint: string | null | undefined) {
+  await lockJobCardStockPrices(tx, workOrderId);
   if (!expectedTimeFingerprint || expectedTimeFingerprint !== (await getWorkTimeFingerprint(tx, workOrderId))) {
     throw new AppError(HOURS_CHANGED_MESSAGE, { code: "CONFLICT" });
   }
@@ -1181,7 +1183,9 @@ export type ClosureTimeCheck = {
 // Closing a Job Card confirms its material prices (2026-12-24): the Manager's
 // price edits, then the price shown on every issue / manual line that has
 // none saved — in the closing transaction, so the closed Job Card keeps them.
-// A closer without cost permission sends no prices and confirms none.
+// A closer without cost permission, or whose "Edit prices at closure" right is
+// off (checked live), confirms none; if they sent a price change, the whole
+// approval is refused. Approving itself never needs the price right.
 async function confirmClosureMaterialPrices(
   tx: BackendTransaction,
   context: CurrentUserContext,
@@ -1189,9 +1193,10 @@ async function confirmClosureMaterialPrices(
   prices: ClosureTimeCheck["materialPrices"]
 ): Promise<MaterialPriceChange[]> {
   const edits = prices?.edits ?? [];
-  if (!canEditJobCardMaterialCosts(context)) {
-    if (edits.length > 0) throw new AppError("Only the Maintenance Manager can change material costs.", { code: "FORBIDDEN" });
-    return [];
+  if (!(await hasPriceRightNow(tx, context, "closure"))) {
+    if (edits.length === 0) return [];
+    if (isManagerRole(context) && canViewCosts(context)) throw new PricePermissionChangedError();
+    throw new AppError("Only the Maintenance Manager can change material costs.", { code: "FORBIDDEN" });
   }
   assertValidPriceEdits(edits, true);
   return applyMaterialPricesInTx(tx, context, workOrderId, { edits, reason: prices?.reason ?? null, confirmShown: true });
