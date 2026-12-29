@@ -25,8 +25,9 @@ export type InventoryPickerQuery = {
   page: number;
 };
 
-// Only what the popup shows. No cost: match.last_unit_cost is filled only for
-// viewers who may see costs, exactly as in the autocomplete.
+// Only what the popup shows. match.known_cost (the unit cost line) and
+// match.last_unit_cost are filled only for viewers who may see them, exactly
+// as in the autocomplete.
 export type InventoryPickerItem = {
   key: string;
   name: string;

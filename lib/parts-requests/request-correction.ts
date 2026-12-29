@@ -1,0 +1,112 @@
+// Return Request for Correction — pure rules and wording, client-safe.
+//
+// A Job Card's Materials Request that was made by mistake (wrong unit, or for
+// a material that is already in stock) can be sent back by the Manager while
+// nothing was received or issued. The request keeps its number and goes back
+// to "Requested"; Data Entry corrects the material on the SAME Job Card
+// (Edit Job Card > Materials), the request then follows the Job Card, and the
+// Manager approves it again. No new status: "returned" is Requested plus a
+// recorded return (audit_logs, written in the same transaction).
+
+export const REQUEST_RETURNED_ACTION = "parts_request.returned_for_correction";
+export const REQUEST_CORRECTED_ACTION = "parts_request.corrected";
+
+/** Statuses a request may be returned from (nothing received or issued yet). */
+export const RETURNABLE_REQUEST_STATUSES = ["Requested", "Approved", "Waiting Stock"] as const;
+
+export const RETURN_REASON_MIN = 5;
+export const RETURN_REASON_MAX = 1000;
+
+export function checkReturnReason(reason: string): string | null {
+  const text = reason.trim();
+  if (text.length < RETURN_REASON_MIN) return "Please write what needs to be corrected (at least 5 letters).";
+  if (text.length > RETURN_REASON_MAX) return "The reason is too long. Please keep it under 1000 letters.";
+  return null;
+}
+
+/** "REC/STORE/PR/0071" -> "PR/0071", the way staff say it. */
+export function shortRequestNumber(number: string | null | undefined): string {
+  if (!number) return "";
+  const parts = number.split("/").filter(Boolean);
+  return parts.length > 2 ? parts.slice(-2).join("/") : number;
+}
+
+export function requestStatusWord(status: string): string {
+  if (status === "Approved") return "is approved";
+  if (status === "Waiting Stock") return "is waiting for stock";
+  if (status === "Partially Issued") return "is partly received";
+  return "is open";
+}
+
+/** Told to Data Entry while the request still locks the Job Card's materials. */
+export function askManagerToReturn(number: string | null | undefined, status: string): string {
+  return `Request ${shortRequestNumber(number)} ${requestStatusWord(status)}. Ask your Manager to return it for correction.`;
+}
+
+export type RequestActivity = {
+  /** Received against the request's own items. */
+  received: number;
+  /** Stock movements recorded for the request or for its materials on this Job Card. */
+  movements: number;
+  /** A purchase request made from it that is not cancelled / rejected. */
+  purchaseNumber: string | null;
+};
+
+/** Why a request may not be returned, or null when it may. */
+export function returnBlockedReason(number: string | null | undefined, status: string, activity: RequestActivity): string | null {
+  const name = `Request ${shortRequestNumber(number)}`;
+  if (status === "Issued") return `${name} is already completed, so it cannot be returned.`;
+  if (status === "Partially Issued" || activity.received > 0 || activity.movements > 0) {
+    return `${name} already has material received or issued, so it cannot be returned. Stock is never taken back automatically. Check the movements in Inventory Control first.`;
+  }
+  if (activity.purchaseNumber) return `${name} already has purchase request ${activity.purchaseNumber}, so it cannot be returned.`;
+  if (!(RETURNABLE_REQUEST_STATUSES as readonly string[]).includes(status)) return `${name} cannot be returned now.`;
+  return null;
+}
+
+export type ComparableLine = { description: string; unit: string | null; quantity: number };
+
+/** The request asks for exactly these materials (name, unit, quantity; any order). */
+export function sameRequestLines(a: ComparableLine[], b: ComparableLine[]): boolean {
+  if (a.length !== b.length) return false;
+  const key = (l: ComparableLine) => `${l.description.trim().toLowerCase()}|${(l.unit ?? "").trim().toLowerCase()}|${l.quantity.toFixed(2)}`;
+  const left = a.map(key).sort();
+  const right = b.map(key).sort();
+  return left.every((k, i) => k === right[i]);
+}
+
+/** What an open request needs next, in one place for every screen. */
+export type OpenRequestStep = "correct" | "approve" | "process" | "return" | "receive";
+
+export function openRequestStep(r: {
+  status: string;
+  returned: boolean;
+  corrected: boolean;
+  /** Every item is on hand in Inventory Control and nothing was received for it yet. */
+  coveredByStock: boolean;
+  /** The Job Card still has Inventory lines to issue / some of that stock is on hand. */
+  jobCardLinesOpen: boolean;
+  jobCardStockOnHand: boolean;
+}): OpenRequestStep {
+  if (r.returned) return r.corrected ? "approve" : "correct";
+  if (r.jobCardLinesOpen) return r.jobCardStockOnHand ? "process" : "receive";
+  return r.coveredByStock ? "return" : "receive";
+}
+
+export function openRequestMessage(step: OpenRequestStep, number: string | null | undefined, status: string, canApprove: boolean): string {
+  const name = `Request ${shortRequestNumber(number)}`;
+  switch (step) {
+    case "correct":
+      return `${name} was returned for correction. Add the correct material on this Job Card, then Save Changes.`;
+    case "approve":
+      return canApprove ? `${name} was corrected. Please check it and approve it again.` : `${name} was corrected. It is waiting for the Manager's approval.`;
+    case "process":
+      return "The material is in stock. Use Process Materials to issue it to this Job Card.";
+    case "return":
+      return canApprove
+        ? `${name} ${requestStatusWord(status)}, but its material is already in stock. Return it for correction so Data Entry can correct the Job Card.`
+        : askManagerToReturn(number, status);
+    case "receive":
+      return `${name} is still open. Receive the materials when they arrive.`;
+  }
+}

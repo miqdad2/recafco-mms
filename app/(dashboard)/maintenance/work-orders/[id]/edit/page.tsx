@@ -12,6 +12,8 @@ import { WorkTimeTracking } from "@/components/work-orders/work-time-tracking";
 import { requirePermission } from "@/lib/auth/context";
 import { canRequestTimeCorrection, canReviewTimeCorrection, getTimeCorrectionsForWorkOrder } from "@/lib/backend/work-orders/work-time-corrections";
 import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
+import { getActiveRequestFacts, getOpenClosureReturn, getReturnBlockedReason } from "@/lib/backend/parts-requests/correction-state";
+import { askManagerToReturn } from "@/lib/parts-requests/request-correction";
 import { ON_TEAM_ASSIGNMENT_STATUSES } from "@/lib/backend/workers/constants";
 import { prisma } from "@/lib/db/prisma";
 import { JOB_CARD_ATTACHMENT_CATEGORIES } from "@/lib/files/attachment-constants";
@@ -160,6 +162,13 @@ export default async function EditWorkOrderPage({
         : externalAssignment.profiles?.full_name ?? externalAssignment.external_name ?? null
     : null;
   const openRequest = partsRequests.find((r) => (ACTIVE_MATERIALS_REQUEST_STATUSES as readonly string[]).includes(r.status)) ?? null;
+  const [closureReturn, requestFacts, returnBlocked] = await Promise.all([
+    getOpenClosureReturn(prisma, id, rawWorkOrder.status),
+    openRequest ? getActiveRequestFacts(prisma, id) : Promise.resolve(null),
+    openRequest ? getReturnBlockedReason(prisma, openRequest.id) : Promise.resolve(null),
+  ]);
+  // The exact next step while the open request locks the Inventory list.
+  const requestHelp = openRequest ? returnBlocked ?? askManagerToReturn(openRequest.parts_request_number, openRequest.status) : "";
   const gates = assignmentGates(context, rawWorkOrder.status, {
     hasPendingCorrection: pendingClarification !== null,
     hasActiveMaterialsRequest: openRequest !== null,
@@ -214,7 +223,16 @@ export default async function EditWorkOrderPage({
   const related: JobCardEditRelated = {
     detailHref: `/maintenance/work-orders/${id}`,
     timing: { completed: timing.completedText, duration: timing.durationText, approved: timing.managerApprovedText },
-    materialsRequest: openRequest ? { number: openRequest.parts_request_number, status: openRequest.status, href: `/store/parts-requests/${openRequest.id}` } : null,
+    materialsRequest: openRequest
+      ? {
+          number: openRequest.parts_request_number,
+          status: openRequest.status,
+          href: `/store/parts-requests/${openRequest.id}`,
+          returned: requestFacts?.returned != null,
+          help: requestHelp,
+        }
+      : null,
+    closureReturn,
     attachmentsCount: attachments.length,
     teamCount: team.length + (external ? 1 : 0),
     inventoryLines,

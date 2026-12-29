@@ -28,6 +28,8 @@ export type ReceiptCostInput = {
   // The line amount printed on the invoice; undefined = not entered.
   invoiceAmount?: number;
   choice?: ReceiptAmountChoice;
+  // For the rest of a partly received order: the total of the whole order.
+  originalTotal?: number | null;
   // Ask for a confirmation when the quantity differs from the order.
   confirmPartial?: boolean;
 };
@@ -41,7 +43,17 @@ export type ReceiptCost =
       // Set when the receiver chose or confirmed an amount.
       confirmed: { calculated: number; invoice: number | null; difference: number; choice: ReceiptAmountChoice } | null;
     }
-  | { ok: false; error: string };
+  // wholeOrder: the amount entered looks like this order total.
+  | { ok: false; error: string; wholeOrder?: number };
+
+/**
+ * Whether the amount typed for a part of an order is really the total of the
+ * whole order: at least 99% of it, and nearer to it than to the expected
+ * amount. (One invoice shows 720.000 for 3 drums; 1 drum arrived.)
+ */
+export function isWholeOrderAmount(amount: number, expected: number, whole: number): boolean {
+  return whole > expected && amount > expected && amount >= whole * 0.99 && whole - amount < amount - expected;
+}
 
 export function calculatedLineAmount(receivedQuantity: number, unitPrice: number): number {
   return exactLineTotal(receivedQuantity, unitPrice);
@@ -80,6 +92,17 @@ export function resolveReceiptCost(input: ReceiptCostInput): ReceiptCost {
   const invoice = round3(invoiceAmount);
   const difference = round3(invoice - expected);
   if (difference === 0) return { ...byOrder, confirmed: partial ? { calculated: expected, invoice, difference, choice: "invoice" } : null };
+  // Never accepted, whatever was chosen: the rest would be charged again.
+  const wholeOrder = [order && receivedQuantity < order.quantity ? order.total ?? calculatedLineAmount(order.quantity, unitPrice!) : null, input.originalTotal ?? null].find(
+    (whole) => whole !== null && isWholeOrderAmount(invoice, expected, whole)
+  );
+  if (wholeOrder != null) {
+    return {
+      ok: false,
+      wholeOrder,
+      error: `${formatKwd(invoice)} KWD looks like the total of the whole order (${formatKwd(wholeOrder)} KWD), but only part of it is received now. Enter the amount for this delivery only: ${formatKwd(expected)} KWD by the order.`
+    };
+  }
   if (!choice) {
     return {
       ok: false,

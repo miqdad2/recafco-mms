@@ -4,6 +4,7 @@ import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { revalidatePath } from "next/cache";
 
 import { requirePermission, requireUser } from "@/lib/auth/context";
+import { assertJobCardRequestNotReturned } from "@/lib/backend/parts-requests/correction";
 import { prisma } from "@/lib/db/prisma";
 import { getAllDefaultJobCardPrices, getDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
 import { assertMayTypeIssuePrice } from "@/lib/backend/material-prices/permissions";
@@ -336,8 +337,8 @@ export async function addNewMaterialAction(
     // below rather than trusted.
     const openingStockOn = String(formData.get("add_opening_stock") ?? "") === "on";
 
-    // "Save and receive materials": the delivery itself goes through a
-    // Materials Request receipt, never through opening stock.
+    // Registering and requesting in one save. The form no longer sends this or
+    // any purchase figure: it opens the request form after registering.
     const receiveNext = String(formData.get("after_save") ?? "") === "receive";
     if (receiveNext && !canStartMaterialReceipt(context)) {
       return { ok: false, error: "You do not have permission to request and receive materials." };
@@ -590,7 +591,21 @@ export type StartDeliveryState =
   | { ok: true; href: string }
   | { ok: false; error: string; openRequests?: Array<OpenMaterialRequest & { href: string }> };
 
-// "Receive this material" for a material that is already in Inventory: the
+export type OpenRequestLink = OpenMaterialRequest & { href: string };
+
+// "Receive this material" for a material already in Inventory: the requests
+// still waiting for it, offered before another one is started.
+export async function findOpenMaterialRequestsAction(materialKey: string): Promise<OpenRequestLink[]> {
+  const context = await requireOfflineInventoryManage();
+  if (!canStartMaterialReceipt(context)) return [];
+  const material = await getOfflineInventoryMaterialByKey(String(materialKey ?? ""));
+  if (!material) return [];
+  const open = await findOpenRequestsForMaterial(prisma, { key: material.key, name: material.display_name });
+  return open.map((r) => ({ ...r, href: receiveRequestHref(r.id) }));
+}
+
+// Not used by the Add New Material form any more (its purchase figures moved to
+// the request form); the same rules for a caller that has the figures: the
 // typed purchase figures go on a request, and its receipt opens. Nothing is
 // added to stock here. The conversion comes from the material, so figures
 // typed for another unit are refused, never converted.
@@ -837,7 +852,10 @@ export async function issueOfflineMaterialAction(
     const created = await withBackendTransaction(context.userId, async (tx) => {
       // Lock order everywhere: Job Card, price permissions, material.
       // Job Card Deletion: activity lock + deleted Job Card refused.
-      if (woIdRaw) await lockOpenJobCardForActivity(tx, woIdRaw);
+      if (woIdRaw) {
+        await lockOpenJobCardForActivity(tx, woIdRaw);
+        await assertJobCardRequestNotReturned(tx, woIdRaw);
+      }
       if (manualUnitPrice !== null) await assertMayTypeIssuePrice(tx, context, woIdRaw !== null);
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
 

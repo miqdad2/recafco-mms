@@ -30,6 +30,7 @@ import { formatDecimalHours, formatDurationMinutes, formatKuwaitDateTime, format
 import { HoursReviewNotice, NeedsReviewBadge } from "@/components/work-orders/hours-review";
 import { enteredReasonText } from "@/lib/work-orders/hours-review";
 import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
+import { ClosureResubmissionPanel } from "@/components/dashboard/closure-resubmission-panel";
 import { ClosureMaterialCosts, type MaterialPriceDraft } from "@/components/dashboard/closure-material-costs";
 
 // Closure Requests Review Popup Unit 10G.2.
@@ -610,6 +611,8 @@ export function ClosureReviewModal({
           </div>
         </div>
 
+        {detail.resubmission ? <ClosureResubmissionPanel resubmission={detail.resubmission} /> : null}
+
         <JobCardTimeDetails timing={detail.timing} />
         <WorkerHoursSummary estimatedHours={detail.estimatedHours} actualHours={detail.totalHours} />
 
@@ -787,7 +790,7 @@ export function ClosureReviewModal({
                 refetch();
               }}
             />
-          ) : detail.materials.length === 0 ? (
+          ) : detail.materials.length === 0 && detail.manualLines.length === 0 ? (
             detail.requirements.materials === "missing" ? (
               <p className="mt-1 text-xs font-semibold text-amber-700">No materials recorded, and No Materials Required was not confirmed.</p>
             ) : detail.requirements.materials === "present" ? (
@@ -804,6 +807,12 @@ export function ClosureReviewModal({
                     Req {m.requiredQty} · Issued {m.issuedQty} · Remaining {m.remainingQty} {m.unit}
                     <StatusBadge label={m.status} tone={materialsBadgeTone(m.status)} />
                   </span>
+                </li>
+              ))}
+              {detail.manualLines.map((m) => (
+                <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[#111827]">{m.description}</span>
+                  <span className="text-[#6B7280]">{m.quantity} {m.unit} · {m.unit === "JOB" || m.unit === "SERVICE" ? "Outside service" : "Manual material"}, not from stock</span>
                 </li>
               ))}
             </ul>

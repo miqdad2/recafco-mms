@@ -19,6 +19,7 @@ import { logSystemError } from "@/lib/errors/logging";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { notifyWorkflowEvent } from "@/lib/backend/notifications/safe-notifications";
 import { emitRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
+import { notifyRequestCorrected, syncReturnedRequestInTx, type SyncedRequest } from "@/lib/backend/parts-requests/correction";
 import { prisma } from "@/lib/db/prisma";
 import { parsePendingAttachments, saveAttachmentBatch } from "@/lib/files/attachment-form";
 import { MAX_ATTACHMENT_ROWS } from "@/lib/files/attachment-constants";
@@ -642,6 +643,7 @@ async function saveJobCardEdit(
   // Set inside the transaction callback (a cast so TS doesn't narrow it to null).
   let refused = null as "not-found" | "not-editable" | "invalid-quantity" | "manual-stale" | "changed-elsewhere" | "materials" | null;
   let refusedMessage = "";
+  let correctedRequest = null as SyncedRequest | null;
   // The Job Card version the form was opened with (updated_at), when posted.
   const postedVersion = String(formData.get("edit_version") ?? "").trim();
   try {
@@ -902,6 +904,9 @@ async function saveJobCardEdit(
       if ((replaceRequired && requiredPartRows.length) || (replaceMaterials && materialRows.length) || (manualPlan?.add.length ?? 0) > 0 || inventoryEdits.rows.some((r) => r.id === null)) {
         await supersedeRequirementConfirmation(tx, id, "materials", context.userId, "Materials added on Edit Job Card");
       }
+      // A request returned for correction follows the corrected Job Card and
+      // then needs the Manager's approval again.
+      if (inventoryEdits.posted) correctedRequest = await syncReturnedRequestInTx(tx, context, id);
 
       return { id: wo.id, work_order_number: wo.work_order_number };
     });
@@ -946,6 +951,7 @@ async function saveJobCardEdit(
   if (refused === "changed-elsewhere") return editProblem("Someone else saved this Job Card after you opened it. Reload the page to see the latest version, then make your changes again.", null);
   if (refused === "materials") return editProblem(refusedMessage, "materials");
   if (!data) return editProblem("save-failed", null);
+  if (correctedRequest) await notifyRequestCorrected(context, correctedRequest, id, data.work_order_number);
 
   // Attachments posted with the edit — a partial or total upload failure
   // never rolls back the saved edit itself.

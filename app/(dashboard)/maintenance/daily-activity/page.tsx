@@ -17,6 +17,8 @@ import { requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { canViewCosts as canViewCostsForContext, hasPermission } from "@/lib/security/permissions";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
+import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
+import { openRequestMessage, openRequestStep } from "@/lib/parts-requests/request-correction";
 import { formatJobCardDate, isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
@@ -454,6 +456,14 @@ export default async function DailyActivityPage({
   };
   const emptyFulfillment: MaterialFulfillment[] = [];
 
+  // Open Materials Requests: returned for correction, or already covered by
+  // stock (then Receive Materials would be the wrong next step).
+  const requestFactsMap = await getRequestFacts(
+    prisma,
+    jobCardRows.flatMap((w) => w.parts_requests.filter((r) => ["Requested", "Approved", "Waiting Stock", "Partially Issued"].includes(r.status)).map((r) => r.id))
+  );
+  const canApproveRequests = context.role?.slug === "super_admin" || hasPermission(context, "parts_requests.approve");
+
   // ── Per-Job-Card derived fields (Task 3/6/8/9/10) ───────────────────────
   const computed = jobCardRows.map((wo) => {
     const detailHref = `/maintenance/work-orders/${wo.id}`;
@@ -476,6 +486,22 @@ export default async function DailyActivityPage({
     const openPartsRequests = wo.parts_requests.filter((r) => !["Closed", "Cancelled", "Issued"].includes(r.status)).length;
     const pendingMaterialsRequestsCount = wo.parts_requests.filter((r) => r.status !== "Issued").length;
     const activeMaterialsRequest = wo.parts_requests.find((r) => ["Requested", "Approved", "Waiting Stock", "Partially Issued"].includes(r.status)) ?? null;
+
+    const requestFacts = activeMaterialsRequest ? requestFactsMap.get(activeMaterialsRequest.id) ?? null : null;
+    const requestStep = requestFacts
+      ? openRequestStep({
+          ...requestFacts,
+          returned: requestFacts.returned !== null,
+          jobCardLinesOpen: materialsIncomplete,
+          jobCardStockOnHand: materialsAvailability === "issuable" || materialsAvailability === "partial",
+        })
+      : null;
+    // Only the three correction steps; processing / receiving keep their own wording.
+    const requestNote =
+      requestFacts && (requestStep === "correct" || requestStep === "approve" || requestStep === "return")
+        ? openRequestMessage(requestStep, requestFacts.number, requestFacts.status, canApproveRequests)
+        : null;
+    const canCorrect = requestStep === "correct" && canEditJobCards && isJobCardEditable(wo.status);
 
     const hasInternalTeam = laborSummary.workers.length > 0;
     const teamWorkers = countedWorkers(laborSummary.workers);
@@ -533,7 +559,7 @@ export default async function DailyActivityPage({
       pendingMaterialsRequestsCount === 0 && !materialsIncomplete && workersClosureCheck.ready && requirements.ready && pendingTimeReviews === 0;
     const closureChip = closureChipFor(wo.status, closureReady);
     const closureReasons: string[] = [];
-    if (pendingMaterialsRequestsCount > 0) closureReasons.push("Materials pending");
+    if (pendingMaterialsRequestsCount > 0) closureReasons.push(requestNote ?? "Materials pending");
     if (materialsIncomplete) closureReasons.push("Required materials not fully issued");
     closureReasons.push(...workersClosureCheck.reasons);
     closureReasons.push(...requirements.reasons);
@@ -597,10 +623,14 @@ export default async function DailyActivityPage({
     // permission) since Process Materials can do both a receive and an
     // issue in the same click.
     const canProcessMaterials = canIssueMaterials && canReceiveMaterials;
-    const showProcessMaterials = fulfillment.length > 0 && materialsIncomplete && canProcessMaterials && !isClosureRequested && !isClosed;
-    const materialsActionHref = activeMaterialsRequest ? `/store/parts-requests/${activeMaterialsRequest.id}` : `${detailHref}#parts`;
+    const showProcessMaterials = fulfillment.length > 0 && materialsIncomplete && canProcessMaterials && !isClosureRequested && !isClosed && requestFacts?.returned == null;
+    const materialsActionHref = canCorrect ? `${detailHref}/edit?tab=materials&from=daily-activity` : activeMaterialsRequest ? `/store/parts-requests/${activeMaterialsRequest.id}` : `${detailHref}#parts`;
     const materialsActionLabel = showProcessMaterials
       ? "Process Materials"
+      : canCorrect
+        ? "Correct Job Card"
+      : requestNote
+        ? "View Request"
       : materialsChip.label === "Materials Completed"
         ? "Materials Completed"
         : "View Materials";
@@ -611,7 +641,8 @@ export default async function DailyActivityPage({
     // or a genuine mix of both (partial) — Task 10's exact completed wording
     // once nothing is left to do.
     const materialAlert =
-      materialsChip.label === "Materials Completed" && fulfillment.length > 0
+      requestNote ??
+      (      materialsChip.label === "Materials Completed" && fulfillment.length > 0
         ? "All required materials have been issued for this Job Card."
         : materialsAvailability === "issuable"
           ? "All materials are available. Review and issue materials."
@@ -619,7 +650,7 @@ export default async function DailyActivityPage({
             ? "Some materials need receiving before issue. Review and process materials."
             : materialsAvailability === "partial"
               ? "Some materials are available and some need receiving. Review and process materials."
-              : null;
+              : null);
 
     const isUnusualActiveSession = !ACTIVE_JOB_CARD_STATUSES.includes(wo.status) && laborSummary.has_active_session;
 
@@ -695,13 +726,13 @@ export default async function DailyActivityPage({
             // (Materials Pending / Ready to Issue / Partially Available)
             // each with their own button label ("Receive Materials" /
             // "Issue Material" / "Issue Available").
-            ? { message: materialAlert ?? "Materials need action.", buttonLabel: showProcessMaterials ? "Process Materials" : null, href: materialsActionHref }
+            ? { message: materialAlert ?? "Materials need action.", buttonLabel: showProcessMaterials || requestNote ? materialsActionLabel : null, href: materialsActionHref }
             : materialsChip.label === "Materials Pending"
               // No work_order_required_parts tracking on this Job Card at
               // all (created before Required Materials existed, or has none)
               // — Process Materials has nothing to act on; falls back to the
               // pre-existing Materials-Request-based messaging, unchanged.
-              ? { message: "Materials are pending. Review the request to resolve it.", buttonLabel: materialsActionLabel, href: materialsActionHref }
+              ? { message: requestNote ?? "Materials are pending. Review the request to resolve it.", buttonLabel: materialsActionLabel, href: materialsActionHref }
               // No workers and not confirmed as not required: Assign Workers
               // (Not Required sits next to it in the panel).
               : requirements.workers === "missing"
@@ -759,6 +790,7 @@ export default async function DailyActivityPage({
       priorityBucket,
       nextAction,
       myAction,
+      requestNote,
       closureReturn: closureReturned && latestClosureDecision ? latestClosureDecision : null,
       detailHref,
     };
@@ -945,10 +977,18 @@ export default async function DailyActivityPage({
         materialsConfirmation: c.requirements.materialsConfirmation,
         canConfirmNotRequired: canConfirmRequirements && !c.isClosureRequested && !c.isClosed,
         addMaterialsHref:
-          canCreateMaterialsRequest && !c.isClosureRequested && !c.isClosed ? `/store/parts-requests/new?repair_order_id=${c.wo.id}` : null,
+          c.isClosureRequested || c.isClosed
+            ? null
+            : canEditJobCards && isJobCardEditable(c.wo.status)
+              ? // Stock on hand is picked on the Job Card itself; the request form is for materials to be received.
+                `/maintenance/work-orders/${c.wo.id}/edit?tab=materials&from=daily-activity`
+              : canCreateMaterialsRequest
+                ? `/store/parts-requests/new?repair_order_id=${c.wo.id}`
+                : null,
       },
       // Needs My Action — the one action this viewer can take (list row).
       myActionMessage: c.myAction?.message ?? null,
+      requestNote: c.requestNote,
       // Manager's "Return for Correction" remarks while still unresolved.
       closureReturn: c.closureReturn
         ? {

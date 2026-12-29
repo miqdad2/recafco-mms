@@ -48,8 +48,10 @@ const transitions: Record<WorkflowEntity, Record<string, string[]>> = {
   // before is still valid.
   parts_request: {
     Requested: ["Approved", "Requested", "Partially Issued", "Issued"],
-    Approved: ["Waiting Stock", "Partially Issued", "Issued"],
-    "Waiting Stock": ["Partially Issued", "Issued"],
+    // Back to Requested: only Return Request for Correction
+    // (lib/backend/parts-requests/correction.ts), while nothing was received or issued.
+    Approved: ["Requested", "Waiting Stock", "Partially Issued", "Issued"],
+    "Waiting Stock": ["Requested", "Partially Issued", "Issued"],
     "Partially Issued": ["Partially Issued", "Issued"],
     Issued: []
   },

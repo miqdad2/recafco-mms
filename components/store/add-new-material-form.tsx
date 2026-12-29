@@ -2,17 +2,17 @@
 
 import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useRouter } from "next/navigation";
+import { unstable_rethrow, useRouter } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, ArrowLeft, ChevronDown, Loader2 } from "lucide-react";
 
 import {
   addNewMaterialAction,
   findExistingMaterialsAction,
-  startExistingMaterialDeliveryAction,
+  findOpenMaterialRequestsAction,
   type ExistingMaterialMatch,
   type OfflineMovementState,
-  type StartDeliveryState,
+  type OpenRequestLink,
 } from "@/app/actions/offline-inventory";
 import {
   MATERIAL_CATEGORIES,
@@ -24,30 +24,22 @@ import { GENERAL_INVENTORY_UNIT_OPTIONS, CUSTOM_UNIT_VALUE, DEFAULT_UNIT } from 
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
 import { ITEM_CODE_MAX_LENGTH } from "@/lib/store/material-master-import";
 import { cn } from "@/lib/utils";
-import { formatKwd, unitPairKey, unitsLookReversed } from "@/lib/materials/request-pricing";
-import { resolvePurchaseCost, type AmountChoice } from "@/lib/materials/purchase-cost";
-import { priceUnitLabel } from "@/lib/store/stock-unit-label";
-import { formatUnitCost } from "@/lib/store/unit-cost-correction";
+import { unitPairKey, unitsLookReversed } from "@/lib/materials/request-pricing";
 
 // Add New Material: one short form, the same in the popup and on its own page.
 //
-// - Always visible: Item Code, Material Name, Category, Purchase Unit and the
-//   three figures of the purchase document. Everything else is under More
-//   details. While the name or code is typed, materials already in Inventory
-//   are offered, so nothing is added twice.
-// - Save Material registers the material with balance 0; a cost is saved as
-//   Estimated. Save & Receive also puts the figures on a Materials Request and
-//   opens its receipt, where the counted quantity is confirmed.
-// - The total is quantity x unit price until the user types the printed one.
-//   When the two differ, the user chooses; nothing is overwritten.
+// - Always visible: Item Code, Material Name, Category and Purchase Unit.
+//   Everything else is under More details. While the name or code is typed,
+//   materials already in Inventory are offered, so nothing is added twice.
+// - It registers the material with balance 0 and nothing else. Quantity and
+//   price are entered once, on the Materials Request: Register Only offers it
+//   in a short confirmation, Register & Material Request opens it at once.
 // - Stock Unit (posted as inventory_unit) is the Purchase Unit unless "Use a
 //   different stock unit" is ticked; then it is a choice that starts blank.
 // - Opening stock (Super Admin) is stock already in store that was never
-//   recorded: separate fields, never together with purchase figures.
-//
-// All calculation here is a preview; the server recalculates every figure.
+//   recorded: separate fields, never together with a delivery.
 
-export const ADD_MATERIAL_SUBTITLE = "Register a material once, then receive its deliveries.";
+export const ADD_MATERIAL_SUBTITLE = "Register the material first. Stock is added when you confirm delivery.";
 
 const INVENTORY_HREF = "/store/offline-inventory";
 const sectionTitle = "text-sm font-black text-[#111827]";
@@ -71,12 +63,23 @@ function fmtQty(n: number): string {
   return Number.isFinite(n) ? String(Number(n.toFixed(3))) : "0";
 }
 
-const FIGURE_FIELD = { quantity: "nm-order-qty", unitPrice: "nm-unit-price", printedTotal: "nm-order-total", conversion: "nm-conversion-qty" } as const;
+const requestHref = (key: string) => `/store/parts-requests?newRequest=1&type=general&material=${encodeURIComponent(key)}`;
+
+// The answer of the last save. unconfirmed: no answer came back, so the
+// material may or may not be saved.
+type SaveState = OfflineMovementState | { ok: false; error: string; unconfirmed: true; existing?: undefined };
+async function save(_prev: SaveState, formData: FormData): Promise<SaveState> {
+  try {
+    return await addNewMaterialAction(null, formData);
+  } catch (error) {
+    unstable_rethrow(error);
+    return { ok: false, unconfirmed: true, error: "No answer from the server. Press the button again: the material is never registered twice." };
+  }
+}
 
 export function AddNewMaterialForm({
   modalMode = false,
   canViewCosts = false,
-  canEnterCost = false,
   canReceive = false,
   canAddOpeningStock = false,
   categories,
@@ -85,8 +88,6 @@ export function AddNewMaterialForm({
   modalMode?: boolean;
   // Cost of opening stock (Super Admin).
   canViewCosts?: boolean;
-  // Unit price and total of the purchase (canCorrectInventoryCosts).
-  canEnterCost?: boolean;
   // May create a Materials Request and receive it (canStartMaterialReceipt).
   canReceive?: boolean;
   // Super Admin only; the server decides again on every save.
@@ -99,11 +100,17 @@ export function AddNewMaterialForm({
 } = {}) {
   const router = useRouter();
   const modal = useLargeFormModal();
-  const [state, formAction, isPending] = useActionState<OfflineMovementState, FormData>(addNewMaterialAction, null);
+  const [state, formAction, isPending] = useActionState<SaveState, FormData>(save, null);
   // Stays locked after a successful save until the next page opens, so a
   // second click never sends a second save.
   const busy = isPending || state?.ok === true;
   const sending = useRef(false);
+  // Register & Material Request was pressed.
+  const [thenRequest, setThenRequest] = useState(false);
+  // An earlier press got no answer from the server.
+  const [retried, setRetried] = useState(false);
+  // Saved, but the next screen did not open.
+  const [stuck, setStuck] = useState(false);
   const errorRef = useRef<HTMLDivElement>(null);
 
   const [text, setText] = useState({ name: "", itemCode: "", partNumber: "", ssRecCode: "", location: "", remarks: "" });
@@ -127,18 +134,9 @@ export function AddNewMaterialForm({
   // Set by "Keep as entered" on the reversed-units panel, for that exact pair.
   const [unitsConfirmedKey, setUnitsConfirmedKey] = useState<string | null>(null);
 
-  const [orderQty, setOrderQty] = useState("");
-  const [unitPrice, setUnitPrice] = useState("");
-  // null = follow quantity x unit price; text = typed from the document.
-  const [typedTotal, setTypedTotal] = useState<string | null>(null);
-  // The chosen amount, valid only for the exact figures it was chosen for.
-  const [choice, setChoice] = useState<{ for: string; value: AmountChoice } | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  // One id per form: a save sent twice is saved once.
-  const [submissionId] = useState(() => crypto.randomUUID());
-
   const [matches, setMatches] = useState<ExistingMaterialMatch[]>([]);
-  const [delivery, setDelivery] = useState<{ key: string; result: Extract<StartDeliveryState, { ok: false }> } | null>(null);
+  // Requests still open for an existing material, or why they could not be read.
+  const [delivery, setDelivery] = useState<{ key: string; openRequests: OpenRequestLink[]; error: string } | null>(null);
   const [startingKey, setStartingKey] = useState<string | null>(null);
 
   const [openingStockOn, setOpeningStockOn] = useState(false);
@@ -182,40 +180,23 @@ export function AddNewMaterialForm({
   const conversionFactor = conversionNum > 0 ? conversionNum : 1;
   const purchaseUnitCostNum = purchaseUnitCost.trim() ? Number(purchaseUnitCost) : null;
 
-  const figuresKey = `${orderQty}|${unitPrice}|${typedTotal ?? ""}`;
-  const chosen = choice?.for === figuresKey ? choice.value : null;
-  const figures = resolvePurchaseCost({
-    quantity: orderQty,
-    unitPrice,
-    printedTotal: typedTotal ?? "",
-    choice: chosen,
-    conversion: useConversion ? conversionQty : ""
-  });
-  const autoTotal = figures.ok ? figures.cost.calculatedTotal : figures.amounts?.calculated ?? null;
-  const amounts =
-    !figures.ok && figures.amounts
-      ? figures.amounts
-      : figures.ok && figures.cost.calculatedTotal !== null && figures.cost.printedTotal !== null && figures.cost.calculatedTotal !== figures.cost.printedTotal
-        ? { calculated: figures.cost.calculatedTotal, printed: figures.cost.printedTotal }
-        : null;
-  // "KWD per litre"
-  const priceUnit = purchaseUnitName ? priceUnitLabel(purchaseUnitName) : "unit";
-  const stockPriceUnit = stockUnitName ? priceUnitLabel(stockUnitName) : "stock unit";
-  const shownProblem = problem ?? (state?.ok === false ? state.error : null);
-
-  function showProblem(message: string, fieldId?: string) {
-    setProblem(message);
-    const target = fieldId ? document.getElementById(fieldId) : null;
-    if (target) target.focus();
-    else requestAnimationFrame(() => errorRef.current?.focus());
-  }
+  const shownProblem = state?.ok === false ? state.error : null;
+  // Where the user goes after a save. Opening stock keeps its own message.
+  const savedKey = state?.ok ? state.materialKey : undefined;
+  const nextHref = !state?.ok
+    ? null
+    : openingStockOn || !savedKey
+      ? `${INVENTORY_HREF}?${new URLSearchParams({ success: "material-added", ...(state.category ? { category: state.category } : {}) })}`
+      : thenRequest
+        ? requestHref(savedKey)
+        : `${INVENTORY_HREF}?registered=${encodeURIComponent(savedKey)}`;
 
   useEffect(() => {
     sending.current = false;
-    if (state?.ok) {
-      const params = new URLSearchParams({ success: "material-added" });
-      if (state.category) params.set("category", state.category);
-      router.push(state.receiveHref ?? `${INVENTORY_HREF}?${params}`);
+    if (nextHref) {
+      router.push(nextHref);
+      const timer = setTimeout(() => setStuck(true), 5000);
+      return () => clearTimeout(timer);
     } else if (state) {
       errorRef.current?.scrollIntoView({ block: "center" });
       errorRef.current?.focus({ preventScroll: true });
@@ -243,26 +224,17 @@ export function AddNewMaterialForm({
     return () => clearTimeout(timer);
   }, [typedName, typedCode]);
 
-  // An existing material: put the typed figures on a request and open its receipt.
-  async function receiveExisting(key: string, createAnother = false) {
+  // An existing material: its request form, unless a request is already open.
+  async function requestExisting(key: string) {
     if (startingKey || busy) return;
     setStartingKey(key);
-    setProblem(null);
     try {
-      const result = await startExistingMaterialDeliveryAction({
-        materialKey: key,
-        purchaseUnit: purchaseUnitName,
-        figures: { quantity: orderQty, unitPrice, printedTotal: typedTotal ?? "", choice: chosen },
-        submissionId,
-        createAnother,
-      });
-      if (result.ok) {
-        router.push(result.href);
-        return; // stays locked until the next page opens
-      }
-      setDelivery({ key, result });
-    } catch {
-      setDelivery({ key, result: { ok: false, error: "Could not reach the server. Try again: nothing is created twice." } });
+      const openRequests = await findOpenMaterialRequestsAction(key);
+      if (openRequests.length === 0) router.push(requestHref(key));
+      else setDelivery({ key, openRequests, error: "This material already has an open request. Receive that one, or create another only for a separate order." });
+    } catch (error) {
+      unstable_rethrow(error);
+      setDelivery({ key, openRequests: [], error: "Could not reach the server. Try again: nothing was created." });
     }
     setStartingKey(null);
   }
@@ -273,23 +245,10 @@ export function AddNewMaterialForm({
     e.preventDefault();
     if (sending.current || busy || reversedBlocked || startingKey) return;
     const button = (e.nativeEvent as SubmitEvent).submitter;
-    const receive = button instanceof HTMLButtonElement && button.value === "receive";
-    if (!openingStockOn) {
-      if (receive && !orderQty.trim()) return showProblem("Enter the quantity ordered to use Save & Receive.", "nm-order-qty");
-      if (!figures.ok) {
-        // The two totals are already shown with their question: go there.
-        if (figures.field === "choice") {
-          setProblem(null);
-          document.querySelector<HTMLInputElement>("#nm-amounts input")?.focus();
-          return;
-        }
-        return showProblem(figures.error, FIGURE_FIELD[figures.field]);
-      }
-    }
-    setProblem(null);
+    setThenRequest(button instanceof HTMLButtonElement && button.value === "request");
+    if (state && !state.ok && "unconfirmed" in state) setRetried(true);
     sending.current = true;
     const data = new FormData(e.currentTarget);
-    if (receive) data.set("after_save", "receive");
     startTransition(() => formAction(data));
   }
 
@@ -303,7 +262,7 @@ export function AddNewMaterialForm({
     </Link>
   );
 
-  const existing = problem === null && state?.ok === false ? state.existing : undefined;
+  const existing = state?.ok === false ? state.existing : undefined;
 
   const existingActions = (key: string) => (
     <>
@@ -317,7 +276,7 @@ export function AddNewMaterialForm({
         </Link>
       )}
       {canReceive && !openingStockOn && (
-        <button type="button" onClick={() => receiveExisting(key)} disabled={startingKey !== null} className={secondaryBtn}>
+        <button type="button" onClick={() => requestExisting(key)} disabled={startingKey !== null} className={secondaryBtn}>
           {startingKey === key ? "Opening…" : "Receive this material"}
         </button>
       )}
@@ -326,21 +285,25 @@ export function AddNewMaterialForm({
   const deliveryNote = (key: string) =>
     delivery?.key === key && (
       <div role="alert" className="mt-2 text-sm text-[#111827]">
-        <p className="font-semibold text-[#B91C1C]">{delivery.result.error}</p>
-        {delivery.result.openRequests && (
+        <p className="font-semibold text-[#B91C1C]">{delivery.error}</p>
+        {delivery.openRequests.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-2">
-            {delivery.result.openRequests.map((r) => (
+            {delivery.openRequests.map((r) => (
               <Link key={r.id} href={r.href} className={secondaryBtn}>
                 Receive {r.requestNumber ?? "open request"} ({fmtQty(r.quantity)} {r.unit})
               </Link>
             ))}
-            <button type="button" onClick={() => receiveExisting(key, true)} disabled={startingKey !== null} className={secondaryBtn}>
+            <Link href={requestHref(key)} className={secondaryBtn}>
               Create another
-            </button>
+            </Link>
           </div>
         )}
       </div>
     );
+
+  const reversedTitle = reversedBlocked ? "Fix the reversed units, or choose Keep as entered." : undefined;
+  const actionBtn =
+    "inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-md px-4 text-sm font-bold transition disabled:opacity-60 sm:flex-none";
 
   const formEl = (
     <form
@@ -354,6 +317,14 @@ export function AddNewMaterialForm({
       className="flex min-h-0 flex-1 flex-col"
     >
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5">
+        {/* A plain link: it works when the page itself could not change. */}
+        {stuck && nextHref && (
+          <div role="status" className="rounded-md border border-green-300 bg-green-50 px-3 py-2.5 text-sm text-green-900">
+            <p className="font-semibold">{text.name.trim()} is saved. The next screen did not open.</p>
+            <p className="mt-1">Do not register it again.</p>
+            <a href={nextHref} className={cn(secondaryBtn, "mt-2")}>{thenRequest ? "Continue to Material Request" : "Continue"}</a>
+          </div>
+        )}
         {shownProblem && (
           <div
             ref={errorRef}
@@ -374,7 +345,9 @@ export function AddNewMaterialForm({
                     <p className="mt-1">It is archived. Ask the System Administrator to restore it.</p>
                   ) : (
                     <>
-                      <p className="mt-1">Nothing was saved. Use the existing material.</p>
+                      <p className="mt-1">
+                        {retried ? "Your first try may have saved it. Continue with this material; do not register it again." : "Nothing was saved. Use the existing material."}
+                      </p>
                       <div className="mt-2 flex flex-wrap gap-2">
                         {existingActions(existing.key)}
                         {existing.canAddOpeningStock && (
@@ -396,7 +369,6 @@ export function AddNewMaterialForm({
         )}
 
         <section aria-label="Material" className="grid gap-x-4 gap-y-3 sm:grid-cols-6">
-          <input type="hidden" name="submission_id" value={submissionId} />
           <div className="sm:col-span-2">
             <label htmlFor="nm-item-code" className={lbl}>Item Code {optional}</label>
             <input id="nm-item-code" type="text" name="item_code" maxLength={ITEM_CODE_MAX_LENGTH} autoComplete="off" className={cn(field, "font-mono")} {...bind("itemCode")} />
@@ -472,71 +444,6 @@ export function AddNewMaterialForm({
               />
             )}
           </div>
-
-          {/* The purchase document's figures. Not while opening stock is chosen. */}
-          {!openingStockOn && (
-            <>
-              <div className={canEnterCost ? "sm:col-span-2" : "sm:col-span-3"}>
-                <label htmlFor="nm-order-qty" className={lbl}>Quantity ordered ({priceUnit})</label>
-                <input id="nm-order-qty" type="text" name="order_quantity" inputMode="decimal" autoComplete="off" value={orderQty} onChange={(e) => setOrderQty(e.target.value)} className={cn(field, "tabular-nums")} disabled={busy} />
-              </div>
-              {canEnterCost && (
-                <>
-                  <div className="sm:col-span-2">
-                    <label htmlFor="nm-unit-price" className={lbl}>Unit price (KWD per {priceUnit})</label>
-                    <input id="nm-unit-price" type="text" name="order_unit_price" inputMode="decimal" autoComplete="off" value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} className={cn(field, "tabular-nums")} disabled={busy} />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label htmlFor="nm-order-total" className={lbl}>Total amount (KWD)</label>
-                    <input
-                      id="nm-order-total"
-                      type="text"
-                      // Posted only when typed; otherwise the server calculates it.
-                      name={typedTotal !== null ? "order_total" : undefined}
-                      inputMode="decimal"
-                      autoComplete="off"
-                      value={typedTotal ?? (autoTotal !== null ? autoTotal.toFixed(3) : "")}
-                      // Emptied = calculate it again.
-                      onChange={(e) => setTypedTotal(e.target.value === "" ? null : e.target.value)}
-                      className={cn(field, "tabular-nums")}
-                      disabled={busy}
-                    />
-                  </div>
-                </>
-              )}
-              {canEnterCost && amounts && (
-                <fieldset id="nm-amounts" data-amounts-differ disabled={busy} className="rounded-md border border-amber-400 bg-amber-50 px-3 py-2.5 text-sm text-amber-900 sm:col-span-6">
-                  <legend className="sr-only">Correct total amount</legend>
-                  <p className="font-bold">The amounts differ. Which one is correct?</p>
-                  <div className="flex flex-wrap gap-x-6">
-                    {(
-                      [
-                        ["printed", `Printed total: ${formatKwd(amounts.printed)} KWD`],
-                        ["calculated", `Quantity × unit price: ${formatKwd(amounts.calculated)} KWD`],
-                      ] as const
-                    ).map(([value, label]) => (
-                      <label key={value} className="flex min-h-[44px] items-center gap-2 font-semibold sm:min-h-[36px]">
-                        <input
-                          type="radio"
-                          name="amount_choice"
-                          value={value}
-                          checked={chosen === value}
-                          onChange={() => setChoice({ for: figuresKey, value })}
-                          className="h-4 w-4 accent-[#ED1C24]"
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-              )}
-              {canEnterCost && figures.ok && figures.cost.unitCost !== null && (
-                <p data-unit-cost-preview className="text-sm text-[#4B5563] sm:col-span-6">
-                  Estimated cost: <strong className="tabular-nums text-[#111827]">{formatUnitCost(figures.cost.unitCost)} KWD per {stockPriceUnit}</strong>
-                </p>
-              )}
-            </>
-          )}
         </section>
 
         <section aria-label="Stock unit">
@@ -809,15 +716,22 @@ export function AddNewMaterialForm({
         <button
           type="submit"
           disabled={busy || reversedBlocked}
-          title={reversedBlocked ? "Fix the reversed units, or choose Keep as entered." : undefined}
-          className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-md bg-[#ED1C24] px-5 text-sm font-bold text-white transition hover:bg-[#c8181e] disabled:opacity-60 sm:flex-none"
+          title={reversedTitle}
+          className={cn(actionBtn, openingStockOn ? "bg-[#ED1C24] text-white hover:bg-[#c8181e]" : "border border-[#ED1C24] bg-white text-[#ED1C24] hover:bg-red-50")}
         >
-          {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
-          {busy ? "Saving…" : openingStockOn ? "Save with Opening Stock" : "Save Material"}
+          {busy && !thenRequest && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+          {openingStockOn ? (busy ? "Saving…" : "Save with Opening Stock") : "Register Only"}
         </button>
         {canReceive && !openingStockOn && (
-          <button type="submit" value="receive" disabled={busy || reversedBlocked} className={cn(secondaryBtn, "flex-1 border-[#ED1C24] text-[#ED1C24] sm:flex-none")}>
-            Save &amp; Receive
+          <button
+            type="submit"
+            value="request"
+            disabled={busy || reversedBlocked}
+            title={reversedTitle}
+            className={cn(actionBtn, "bg-[#ED1C24] text-white hover:bg-[#c8181e]")}
+          >
+            {busy && thenRequest && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+            Register &amp; Material Request
           </button>
         )}
         <span className="sm:ml-auto">{cancel}</span>

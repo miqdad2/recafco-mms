@@ -38,7 +38,10 @@ export const partsRequestItemSchema = z.object({
 
 export const approvePartsRequestSchema = z.object({
   partsRequestId: z.string().uuid(),
-  comments: z.string().trim().max(1000).optional()
+  comments: z.string().trim().max(1000).optional(),
+  // parts_requests.updated_at the approver was looking at (ISO). Required for
+  // a request that was returned for correction: its items have changed.
+  expectedVersion: z.string().max(40).optional()
 });
 
 export const rejectPartsRequestSchema = z.object({

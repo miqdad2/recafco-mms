@@ -95,6 +95,10 @@ A Supervisor with no recorded work is overseeing, not a worker: use `countedWork
 
 Job Card deletion is a Manager-approved soft delete (`work_orders.deleted_at`); never hard delete. Writes that add work, stock or requests to a Job Card take `lockJobCardActivity()` (`lib/backend/work-orders/repository.ts`) and must refuse deleted cards. An approved worker time correction rewrites the work period row and keeps the first recorded values in `original_*`.
 
+Receiving a Job Card Materials Request (`lib/backend/parts-requests/receive-target.ts`): a line linked to an Inventory item is received into exactly that item in its stock unit, never by name match or a default unit; `quantity_requested` and received quantities are already stock units and are never converted again; an inconsistent link, unit or conversion stops the receipt. Any new receive path must use `resolveReceiveTargets()`.
+
+Return Request for Correction (`lib/backend/parts-requests/correction.ts`): a Materials Request with nothing received, issued or purchased can be sent back by the Manager; "returned" is status Requested plus the `parts_request.returned_for_correction` audit row (no separate status, no migration; never delete those rows). Edit Job Card then corrects the same request and the Manager approves it again. Any new path that receives or issues stock for a Job Card must call `assertJobCardRequestNotReturned` / `assertRequestNotReturned` under the lock (Job Card first, then request row). Units are never converted there.
+
 ## Authentication Model
 
 Active tables:

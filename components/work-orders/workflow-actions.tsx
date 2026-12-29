@@ -19,6 +19,8 @@ type CurrentAssignment = Pick<NonNullable<EditAssignmentCurrent>, "type" | "exte
 // active Materials Request (if any), so the Quick actions link here can tell
 // "nothing requested yet" apart from "one is already open" instead of always
 // offering Request Materials.
+import type { OpenRequestStep } from "@/lib/parts-requests/request-correction";
+
 type ActiveMaterialsRequest = { id: string; number: string | null; status: string } | null;
 
 type WorkflowActionsProps = {
@@ -27,6 +29,10 @@ type WorkflowActionsProps = {
   context: CurrentUserContext;
   currentAssignment?: CurrentAssignment;
   activeMaterialsRequest?: ActiveMaterialsRequest;
+  /** The Manager returned the last closure request: the same form, named as a resubmission. */
+  closureReturned?: boolean;
+  /** What the open Materials Request needs next, so stock on hand is never described as "must be received". */
+  requestStep?: OpenRequestStep | null;
   // Simplified Workflow UI Consistency Cleanup Task 3: whether this Job Card
   // has an unresolved correction request right now — suppresses every normal
   // status action below so the page's correction banner (with its own
@@ -140,6 +146,8 @@ export function WorkflowActions({
   context,
   currentAssignment,
   activeMaterialsRequest,
+  closureReturned = false,
+  requestStep = null,
   hasPendingCorrection = false,
   section,
   hideApproveClosureForm = false,
@@ -256,7 +264,7 @@ export function WorkflowActions({
               placeholder="Add remarks about completed work, if needed."
             />
             <p className="text-xs text-[#9CA3AF]">Optional. Add remarks if needed.</p>
-            <Button type="submit" className="w-full">Request Closure</Button>
+            <Button type="submit" className="w-full">{closureReturned ? "Submit for Closure Again" : "Request Closure"}</Button>
           </form>
         ) : null}
 
@@ -351,7 +359,12 @@ export function WorkflowActions({
           : activeMaterialsRequest && ["Approved", "Partially Issued", "Materials Issued"].includes(status)
             ? {
                 title: "Waiting for materials before assignment.",
-                description: `${activeMaterialsRequest.number ?? "The Materials Request"} must be received before this Job Card can be assigned.`,
+                description:
+                  requestStep === "process"
+                    ? "The materials are in stock. Use Process Materials to issue them."
+                    : requestStep && requestStep !== "receive"
+                      ? "The Materials Request must be corrected first. Follow the correction steps above."
+                      : `${activeMaterialsRequest.number ?? "The Materials Request"} must be received before this Job Card can be assigned.`,
               }
             : getStepContext(status);
     if (!ctx) return null;

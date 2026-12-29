@@ -6,6 +6,8 @@ import type { CurrentUserContext } from "@/lib/auth/context";
 import { AppError } from "@/lib/errors/app-error";
 import { withBackendTransaction, type BackendTransaction } from "@/lib/backend/shared/transaction";
 import { syncPartsRequestStatusAfterFullIssueInTx } from "@/lib/backend/parts-requests/service";
+import { assertJobCardRequestNotReturned } from "@/lib/backend/parts-requests/correction";
+import { lockJobCardActivity } from "@/lib/backend/work-orders/repository";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
 import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
@@ -115,6 +117,9 @@ export async function processJobCardMaterials(
   const visibilityFilter = getWorkOrderVisibilityFilter(context);
 
   const inner = await withBackendTransaction(context.userId, async (tx) => {
+    // One action per Job Card at a time: a second click waits, then finds
+    // nothing left to issue; a return / closure / edit never crosses it.
+    await lockJobCardActivity(tx, workOrderId);
     const wo = await tx.work_orders.findFirst({
       where: { id: workOrderId, deleted_at: null, AND: [visibilityFilter] },
       select: { id: true, work_order_number: true, status: true },
@@ -123,6 +128,8 @@ export async function processJobCardMaterials(
     if (wo.status === "Closed") {
       throw new AppError("This Job Card is closed. Materials can no longer be processed.", { code: "WORKFLOW_ERROR" });
     }
+
+    await assertJobCardRequestNotReturned(tx, workOrderId);
 
     if (Object.keys(unitPriceByLineId).length > 0) await assertMayTypeIssuePrice(tx, context, true);
 

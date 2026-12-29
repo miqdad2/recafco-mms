@@ -23,6 +23,8 @@ export type GeneralInventoryRequestQuickViewItem = {
   totalPrice: number | null;
   // Confirmed total of the purchase document, when it is not quantity × price.
   orderTotal: number | null;
+  // On the rest of a partly received order: the total of the whole first order.
+  originalOrderTotal: number | null;
   // Purchase-first price basis: the price exactly as typed and which unit
   // it is per. Both null on rows saved before that unit (their unit_price
   // above is then shown per purchase unit).
@@ -173,7 +175,7 @@ function statusTone(status: string): "green" | "amber" | "gray" {
 type ReceiveDraft = {
   qty: string;
   price: string;
-  // Line amount printed on the invoice; optional.
+  // Amount for this delivery on its invoice; optional.
   amount: string;
   // The confirmed amount, valid only for the exact figures it was given for.
   choice: { for: string; value: ReceiptAmountChoice } | null;
@@ -191,7 +193,42 @@ function draftAmounts(item: GeneralInventoryRequestQuickViewItem, d: ReceiveDraf
   const differs = calculated !== null && invoice !== null && calculated !== invoice;
   const choice = d.choice?.for === draftFigures(d) ? d.choice.value : null;
   const partial = canConfirm && calculated !== null && qty !== item.quantityRequested;
-  return { qty, order, calculated, invoice, differs, choice, partial, waiting: canConfirm && (differs || (partial && invoice === null)) && choice === null };
+  const cost = resolveReceiptCost({
+    receivedQuantity: qty,
+    conversion: item.inventoryUnit && item.conversionQuantity ? item.conversionQuantity : null,
+    unitPrice: price,
+    order,
+    invoiceAmount: invoice ?? undefined,
+    choice: choice ?? undefined,
+    originalTotal: item.originalOrderTotal
+  });
+  // The whole order's total was typed for a part of it: never accepted.
+  const wholeOrder = !cost.ok ? cost.wholeOrder ?? null : null;
+  // What the order still costs after this delivery, as the server carries it over.
+  const left = round3(item.quantityRequested - qty);
+  const thisDelivery = cost.ok ? cost.totalCost : null;
+  const leftAmount =
+    qty > 0 && left > 0 && thisDelivery !== null
+      ? order.total !== null
+        ? round3(order.total - thisDelivery)
+        : item.unitPrice !== null
+          ? round3(left * item.unitPrice)
+          : null
+      : null;
+  return {
+    qty,
+    order,
+    calculated,
+    invoice,
+    differs,
+    choice,
+    partial,
+    cost,
+    wholeOrder,
+    left,
+    leftAmount,
+    waiting: canConfirm && (wholeOrder !== null || ((differs || (partial && invoice === null)) && choice === null))
+  };
 }
 
 export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInventoryRequestQuickViewData }) {
@@ -509,6 +546,7 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                               <td className="px-3 py-2 text-right tabular-nums font-semibold text-[#111827]">
                                 {/* Per the price basis; "—" when unpriced, never 0. */}
                                 {pricing.total !== null ? `${formatKwd(pricing.total)} KWD` : "—"}
+                                {item.orderTotal !== null && <span className="block text-xs font-normal text-[#4B5563]">Order total</span>}
                               </td>
                             )}
                           </tr>
@@ -563,19 +601,11 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                           const draft = receiveDraft(item);
                           const price = draftPrice(item, draft);
                           const conversion = q.conversion ?? 1;
-                          const { qty, order, calculated, invoice, differs, choice, partial } = draftAmounts(item, draft, price, data.canConfirmAmounts);
+                          const { qty, order, calculated, invoice, differs, choice, partial, cost, wholeOrder, left, leftAmount } = draftAmounts(item, draft, price, data.canConfirmAmounts);
                           const invQty = qty * conversion;
-                          const calculatedLabel =
-                            order.total === null ? "Quantity × unit price" : partial ? `Order price for ${fmtQty(qty)} ${q.purchaseUnit}` : "Order total";
-                          const cost = resolveReceiptCost({
-                            receivedQuantity: qty,
-                            conversion: q.conversion,
-                            unitPrice: price,
-                            order,
-                            invoiceAmount: invoice ?? undefined,
-                            choice: choice ?? undefined
-                          });
-                          const unitCost = cost.ok && qty > 0 ? cost.unitCost : price !== null ? price / conversion : null;
+                          const orderAmount = price === null ? null : order.total ?? expectedLineAmount({ receivedQuantity: item.quantityRequested, unitPrice: price, order });
+                          const calculatedLabel = partial ? `Suggested share for ${fmtQty(qty)} ${q.purchaseUnit}` : "Order total";
+                          const unitCost = cost.ok && qty > 0 ? cost.unitCost : wholeOrder === null && price !== null ? price / conversion : null;
                           return (
                             <Fragment key={item.id}>
                             <tr>
@@ -655,16 +685,29 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                             {data.canConfirmAmounts && (
                               <tr>
                                 <td colSpan={5} className="bg-[#FAFAFA] px-3 py-2">
-                                  <div className="sticky left-3 max-w-[min(660px,calc(100vw-6rem))] text-sm">
-                                    <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-                                      <p className="text-[#4B5563]">
-                                        {calculatedLabel}:{" "}
-                                        <span className="font-bold tabular-nums text-[#111827]">
-                                          {calculated !== null ? `${formatKwd(calculated)} KWD` : "—"}
-                                        </span>
-                                      </p>
+                                  <div className="sticky left-3 max-w-[min(780px,calc(100vw-6rem))] text-sm">
+                                    <div data-delivery-amounts className="flex flex-wrap items-end gap-x-6 gap-y-2">
+                                      <dl className="flex min-w-0 flex-[1_1_16rem] flex-wrap gap-x-6 gap-y-1 text-xs text-[#4B5563] [&_dd]:text-sm [&_dd]:whitespace-nowrap [&_dd]:font-bold [&_dd]:tabular-nums [&_dd]:text-[#111827]">
+                                        <div>
+                                          <dt>{item.originalOrderTotal !== null ? "Rest of the order" : "Order total"} ({fmtQty(item.quantityRequested)} {q.purchaseUnit})</dt>
+                                          <dd>{orderAmount !== null ? `${formatKwd(orderAmount)} KWD` : "—"}</dd>
+                                          {item.originalOrderTotal !== null && <dd className="!text-xs !font-normal">Whole order was {formatKwd(item.originalOrderTotal)} KWD</dd>}
+                                        </div>
+                                        {partial && (
+                                          <div>
+                                            <dt>Suggested for this delivery ({fmtQty(qty)} {q.purchaseUnit})</dt>
+                                            <dd>{formatKwd(calculated!)} KWD</dd>
+                                          </div>
+                                        )}
+                                        {partial && left > 0 && (
+                                          <div>
+                                            <dt>Remaining after it ({fmtQty(left)} {q.purchaseUnit})</dt>
+                                            <dd>{leftAmount !== null ? `${formatKwd(leftAmount)} KWD` : "—"}</dd>
+                                          </div>
+                                        )}
+                                      </dl>
                                       <label className="text-xs font-bold text-[#4B5563]">
-                                        Amount on the invoice (KWD) <span className="font-normal">Optional</span>
+                                        Amount for this delivery (KWD) <span className="font-normal">Optional</span>
                                         <input
                                           name={`invoice_amount_${i}`}
                                           type="number"
@@ -679,6 +722,26 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                                     </div>
                                     {invoice !== null && price === null && (
                                       <p className="mt-2 text-xs font-semibold text-[#B91C1C]">Enter the unit price as well.</p>
+                                    )}
+                                    {wholeOrder !== null && (
+                                      <div role="alert" data-whole-order className="mt-2 rounded-md border-2 border-[#DC2626] bg-red-50 px-3 py-2.5 text-[#991B1B]">
+                                        <p className="font-bold">
+                                          {formatKwd(invoice!)} KWD looks like the total of the whole order, not of this delivery.
+                                        </p>
+                                        <p className="mt-0.5">
+                                          {left > 0
+                                            ? `Only ${fmtQty(qty)} ${q.purchaseUnit} is received now, so the rest would be charged again.`
+                                            : "Part of this order was already received, so that part would be charged again."}{" "}
+                                          Enter the amount for this delivery only.{!mayEditPrices && " If the price really changed, ask the Maintenance Manager."}
+                                        </p>
+                                        <button
+                                          type="button"
+                                          onClick={() => updateReceiveDraft(item, { amount: calculated!.toFixed(3), choice: null })}
+                                          className="mt-2 inline-flex min-h-[44px] items-center rounded-md border border-[#DC2626] bg-white px-4 text-sm font-bold text-[#991B1B] hover:bg-red-100 sm:min-h-[36px]"
+                                        >
+                                          Use {formatKwd(calculated!)} KWD
+                                        </button>
+                                      </div>
                                     )}
                                     {partial && invoice === null && (
                                       <label data-confirm-partial className="mt-2 flex min-h-[44px] items-center gap-2 rounded-md border-2 border-amber-400 bg-amber-50 px-3 py-2 font-semibold text-amber-900">
@@ -697,16 +760,16 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                                         </span>
                                       </label>
                                     )}
-                                    {differs && (
+                                    {differs && wholeOrder === null && (
                                       <fieldset className="mt-2 rounded-md border-2 border-amber-400 bg-amber-50 px-3 py-2.5 text-amber-900">
                                         <legend className="sr-only">Confirm the correct amount for {item.materialName}</legend>
                                         <p className="font-bold">
                                           The amounts differ by {formatKwd(Math.abs(round3(invoice! - calculated!)))} KWD. Check the invoice and choose
-                                          the correct amount.
+                                          the correct amount for this delivery.
                                         </p>
                                         {(
                                           [
-                                            ["invoice", `Invoice amount: ${formatKwd(invoice!)} KWD`],
+                                            ["invoice", `Amount entered: ${formatKwd(invoice!)} KWD`],
                                             ["calculated", `${calculatedLabel}: ${formatKwd(calculated!)} KWD`]
                                           ] as const
                                         ).map(([value, label]) => (
@@ -725,7 +788,7 @@ export function GeneralInventoryRequestQuickView({ data }: { data: GeneralInvent
                                         ))}
                                         {choice === "invoice" && unitCost !== null && (
                                           <p className="mt-1 text-xs">
-                                            Saved cost: {formatUnitCost(unitCost)} KWD per {q.requestedUnit} (invoice amount ÷ quantity).
+                                            Saved cost: {formatUnitCost(unitCost)} KWD per {q.requestedUnit} (amount ÷ quantity).
                                           </p>
                                         )}
                                       </fieldset>

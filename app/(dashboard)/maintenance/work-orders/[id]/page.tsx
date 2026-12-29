@@ -64,6 +64,11 @@ import { assignmentGates, EDIT_ASSIGNMENT_SUBTITLE } from "@/lib/work-orders/ass
 import { getEditAssignmentData } from "@/lib/work-orders/assignment-edit-data";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
 import { suggestedWorkCompleted, workCompletedHelp } from "@/lib/work-orders/job-card-timing";
+import { getActiveRequestFacts, getOpenClosureReturn, getReturnBlockedReason } from "@/lib/backend/parts-requests/correction-state";
+import { openRequestMessage, openRequestStep } from "@/lib/parts-requests/request-correction";
+import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
+import { correctionPanelVisible, JobCardCorrectionPanel } from "@/components/work-orders/job-card-correction-panel";
+import { ProcessMaterialsButton } from "@/components/work-orders/process-materials-button";
 import { formatJobCardDate, isJobCardEditable, readJobCardEditChanges, toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
 import {
   canRequestJobCardDeletion,
@@ -349,6 +354,13 @@ export default async function WorkOrderDetailPage({
     ? `/store/parts-requests/${activeMaterialsRequest.id}`
     : `/store/parts-requests/new?repair_order_id=${wo.id}`;
 
+  // Correction workflow: the Manager's open return remarks and what the open
+  // Materials Request needs next (lib/parts-requests/request-correction.ts).
+  const [closureReturn, requestFacts] = await Promise.all([
+    getOpenClosureReturn(prisma, wo.id, wo.status),
+    activeMaterialsRequest ? getActiveRequestFacts(prisma, wo.id) : Promise.resolve(null),
+  ]);
+
   // Worker-time fingerprint for Approve Closure / Close Job Card — read BEFORE
   // the hours below, so a change in between makes it stale (closure refused)
   // rather than approving hours this page never showed.
@@ -621,15 +633,43 @@ export default async function WorkOrderDetailPage({
     materialsPresent: requirementFacts.materialsPresent,
     materialsNotRequired: requirementFacts.materialsNotRequired,
   });
+  const jobCardEditable = hasPermission(context, "work_orders.manage") && isJobCardEditable(wo.status);
+  const requestStep = requestFacts
+    ? openRequestStep({
+        ...requestFacts,
+        returned: requestFacts.returned !== null,
+        jobCardLinesOpen: materialsIncomplete,
+        jobCardStockOnHand: materialsAvailability === "issuable" || materialsAvailability === "partial",
+      })
+    : materialsIncomplete && (materialsAvailability === "issuable" || materialsAvailability === "partial")
+      ? "process"
+      : null;
+  const canApproveRequests = context.role?.slug === "super_admin" || hasPermission(context, "parts_requests.approve");
+  const requestReturnBlocked = requestStep === "return" && requestFacts ? await getReturnBlockedReason(prisma, requestFacts.id) : null;
+  // Process Materials may receive and issue in one step, so it needs both gates (as on Daily Activity).
+  const canProcessMaterials = canIssueFromJobCard && canReceiveIssueMaterials(context) && wo.status !== "Closure Requested" && requestFacts?.returned == null;
+  // Add Materials opens this Job Card's own Materials tab: stock on hand is
+  // picked there. The separate request form is only for stock to be received.
+  const addMaterialsHref = jobCardEditable ? `/maintenance/work-orders/${wo.id}/edit?tab=materials` : canCreatePartsRequest ? materialsButtonHref : null;
   const closureBlockers: string[] = [];
   if (hasPendingCorrection) closureBlockers.push("A correction is pending — respond to it before requesting closure.");
-  if (pendingMaterialsRequestsCount > 0) closureBlockers.push("A Materials Request is still pending — receive it first.");
+  if (pendingMaterialsRequestsCount > 0) {
+    closureBlockers.push(
+      requestFacts && requestStep && requestStep !== "process"
+        ? openRequestMessage(requestStep, requestFacts.number, requestFacts.status, canApproveRequests)
+        : "A Materials Request is still pending. It is completed when the materials are issued."
+    );
+  }
   if (materialsIncomplete) closureBlockers.push("Required materials have not been fully issued yet.");
   closureBlockers.push(...workersClosureCheck.reasons);
   closureBlockers.push(...requirements.reasons);
   // Mirrors assertNoPendingTimeCorrections in the closure approval.
   if (pendingTimeCorrections > 0) closureBlockers.push("An older worker time entry is waiting for the Manager's decision (Worker Time section).");
   const closureReady = closureBlockers.length === 0;
+  // The correction panel is the next action while it is shown; the Next Action
+  // ladder would only repeat it. Never while closure waits for approval or
+  // the Job Card is closed: nothing can be corrected then.
+  const correctionShown = isJobCardEditable(wo.status) && correctionPanelVisible(closureReturn !== null, requestStep);
 
   // Status chips for the hero header (Task 2, Premium Job Card Detail Page
   // Redesign Unit 8C.2). Assignment/Closure chips unchanged; Materials and
@@ -703,6 +743,12 @@ export default async function WorkOrderDetailPage({
     // summarizeMaterialAvailability() read of Required Materials vs. Offline
     // Inventory — never leads with "Receive Materials" when stock to issue
     // is already sitting in Offline Inventory.
+    if (requestFacts && (requestStep === "correct" || requestStep === "approve" || requestStep === "return")) {
+      const buttons: ActionButton[] = [];
+      if (requestStep === "correct" && jobCardEditable) buttons.push({ label: "Correct Job Card", href: `/maintenance/work-orders/${wo.id}/edit?tab=materials` });
+      buttons.push({ label: requestStep === "approve" && canApproveRequests ? "Check and Approve Request" : "View Request", href: materialsButtonHref });
+      return { message: requestReturnBlocked ?? openRequestMessage(requestStep, requestFacts.number, requestFacts.status, canApproveRequests), buttons };
+    }
     if (materialsAvailability === "partial") {
       const buttons: ActionButton[] = [];
       if (canIssueFromJobCard) buttons.push({ label: "Issue Available", href: "?tab=materials" });
@@ -712,7 +758,7 @@ export default async function WorkOrderDetailPage({
     if (materialsAvailability === "issuable") {
       const buttons: ActionButton[] = canIssueFromJobCard
         ? [{ label: "Issue Material", href: "?tab=materials" }]
-        : [{ label: activeMaterialsRequest ? "Receive Materials" : materialsButtonLabel, href: materialsButtonHref }];
+        : [{ label: "View Materials", href: "?tab=materials" }];
       return { message: "Materials are available. Issue materials to this Job Card.", buttons };
     }
     if (materialsPendingForClosure) {
@@ -748,12 +794,15 @@ export default async function WorkOrderDetailPage({
       return {
         message: "No materials added. Add materials, or confirm No Materials Required in the Closure section.",
         buttons: [
-          ...(canCreatePartsRequest ? [{ label: "Add Materials", href: materialsButtonHref }] : []),
+          ...(addMaterialsHref ? [{ label: "Add Materials", href: addMaterialsHref }] : []),
           ...(canConfirmRequirements ? [{ label: "Not Required", href: "?tab=closure#closure-panel" }] : []),
         ],
       };
     }
-    return { message: "Work is ready for closure request.", buttons: [{ label: "Request Closure", href: "?tab=closure" }] };
+    return {
+      message: closureReturn ? "The corrections are complete. Submit this Job Card for closure again." : "Work is ready for closure request.",
+      buttons: [{ label: closureReturn ? "Submit for Closure Again" : "Request Closure", href: "?tab=closure" }],
+    };
   })();
 
   const stageIndex = statusToStageIndex(wo.status);
@@ -973,6 +1022,27 @@ export default async function WorkOrderDetailPage({
           />
         </section>
 
+        {correctionShown ? (
+        <JobCardCorrectionPanel
+          workOrderId={wo.id}
+          jobCardNumber={wo.work_order_number}
+          closureReturn={closureReturn}
+          request={requestFacts}
+          step={requestStep}
+          returnBlocked={requestReturnBlocked}
+          ready={closureReady}
+          remaining={closureBlockers}
+          materialsMissing={requirements.materials === "missing"}
+          can={{
+            edit: jobCardEditable,
+            approve: canApproveRequests,
+            process: canProcessMaterials,
+            requestClosure: hasPermission(context, "work_orders.close"),
+          }}
+          closureHref={`/maintenance/work-orders/${wo.id}?tab=closure#closure-panel`}
+        />
+        ) : null}
+
         {/* ── 3. Next Action panel (Task 3 — Overview tab only) ───────────
             Premium Job Card Detail Page Redesign Unit 8C.2, Task 3: a
             stronger left-accent treatment (not just another white card) so
@@ -993,7 +1063,7 @@ export default async function WorkOrderDetailPage({
           className="rounded-lg border border-[#F3D6D6] border-l-4 border-l-[#ED1C24] bg-red-50/40 p-5 shadow-sm"
         >
           <h2 className="text-base font-black uppercase tracking-wide text-[#ED1C24]">Next Action</h2>
-          {showNextActionLadder ? (
+          {showNextActionLadder && !correctionShown ? (
             <div className="mt-2">
               <p className="text-base font-bold leading-6 text-[#111827]">{nextActionLadder.message}</p>
               {/* Manager Closure Navigation and Detail Approval Flow Unit
@@ -1011,6 +1081,12 @@ export default async function WorkOrderDetailPage({
                 </div>
               ) : nextActionLadder.buttons.length > 0 ? (
                 <div className="mt-3 flex flex-wrap gap-2">
+                  {requestStep === "process" && canProcessMaterials && !closureReturn ? (
+                    <ProcessMaterialsButton
+                      workOrderId={wo.id}
+                      className="inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#c8181e] sm:w-auto"
+                    />
+                  ) : null}
                   {nextActionLadder.buttons.map((btn, idx) => (
                     <Link
                       key={btn.label}
@@ -1028,10 +1104,11 @@ export default async function WorkOrderDetailPage({
               ) : null}
             </div>
           ) : null}
-          <div className={showNextActionLadder ? "mt-4 border-t border-[#F3D6D6] pt-4" : "mt-2"}>
+          <div className={showNextActionLadder && !correctionShown ? "mt-4 border-t border-[#F3D6D6] pt-4" : "mt-2"}>
             <AttachmentDecision parent={wo.id}>
             <WorkflowActions
               section="status"
+              requestStep={requestStep}
               timeFingerprint={timeFingerprint}
               workOrderId={wo.id}
               status={wo.status}
@@ -1580,6 +1657,21 @@ export default async function WorkOrderDetailPage({
             <section id="parts" className="rounded-md border border-[#DDE2EA] bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <SectionHeader eyebrow="Materials" title="Materials" icon={PackageSearch} />
+                <div className="flex flex-wrap items-center gap-2">
+                {materialsIncomplete && requestStep === "process" && canProcessMaterials ? (
+                  <ProcessMaterialsButton
+                    workOrderId={wo.id}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#c8181e]"
+                  />
+                ) : null}
+                {jobCardEditable ? (
+                  <Link
+                    href={`/maintenance/work-orders/${wo.id}/edit?tab=materials`}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-bold text-[#111827] transition hover:bg-gray-50"
+                  >
+                    Add or Change Materials
+                  </Link>
+                ) : null}
                 {/* Premium Job Card Detail Page Redesign Unit 8C.2, Task
                     12: red is reserved for a true call-to-action —
                     "View Materials" is navigation to a record that already
@@ -1590,7 +1682,7 @@ export default async function WorkOrderDetailPage({
                   <Link
                     href={materialsButtonHref}
                     className={
-                      materialsButtonLabel === "View Materials"
+                      materialsButtonLabel === "View Materials" || jobCardEditable
                         ? "inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-bold text-[#111827] transition hover:bg-gray-50"
                         : "inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#c8181e]"
                     }
@@ -1599,6 +1691,7 @@ export default async function WorkOrderDetailPage({
                     {materialsButtonLabel}
                   </Link>
                 ) : null}
+                </div>
               </div>
 
               <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -1667,7 +1760,7 @@ export default async function WorkOrderDetailPage({
                       // the label below distinguishes the two ("Issue
                       // Material" vs "Issue Available") without changing
                       // which rows the button appears on.
-                      const canIssueRow = canIssueFromJobCard && remainingQty > 0 && availableNow > 0;
+                      const canIssueRow = canIssueFromJobCard && remainingQty > 0 && availableNow > 0 && requestFacts?.returned == null;
                       const issueHref = `/store/offline-inventory?issueMaterial=${encodeURIComponent(
                         buildBalanceKey({ part_id: row.part_id, manual_material_name: row.part_id ? null : row.description, unit })
                       )}&workOrder=${wo.id}`;
@@ -1724,14 +1817,14 @@ export default async function WorkOrderDetailPage({
                             >
                               {status === "partial_available" ? "Issue Available" : "Issue Material"}
                             </Link>
-                          ) : remainingQty > 0 && activeMaterialsRequest ? (
+                          ) : remainingQty > 0 && activeMaterialsRequest && requestStep === "receive" ? (
                             <Link
                               href={materialsButtonHref}
                               className="inline-flex items-center rounded-md bg-[#ED1C24] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#c8181e]"
                             >
                               Receive Materials
                             </Link>
-                          ) : remainingQty > 0 && canCreatePartsRequest ? (
+                          ) : remainingQty > 0 && canCreatePartsRequest && !activeMaterialsRequest ? (
                             <Link
                               href={`/store/parts-requests/new?repair_order_id=${wo.id}`}
                               className="inline-flex items-center rounded-md bg-[#ED1C24] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#c8181e]"
@@ -1844,11 +1937,13 @@ export default async function WorkOrderDetailPage({
                 ) : (
                   <div className="flex flex-col items-center gap-3 py-6 text-center">
                     <p className="text-sm font-semibold text-[#111827]">No materials requested yet.</p>
-                    <p className="text-xs text-[#4B5563]">Request materials for this job card.</p>
+                    <p className="text-xs text-[#4B5563]">
+                      {jobCardEditable ? "Material already in stock? Use Add or Change Materials above. Request materials only when they still have to be received." : "Request materials for this job card."}
+                    </p>
                     {canCreatePartsRequest && !["Closed", "Cancelled", "Rejected"].includes(wo.status) ? (
                       <Link
                         href={`/store/parts-requests/new?repair_order_id=${wo.id}`}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#c8181e]"
+                        className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-bold text-[#111827] transition hover:bg-gray-50"
                       >
                         <PackageSearch className="h-4 w-4" aria-hidden="true" />
                         Request Materials
@@ -2016,9 +2111,9 @@ export default async function WorkOrderDetailPage({
                     {requirements.materials === "missing" && wo.status !== "Closed" && wo.status !== "Closure Requested" ? (
                       <div className="flex flex-wrap items-center gap-2 rounded-md border border-[#E5E7EB] p-2.5">
                         <span className="mr-auto text-sm font-bold text-[#111827]">No materials added</span>
-                        {canCreatePartsRequest ? (
+                        {addMaterialsHref ? (
                           <Link
-                            href={materialsButtonHref}
+                            href={addMaterialsHref}
                             className="inline-flex min-h-9 items-center rounded-md bg-[#ED1C24] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#c8181e]"
                           >
                             Add Materials
@@ -2056,6 +2151,7 @@ export default async function WorkOrderDetailPage({
                     <AttachmentDecision parent={wo.id}>
                     <WorkflowActions
                       section="closure"
+                      closureReturned={closureReturn !== null}
                       timeFingerprint={timeFingerprint}
                       workCompletedEntry={suggestedWorkCompleted(jobCardTiming)}
                       workCompletedHelpText={workCompletedHelp(jobCardTiming)}
@@ -2085,7 +2181,7 @@ export default async function WorkOrderDetailPage({
                       aria-disabled="true"
                       className="inline-flex min-h-10 w-full cursor-not-allowed items-center justify-center rounded-md border border-[#E5E7EB] bg-[#F3F4F6] px-4 py-2 text-sm font-bold text-[#9CA3AF] sm:w-auto"
                     >
-                      Request Closure
+                      {closureReturn ? "Submit for Closure Again" : "Request Closure"}
                     </button>
                     <p className="mt-2 text-xs text-[#9CA3AF]">Resolve the items above to unlock closure actions.</p>
                   </div>

@@ -347,7 +347,7 @@ function isUniqueViolation(error: unknown): boolean {
  * too, so two people editing at once cannot overwrite each other.
  */
 export async function getWorkTimeFingerprint(db: DbClient, workOrderId: string): Promise<string> {
-  const [rows, issues, manualLines, stockPrices] = await Promise.all([
+  const [rows, issues, manualLines, stockPrices, returned, latestRequest] = await Promise.all([
     db.workOrderWorkSession.findMany({
       where: { work_order_id: workOrderId },
       select: { id: true, status: true, duration_minutes: true, calculated_amount: true },
@@ -365,6 +365,8 @@ export async function getWorkTimeFingerprint(db: DbClient, workOrderId: string):
       orderBy: { id: "asc" },
     }),
     getUnsavedStockPrices(db, workOrderId),
+    db.approvals.findFirst({ where: { work_order_id: workOrderId, status: "Closure Returned" }, select: { id: true } }),
+    db.approvals.findFirst({ where: { work_order_id: workOrderId, status: "Closure Requested" }, orderBy: [{ decided_at: "desc" }, { id: "desc" }], select: { id: true } }),
   ]);
   const hash = createHash("sha256").update(rows.map((r) => `${r.id}|${r.status}|${r.duration_minutes}|${Number(r.calculated_amount).toFixed(3)}`).join("\n"));
   // Kept apart so a Job Card with no materials keeps its previous value.
@@ -382,5 +384,9 @@ export async function getWorkTimeFingerprint(db: DbClient, workOrderId: string):
   // point out: a cost corrected (or a new receipt) while a review is open
   // makes that review stale. Added only when there is such an issue.
   if (stockPrices.length) hash.update("\n#stock\n" + stockPrices.map((s) => `S|${s.movementId}|${s.price === null ? "-" : s.price.toFixed(6)}`).join("\n"));
+  // After a Return for Correction, a review opened for the earlier request is
+  // stale even when nothing else differs. Added only then, so a Job Card that
+  // was never returned keeps its value.
+  if (returned) hash.update(`\n#request\n${latestRequest?.id ?? "-"}`);
   return hash.digest("hex").slice(0, 32);
 }

@@ -1,10 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
-import { Loader2, Lock, Plus, Search, X } from "lucide-react";
+import { Lock, Plus, Search, X } from "lucide-react";
 
-import { getJobCardPriceInfoAction, getMaterialPriceFlagsAction, searchOfflineInventoryMaterialsAction, type JobCardPriceInfo } from "@/app/actions/offline-inventory";
+import { getJobCardPriceInfoAction, getMaterialPriceFlagsAction, browseInventoryForJobCardAction, type JobCardPriceInfo } from "@/app/actions/offline-inventory";
+import { InventoryPickerModal } from "@/components/store/inventory-picker-modal";
+import type { OfflineInventorySearchMatch } from "@/lib/store/offline-inventory-data";
 import { NO_DEFAULT_CHOICE, UseAsDefaultPrice, type DefaultChoice } from "@/components/work-orders/use-as-default-price";
 import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import { priceInputText as priceText, samePrice, type DefaultPriceConflict } from "@/lib/store/default-price";
@@ -56,7 +59,7 @@ type InvRow = { kind: "inventory"; uid: string; id: string | null; key: string |
 type ManRow = { kind: "manual"; uid: string; id: string | null; description: string; quantity: string; unit: string; notes: string; price: string; confirmedPrice: number | null };
 type Row = InvRow | ManRow;
 
-type SearchMatch = Awaited<ReturnType<typeof searchOfflineInventoryMaterialsAction>>[number];
+type SearchMatch = OfflineInventorySearchMatch;
 
 const MAX_MANUAL_ROWS = 8; // MAX_MANUAL_EDIT_ROWS in lib/work-orders/job-card-form.ts
 const fmtQty = (n: number) => String(Math.round(n * 1000) / 1000);
@@ -78,7 +81,8 @@ export function JobCardMaterialsEditor({
   initialPriceFlags: MaterialPriceFlags;
   /** The last refused save (a new object each time). */
   saveProblem: { pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[] } | null;
-  openRequest: { number: string | null; status: string; href: string } | null;
+  /** returned: the Manager sent it back, so the list is open again. help: the exact next step while it is locked. */
+  openRequest: { number: string | null; status: string; href: string; returned: boolean; help: string } | null;
   detailHref: string;
   onDirty: () => void;
 }) {
@@ -96,7 +100,10 @@ export function JobCardMaterialsEditor({
       price: priceText(l.price), confirmedPrice: l.confirmedPrice ?? null,
     })),
   ]);
-  const listLocked = openRequest !== null;
+  const listLocked = openRequest !== null && !openRequest.returned;
+  const [picking, setPicking] = useState(false);
+  const [pickNote, setPickNote] = useState<string | null>(null);
+  const closePicker = useCallback(() => setPicking(false), []);
   const [flags, setFlags] = useState(initialPriceFlags);
   const showPrices = flags.canView;
   const canEditPrices = flags.canEditJobCard;
@@ -214,8 +221,12 @@ export function JobCardMaterialsEditor({
 
       {listLocked ? (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          Materials Request <strong>{openRequest.number}</strong> ({openRequest.status}) is open for this Job Card. Inventory materials are added, removed or changed in quantity on{" "}
-          <Link href={openRequest.href} className="font-bold underline">the Materials Request</Link>. You can still change prices and notes here.
+          <strong>{openRequest.help}</strong> Until then, Inventory materials cannot be added, removed or changed in quantity here. Prices, notes, manual materials and outside services can still be changed.{" "}
+          <Link href={openRequest.href} className="font-bold underline">View the request</Link>
+        </p>
+      ) : openRequest ? (
+        <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+          Request <strong>{openRequest.number}</strong> was returned for correction. Add the correct Inventory material below and Save Changes. The same request is corrected with it and goes to the Manager for approval — do not make a new request.
         </p>
       ) : null}
 
@@ -231,7 +242,7 @@ export function JobCardMaterialsEditor({
           <span className="text-right">Total (KWD)</span>
           <span className="sr-only">Remove</span>
         </div>
-        {rows.length === 0 ? <p className="px-3 py-4 text-sm text-[#6B7280]">No materials on this Job Card yet.</p> : null}
+        {rows.length === 0 ? <p className="px-3 py-4 text-sm text-[#6B7280]">No materials on this Job Card yet. Add them with the buttons below.</p> : null}
         <ol className="divide-y divide-[#F3F4F6]">
           {rows.map((r, i) => {
             const qty = Number(r.quantity);
@@ -377,9 +388,9 @@ export function JobCardMaterialsEditor({
 
                 <div className="col-span-2 lg:col-span-1">
                   {removeLocked ? (
-                    <span className="flex min-h-11 items-center justify-center text-[#9CA3AF]" title={issuedLocked ? "Issued from stock — cannot be removed here" : "Change it on the Materials Request"}>
+                    <span className="flex min-h-11 items-center justify-center text-[#9CA3AF]" title={issuedLocked ? "Issued from stock — cannot be removed here" : openRequest?.help}>
                       <Lock className="h-4 w-4" aria-hidden="true" />
-                      <span className="ml-1 text-xs lg:sr-only">{issuedLocked ? "Issued — cannot be removed" : "Change on the Materials Request"}</span>
+                      <span className="ml-1 text-xs lg:sr-only">{issuedLocked ? "Issued — cannot be removed" : "Locked by the open request"}</span>
                     </span>
                   ) : (
                     <button
@@ -436,116 +447,63 @@ export function JobCardMaterialsEditor({
         </p>
       ) : null}
 
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-start">
-        {listLocked ? null : inventory.length < MAX_INVENTORY_EDIT_ROWS ? (
-          <InventoryPicker onPick={addInventory} isOnCard={(m) => onCardKeys.has(m.key) || onCardNames.has(`${m.display_name.toLowerCase()}|${m.unit.toLowerCase()}`)} />
-        ) : (
-          <p className="text-sm text-[#6B7280]">Up to {MAX_INVENTORY_EDIT_ROWS} Inventory materials.</p>
-        )}
+      {/* Always shown: a locked list says why instead of hiding the button. */}
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start">
+        <button
+          type="button"
+          onClick={() => {
+            setPickNote(null);
+            setPicking(true);
+          }}
+          disabled={listLocked || inventory.length >= MAX_INVENTORY_EDIT_ROWS}
+          aria-describedby="add-inventory-help"
+          className="focus-ring inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md bg-[#ED1C24] px-4 text-sm font-bold text-white hover:bg-[#c8181e] disabled:cursor-not-allowed disabled:bg-[#D1D5DB] disabled:text-[#4B5563]"
+        >
+          <Search className="h-4 w-4" aria-hidden="true" /> Add from Inventory
+        </button>
         {manual.length < MAX_MANUAL_ROWS ? (
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => addManual("PCS")} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50">
-              <Plus className="h-4 w-4" aria-hidden="true" /> Add manual material
+              <Plus className="h-4 w-4" aria-hidden="true" /> Add Manual Material
             </button>
             <button type="button" onClick={() => addManual("SERVICE")} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50">
-              <Plus className="h-4 w-4" aria-hidden="true" /> Add outside service
+              <Plus className="h-4 w-4" aria-hidden="true" /> Add Outside Service
             </button>
           </div>
         ) : (
           <p className="text-sm text-[#6B7280]">Up to {MAX_MANUAL_ROWS} manual materials / outside services.</p>
         )}
       </div>
+      <p id="add-inventory-help" className="text-sm text-[#4B5563]" aria-live="polite">
+        {pickNote
+          ?? (listLocked
+            ? openRequest.help
+            : inventory.length >= MAX_INVENTORY_EDIT_ROWS
+              ? `Up to ${MAX_INVENTORY_EDIT_ROWS} Inventory materials.`
+              : "Material kept in the store: use Add from Inventory. Manual Material is only for items that are not in Inventory.")}
+      </p>
+      {picking
+        ? createPortal(
+            <InventoryPickerModal
+              loadPage={browseInventoryForJobCardAction}
+              onClose={closePicker}
+              onSelect={(m) => {
+                setPicking(false);
+                if (onCardKeys.has(m.key) || onCardNames.has(`${m.display_name.toLowerCase()}|${m.unit.toLowerCase()}`)) {
+                  setPickNote(`${m.display_name} (${m.unit}) is already on this Job Card. Change its quantity instead.`);
+                  return;
+                }
+                addInventory(m);
+                setPickNote(`${m.display_name} was added. Enter the quantity used in ${m.unit}, then Save Changes.`);
+              }}
+            />,
+            document.body
+          )
+        : null}
       <p className="text-xs text-[#6B7280]">
         Saved with Save Changes. Issuing or receiving stock is done in Process Materials on{" "}
         <Link href={`${detailHref}?tab=materials`} className="font-semibold underline">the Job Card</Link> — this page never moves stock.
       </p>
-    </div>
-  );
-}
-
-function InventoryPicker({ onPick, isOnCard }: { onPick: (m: SearchMatch) => void; isOnCard: (m: SearchMatch) => boolean }) {
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchMatch[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [searched, setSearched] = useState(false);
-  const seq = useRef(0);
-
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) return;
-    const mine = ++seq.current;
-    const t = setTimeout(async () => {
-      setLoading(true);
-      try {
-        const found = await searchOfflineInventoryMaterialsAction(q);
-        if (mine === seq.current) {
-          setResults(found);
-          setSearched(true);
-        }
-      } finally {
-        if (mine === seq.current) setLoading(false);
-      }
-    }, 250);
-    return () => clearTimeout(t);
-  }, [query]);
-
-  return (
-    <div className="w-full max-w-xl">
-      <label className="block">
-        <span className="text-sm font-semibold text-[#111827]">Add material from Inventory</span>
-        <span className="relative mt-1 block">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#9CA3AF]" aria-hidden="true" />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              if (e.target.value.trim().length < 2) {
-                seq.current++;
-                setResults([]);
-                setSearched(false);
-              }
-            }}
-            onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
-            placeholder="Type a material name or part number"
-            autoComplete="off"
-            data-no-dirty
-            className={`${ctrl} pl-9`}
-          />
-          {loading ? <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-[#9CA3AF]" aria-hidden="true" /> : null}
-        </span>
-      </label>
-      {results.length > 0 ? (
-        <ul className="mt-1 max-h-72 divide-y divide-[#F3F4F6] overflow-y-auto rounded-md border border-[#E5E7EB] bg-white shadow-sm" role="listbox" aria-label="Inventory materials">
-          {results.map((m) => {
-            const already = isOnCard(m);
-            return (
-              <li key={m.key}>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={false}
-                  disabled={already}
-                  onClick={() => {
-                    onPick(m);
-                    setQuery("");
-                    setResults([]);
-                  }}
-                  className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <span className="min-w-0">
-                    <span className="block break-words font-semibold text-[#111827]">{m.display_name}</span>
-                    <span className="block text-xs text-[#6B7280]">{m.part_number ? `Part No. ${m.part_number} · ` : ""}{m.unit}</span>
-                  </span>
-                  <span className="shrink-0 text-xs text-[#4B5563]">{already ? "Already listed" : `In stock: ${fmtQty(m.balance)} ${m.unit}`}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : searched && !loading ? (
-        <p className="mt-1 text-sm text-[#6B7280]">No Inventory material found. Add it in Inventory first, or add it as a manual material.</p>
-      ) : null}
     </div>
   );
 }

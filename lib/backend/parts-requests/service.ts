@@ -15,7 +15,9 @@ import {
   lockPartsRequestForUpdate,
   updatePartsRequestStatus
 } from "@/lib/backend/parts-requests/repository";
-import { getActiveUserIdsByRoleSlugs } from "@/lib/backend/work-orders/repository";
+import { assertRequestNotReturned, getReturnedRequests, isRequestCorrected } from "@/lib/backend/parts-requests/correction";
+import { RECEIVE_ITEM_SELECT, resolveReceiveTargets } from "@/lib/backend/parts-requests/receive-target";
+import { getActiveUserIdsByRoleSlugs, lockJobCardActivity, lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
 import type {
   ApprovePartsRequestInput,
@@ -28,7 +30,6 @@ import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/mat
 import { AppError } from "@/lib/errors/app-error";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { canTransition, transitionError } from "@/lib/workflows/status-rules";
-import { normalizeCategory } from "@/components/store/offline-inventory-types";
 import { emitMaterialsRequestRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { anyMaterialsIncomplete, getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
 import { savedStockLineTotal } from "@/lib/materials/request-pricing";
@@ -202,7 +203,11 @@ export async function approvePartsRequest(
   assertBackendPermission(context, "parts_requests.approve");
 
   const inner = await withBackendTransaction(context.userId, async (tx) => {
-    const existing = await findPartsRequestForWorkflow(tx, input.partsRequestId);
+    // Job Card, then the request row: an approval never crosses a return, a
+    // correction from Edit Job Card or a receipt of the same request.
+    const target = await findPartsRequestForWorkflow(tx, input.partsRequestId);
+    if (target?.work_order_id) await lockJobCardActivity(tx, target.work_order_id);
+    const existing = target ? await lockPartsRequestForUpdate(tx, input.partsRequestId) : null;
     if (!existing) {
       throw new AppError("Parts request not found.", { code: "NOT_FOUND" });
     }
@@ -219,6 +224,17 @@ export async function approvePartsRequest(
         transitionError("parts_request", existing.status, "Approved"),
         { code: "WORKFLOW_ERROR" }
       );
+    }
+    // Returned for correction: approve only the corrected items, and only the
+    // version this approver has seen.
+    if ((await getReturnedRequests(tx, [existing.id])).has(existing.id)) {
+      if (!(await isRequestCorrected(tx, existing.id, existing.work_order_id))) {
+        throw new AppError("This request is not corrected yet. Data Entry must first add the materials to the Job Card.", { code: "WORKFLOW_ERROR" });
+      }
+      const { updated_at } = await tx.parts_requests.findUniqueOrThrow({ where: { id: existing.id }, select: { updated_at: true } });
+      if (input.expectedVersion !== updated_at.toISOString()) {
+        throw new AppError("This request was corrected. Open it, check the materials, then approve it.", { code: "CONFLICT" });
+      }
     }
 
     const updated = await updatePartsRequestStatus(
@@ -582,15 +598,6 @@ export async function markWaitingStock(context: CurrentUserContext, input: { par
 // "Completed") is intentionally excluded — it's terminal, nothing left to
 // receive.
 const ISSUABLE_MATERIALS_REQUEST_STATUSES = ["Requested", "Approved", "Waiting Stock", "Partially Issued"];
-// parts_request_items has no unit column (Unit 5 — see report) — used only
-// as the last-resort fallback in resolveReceiveUnit below (Unit 10G.14),
-// when neither a catalog part nor a matching Required Materials row can
-// supply the real unit. No schema change: the real unit, when available,
-// comes from the catalog parts table (catalog items) or from this Materials
-// Request's own linked Job Card's work_order_required_parts row (manual
-// items), matched by description — the same identity work_order_required_parts
-// was auto-created from at Job Card creation (app/actions/maintenance.ts).
-const MATERIALS_REQUEST_ITEM_UNIT = "PCS";
 
 /**
  * Records materials received against a Materials Request — the active, sole
@@ -619,7 +626,11 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
   assertCanIssueMaterials(context);
 
   const inner = await withBackendTransaction(context.userId, async (tx) => {
-    const request = await lockPartsRequestForUpdate(tx, input.partsRequestId);
+    // Job Card, then the request row, then the materials (resolveReceiveTargets):
+    // the order Process Materials, Issue Material and the approval use.
+    const target = await findPartsRequestForWorkflow(tx, input.partsRequestId);
+    if (target?.work_order_id) await lockOpenJobCardForActivity(tx, target.work_order_id);
+    const request = target ? await lockPartsRequestForUpdate(tx, input.partsRequestId) : null;
     if (!request) throw new AppError("Materials request not found.", { code: "NOT_FOUND" });
     if (!ISSUABLE_MATERIALS_REQUEST_STATUSES.includes(request.status)) {
       // Detailed technical status stays server-side only — the user-facing
@@ -630,6 +641,7 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
       );
       throw new AppError("This materials request is not ready to receive yet.", { code: "WORKFLOW_ERROR" });
     }
+    await assertRequestNotReturned(tx, request);
 
     // Materials cannot be recorded as received before the linked Job Card has
     // been Manager-approved (still Created/Under Review), nor after it has
@@ -657,54 +669,15 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
 
     const items = await tx.parts_request_items.findMany({
       where: { parts_request_id: input.partsRequestId },
-      select: {
-        id: true,
-        part_id: true,
-        description: true,
-        part_number: true,
-        ss_rec_code: true,
-        quantity_requested: true,
-        issued_quantity: true
-      }
+      select: RECEIVE_ITEM_SELECT
     });
     const itemById = new Map(items.map((item) => [item.id, item]));
     const newIssuedById = new Map(items.map((item) => [item.id, Number(item.issued_quantity)]));
 
-    // Unit 10G.14: resolve the REAL unit for each item's received movement
-    // instead of always hardcoding MATERIALS_REQUEST_ITEM_UNIT ("PCS") —
-    // that hardcoding silently broke the receive step for any required
-    // material measured in something other than PCS (e.g. "liter"): the
-    // movement recorded under the wrong unit never matched
-    // getMaterialFulfillmentForWorkOrder's identity (part_id, or
-    // description+unit case-insensitive), so available_now stayed 0 forever
-    // even after receiving. Catalog items (part_id set) get their unit from
-    // the parts table; manual items get it from this request's linked Job
-    // Card's own work_order_required_parts row, matched by description (the
-    // exact identity it was auto-created from at Job Card creation).
-    const catalogPartIds = [...new Set(items.map((i) => i.part_id).filter((id): id is string => Boolean(id)))];
-    const catalogUnitByPartId = catalogPartIds.length
-      ? new Map(
-          (await tx.parts.findMany({ where: { id: { in: catalogPartIds } }, select: { id: true, unit_of_measure: true } })).map(
-            (p) => [p.id, p.unit_of_measure]
-          )
-        )
-      : new Map<string, string>();
-    const requiredPartUnitByDescription = request.work_order_id
-      ? new Map(
-          (
-            await tx.workOrderRequiredPart.findMany({
-              // Inventory requirements only: a manual material / outside
-              // service line is never received into Inventory.
-              where: { work_order_id: request.work_order_id, entry_type: "inventory" },
-              select: { description: true, unit_of_measure: true }
-            })
-          ).map((r) => [r.description.toLowerCase(), r.unit_of_measure])
-        )
-      : new Map<string, string>();
-    function resolveReceiveUnit(item: { part_id: string | null; description: string }): string {
-      if (item.part_id) return catalogUnitByPartId.get(item.part_id) ?? MATERIALS_REQUEST_ITEM_UNIT;
-      return requiredPartUnitByDescription.get(item.description.toLowerCase()) ?? MATERIALS_REQUEST_ITEM_UNIT;
-    }
+    // The exact Inventory item and stock unit of every line received now;
+    // refuses the whole receipt when a link, unit or conversion disagrees.
+    const receivingIds = new Set(input.items.filter((l) => l.quantity - Number(itemById.get(l.itemId)?.issued_quantity ?? 0) > 1e-9).map((l) => l.itemId));
+    const targets = await resolveReceiveTargets(tx, request.work_order_id, items.filter((i) => receivingIds.has(i.id)));
 
     // Unit 7: per-item issue detail for the Job Card timeline (Task 4/5) —
     // the audit log previously only recorded the overall request status, not
@@ -750,13 +723,8 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
         data: {
           movement_type: "RECEIVED",
           movement_date: new Date(),
-          part_id: item.part_id,
-          manual_material_name: item.part_id ? null : item.description,
-          manual_part_number: item.part_id ? null : item.part_number,
-          ss_rec_code: item.ss_rec_code,
-          category: normalizeCategory(null),
+          ...targets.get(item.id)!,
           quantity: delta,
-          unit: resolveReceiveUnit(item),
           counterparty: input.issuedTo ?? null,
           purpose: `Material receive — ${request.parts_request_number ?? request.id}`,
           related_work_order_id: request.work_order_id,

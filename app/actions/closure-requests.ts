@@ -28,6 +28,8 @@ import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
 import { getCorrectedAutomaticPrices } from "@/lib/work-orders/issue-stock-prices";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
 import { byTeamRole, checkClosureRequirements, countedWorkers, type ClosureRequirementsCheck } from "@/lib/work-orders/closure-readiness";
+import { getClosureResubmission, type ClosureResubmission } from "@/lib/backend/work-orders/closure-changes";
+import { MANUAL_ENTRY_TYPE } from "@/lib/work-orders/manual-requirements";
 import { getClosureRequirementFactsFor } from "@/lib/work-orders/closure-requirements-data";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
 import type { JobCardTiming } from "@/lib/work-orders/job-card-timing";
@@ -195,6 +197,11 @@ export type ClosureReviewDetail = {
   materials: ClosureReviewMaterial[];
   // Cost viewers only (empty otherwise — the lines themselves are listed on the Job Card).
   manualMaterials: ClosureReviewManualMaterial[];
+  // Every viewer: the saved manual materials / outside services, no prices.
+  manualLines: Array<{ id: string; description: string; quantity: number; unit: string }>;
+  // Submitted again after a Return for Correction: the earlier remarks and
+  // what changed since that submission. null for a first submission.
+  resubmission: ClosureResubmission | null;
   // Manager with cost permission: may set / correct actual material costs here.
   canEditMaterialCosts: boolean;
   materialsFullyIssued: boolean;
@@ -333,6 +340,14 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
       )
     : null;
 
+  const [manualLines, resubmission] = await Promise.all([
+    prisma.workOrderRequiredPart.findMany({
+      where: { work_order_id: workOrderId, entry_type: MANUAL_ENTRY_TYPE },
+      orderBy: [{ created_at: "asc" }, { id: "asc" }],
+      select: { id: true, description: true, quantity_required: true, unit_of_measure: true },
+    }),
+    getClosureResubmission(prisma, workOrderId, canViewCosts),
+  ]);
   const correctedPrices = canViewCosts && wo.status !== "Closed" ? await getCorrectedAutomaticPrices(prisma, workOrderId) : new Map<string, number>();
 
   const approval = wo.approvals[0] ?? null;
@@ -468,6 +483,8 @@ export async function getClosureReviewDetailAction(workOrderId: string): Promise
     }).hours,
     materials,
     manualMaterials,
+    manualLines: manualLines.map((l) => ({ id: l.id, description: l.description, quantity: Number(l.quantity_required), unit: l.unit_of_measure })),
+    resubmission,
     canEditMaterialCosts: canViewCosts && canEditJobCardMaterialCosts(context) && wo.status !== "Closed",
     materialsFullyIssued: materials.length > 0 && materials.every((m) => m.status === "Fully Issued"),
     requirements: {

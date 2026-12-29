@@ -1504,7 +1504,6 @@ export function StoreBalanceView({
           <AddNewMaterialForm
             modalMode
             canViewCosts={canViewCosts}
-            canEnterCost={canCorrectUnitCost}
             canReceive={canReceiveDelivery}
             canAddOpeningStock={isSuperAdmin}
             categories={allCategories}

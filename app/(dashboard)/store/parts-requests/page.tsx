@@ -25,6 +25,7 @@ import {
 import { StoreSendMaterialsPopup, type StoreSendMaterialsData } from "@/components/store/store-send-materials-popup";
 import { PartsRequestWizard, type WorkOrderOption as PRWorkOrderOption } from "@/components/store/parts-request-wizard";
 import { GeneralInventoryRequestForm } from "@/components/store/general-inventory-request-form";
+import { MaterialRequestSubmittedDialog } from "@/components/store/material-step-dialogs";
 import {
   GeneralInventoryRequestQuickView,
   type GeneralInventoryRequestQuickViewData,
@@ -43,7 +44,7 @@ import {
   OPEN_PR_STATUSES,
 } from "@/lib/display/parts-request-labels";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
-import { getInventoryMaterialForRequest, requestOrderTotal } from "@/lib/backend/general-inventory-requests/service";
+import { getInventoryMaterialForRequest, getOriginalOrderTotals, requestOrderTotal } from "@/lib/backend/general-inventory-requests/service";
 import { requestPriceState } from "@/lib/materials/receipt-price";
 import { getRequestPriceVerifications } from "@/lib/backend/general-inventory-requests/price-verification";
 import { canConfirmReceiptAmounts, canEditReceiptPrices, canEditRequestPrices, canEnterMaterialRequestPrice, canVerifyRequestPrices, canViewCosts, isManagerRole } from "@/lib/security/permissions";
@@ -57,6 +58,7 @@ import {
   OPEN_JOB_CARD_STATUSES,
   NEEDS_UPDATE_LABEL,
 } from "@/lib/work-orders/simplified-status";
+import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
 import { getPartsRequestVisibilityFilter, canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { getTechnicianPickerOptions } from "@/lib/technicians/picker-options";
 import { AutoRefresh } from "@/components/auto-refresh";
@@ -260,9 +262,11 @@ export default async function PartsRequestsPage({
   const genPreviewId = single(params.genPreview)?.trim() ?? null;
   const validGenPreviewId = genPreviewId && UUID_RE.test(genPreviewId) ? genPreviewId : null;
   const genPreviewError = single(params.error)?.trim() ?? null;
-  // Set only by createGeneralInventoryRequestAction's success redirect.
-  const genPreviewJustSubmitted = single(params.submitted) === "1";
-  // Save & Receive on Add New Material: open the receipt at once.
+  // Set only by createGeneralInventoryRequestAction: "arrived" = started for
+  // one material, so ask whether it has arrived instead of showing the detail.
+  const submittedState = single(params.submitted);
+  const genPreviewJustSubmitted = submittedState === "1";
+  // Receive Materials was chosen: open the receipt at once.
   const genPreviewReceive = single(params.receive) === "1";
   // The new request for what is still to come, set by the receipt's redirect.
   const restId = single(params.rest)?.trim() ?? "";
@@ -486,6 +490,9 @@ export default async function PartsRequestsPage({
         })
       : null;
 
+  // Returned for correction / already in stock: no Receive Materials on those rows.
+  const requestFactsById = await getRequestFacts(prisma, pageJobIds);
+
   // ── Receive Materials guided popup data ───────────────────────────────────
   // Opens via ?sendPreview=<id> from the Action column's "Receive Materials"
   // button. Same permission check the action itself enforces
@@ -617,9 +624,11 @@ export default async function PartsRequestsPage({
     : null;
   const generalRequestDateLabel = formatDate(new Date());
   // ?material=<key>: the request opens with this material and its units
-  // selected (Add New Material → Save and receive materials).
+  // selected (Register & Material Request, Start Material Request).
   const presetMaterialKey = showGeneralFormData ? (single(params.material)?.trim() ?? "") : "";
   const presetMaterial = presetMaterialKey ? await getInventoryMaterialForRequest(context, presetMaterialKey) : null;
+  const presetProblem =
+    presetMaterialKey && !presetMaterial ? "The material could not be selected. It is not registered again: search for it by name below." : null;
 
   // ── General Inventory / Stock Request detail/receive popup data ──────────
   const genPreviewRequest = validGenPreviewId
@@ -907,6 +916,8 @@ export default async function PartsRequestsPage({
   const genPreviewCloseHref = listHref(listState);
   const genPreviewVerifications =
     genPreviewRequest && showGeneralPrices ? await getRequestPriceVerifications(prisma, genPreviewRequest.id) : null;
+  const genPreviewOriginalTotals =
+    genPreviewRequest && showGeneralPrices ? await getOriginalOrderTotals(prisma, genPreviewRequest) : null;
   const verificationOf = (item: { id: string; unit_price: unknown; authorized_unit_price: unknown }) => {
     const v = genPreviewVerifications?.get(item.id);
     return v && generalPriceState(item) === "verified" ? { by: v.by, atLabel: formatExactDateTime(v.at), original: v.original } : null;
@@ -931,6 +942,7 @@ export default async function PartsRequestsPage({
           unitPrice: showGeneralPrices && item.unit_price !== null ? Number(item.unit_price) : null,
           totalPrice: showGeneralPrices && item.total_price !== null ? Number(item.total_price) : null,
           orderTotal: showGeneralPrices ? requestOrderTotal(item) : null,
+          originalOrderTotal: genPreviewOriginalTotals?.get(item.id) ?? null,
           enteredUnitPrice: showGeneralPrices && item.entered_unit_price !== null ? Number(item.entered_unit_price) : null,
           priceBasis: showGeneralPrices && isPriceBasis(item.price_basis) ? item.price_basis : null,
           priceState: showGeneralPrices ? generalPriceState(item) : "none",
@@ -1240,6 +1252,7 @@ export default async function PartsRequestsPage({
                     const rowHelperClass =
                       listGroup === "Received" ? "text-green-700" : jobCardHelper.canReceive ? "text-blue-700" : "text-amber-700";
                     const receiptStatus = materialsReceiptStatus(request.status, woStatus, hasCorrection);
+                    const rowFacts = listGroup === "Received" ? undefined : requestFactsById.get(request.id);
                     const materialNames = request.parts_request_items.map((i) => i.description);
                     return (
                       <tr key={`j-${request.id}`} className="hover:bg-gray-50">
@@ -1294,7 +1307,11 @@ export default async function PartsRequestsPage({
                         <td className="px-2.5 py-1.5 text-xs text-[#111827]">
                           <p className="whitespace-nowrap">Requested <span className="font-semibold">{formatQty(totals.requested)}</span></p>
                           <p className="whitespace-nowrap">Received <span className="font-semibold">{formatQty(totals.issued)}</span></p>
-                          <p className={`font-semibold ${rowHelperClass}`}>{jobCardHelper.label}</p>
+                          <p className={`font-semibold ${rowFacts?.returned || rowFacts?.coveredByStock ? "text-amber-700" : rowHelperClass}`}>
+                            {rowFacts?.returned
+                              ? rowFacts.corrected ? "Corrected — Manager to approve" : "Returned for correction"
+                              : rowFacts?.coveredByStock ? "Already in stock — do not receive" : jobCardHelper.label}
+                          </p>
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-1.5">
                           <StatusBadge label={receiptStatus} tone={materialsReceiptStatusTone(receiptStatus)} />
@@ -1316,7 +1333,7 @@ export default async function PartsRequestsPage({
                             >
                               Open
                             </Link>
-                            {canReceive && jobCardHelper.canReceive ? (
+                            {canReceive && jobCardHelper.canReceive && !rowFacts?.returned && !rowFacts?.coveredByStock ? (
                               <Link
                                 href={sendPreviewHref(request.id, listState)}
                                 scroll={false}
@@ -1453,7 +1470,14 @@ export default async function PartsRequestsPage({
           Card-linked MaterialsRequestQuickView/StoreSendMaterialsPopup
           above — never touches parts_requests/work_orders. */}
       {validGenPreviewId && (
-        genPreviewQuickViewData ? (
+        genPreviewQuickViewData && submittedState === "arrived" && genPreviewQuickViewData.status === "Pending" && !genPreviewError ? (
+          <MaterialRequestSubmittedDialog
+            requestNumber={genPreviewQuickViewData.requestNumber ?? "Request"}
+            items={genPreviewQuickViewData.items.map((item) => ({ id: item.id, name: item.materialName, quantity: `${Number(item.quantityRequested.toFixed(3))} ${item.unit}` }))}
+            receiveHref={canReceiveGeneral ? `${genPreviewQuickViewData.viewHref}&receive=1` : null}
+            laterHref={genPreviewCloseHref}
+          />
+        ) : genPreviewQuickViewData ? (
           <GeneralInventoryRequestQuickView data={genPreviewQuickViewData} />
         ) : (
           <>
@@ -1538,7 +1562,7 @@ export default async function PartsRequestsPage({
       ────────────────────────────────────────────────────────────── */}
       {showNewRequest && (
         <LargeFormModal
-          size="wide"
+          size={effectiveNewRequestType === "job_card" ? "wide" : "table"}
           title="New Materials Request"
           subtitle={
             effectiveNewRequestType === "job_card"
@@ -1561,7 +1585,7 @@ export default async function PartsRequestsPage({
               requestedDateLabel={generalRequestDateLabel}
               canEnterPrices={canEditRequestPrices(context)}
               canRequestUnlinked={isManagerRole(context)}
-              errorMessage={newRequestError}
+              errorMessage={newRequestError ?? presetProblem}
               presetMaterial={presetMaterial}
               canReceive={canReceiveGeneral}
             />

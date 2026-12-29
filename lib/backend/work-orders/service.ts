@@ -1088,6 +1088,18 @@ export async function requestJobCardClosure(context: CurrentUserContext, workOrd
     if (existing.status === "Closed") {
       throw new AppError("This Job Card is already closed.", { code: "WORKFLOW_ERROR" });
     }
+    // Double click, retry or a second tab: the request already exists. No
+    // second approval row, history row or notification.
+    if (existing.status === CLOSURE_REQUESTED_STATUS) {
+      return {
+        workOrderId,
+        workOrderNumber: existing.work_order_number,
+        status: existing.status,
+        createdBy: existing.created_by,
+        workCompletedChange: null,
+        alreadyRequested: true
+      };
+    }
     if (!canTransition("work_order", existing.status, CLOSURE_REQUESTED_STATUS)) {
       throw new AppError(transitionError("work_order", existing.status, CLOSURE_REQUESTED_STATUS), { code: "WORKFLOW_ERROR" });
     }
@@ -1121,9 +1133,11 @@ export async function requestJobCardClosure(context: CurrentUserContext, workOrd
       workOrderNumber: row.work_order_number,
       status: row.status,
       createdBy: existing.created_by,
-      workCompletedChange
+      workCompletedChange,
+      alreadyRequested: false
     };
   });
+  if (result.alreadyRequested) return result;
 
   const recipients = await resolveRecipientsSafely("workOrder.notify.recipients", () =>
     withBackendTransaction(context.userId, (tx) =>

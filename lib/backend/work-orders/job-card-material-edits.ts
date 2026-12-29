@@ -4,7 +4,9 @@ import type { CurrentUserContext } from "@/lib/auth/context";
 import { saveDefaultsFromJobCard } from "@/lib/backend/material-prices/default-prices";
 import { decideLinePrices, defaultRequests } from "@/lib/backend/material-prices/job-card-prices";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
-import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
+import { getActiveRequest, getReturnedRequests } from "@/lib/backend/parts-requests/correction";
+import { lockPartsRequestForUpdate } from "@/lib/backend/parts-requests/repository";
+import { askManagerToReturn } from "@/lib/parts-requests/request-correction";
 import { parseExpectedDefault } from "@/lib/store/default-price";
 import { getMaterialUnitSetupByKey, getOfflineInventoryMaterialByKey, resolveMaterialMatchByKey } from "@/lib/store/offline-inventory-data";
 import { RequiredPartRowError } from "@/lib/work-orders/job-card-form";
@@ -98,18 +100,18 @@ export async function applyInventoryLineEdits(
   const none = { ok: true as const, changed: false, audit: { added: [], updated: [], removed: [] } };
   if (!parsed.posted) return none;
 
-  const [lines, fulfillment, openRequest] = await Promise.all([
+  // The request row is locked before the Job Card row is written (receiving
+  // takes them in the same order).
+  const openRequest = await getActiveRequest(tx, workOrderId);
+  if (openRequest) await lockPartsRequestForUpdate(tx, openRequest.id);
+  const requestReturned = openRequest !== null && (await getReturnedRequests(tx, [openRequest.id])).has(openRequest.id);
+  const [lines, fulfillment] = await Promise.all([
     tx.workOrderRequiredPart.findMany({
       where: { work_order_id: workOrderId, entry_type: { not: MANUAL_ENTRY_TYPE } },
       orderBy: [{ created_at: "asc" }, { id: "asc" }],
       select: { id: true, description: true, unit_of_measure: true, quantity_required: true, notes: true, estimated_unit_cost: true, inventory_material_key: true },
     }),
     getMaterialFulfillmentForWorkOrder(tx, workOrderId),
-    tx.parts_requests.findFirst({
-      where: { work_order_id: workOrderId, status: { in: [...ACTIVE_MATERIALS_REQUEST_STATUSES] } },
-      orderBy: { created_at: "desc" },
-      select: { parts_request_number: true },
-    }),
   ]);
   const issuedById = new Map(fulfillment.map((f) => [f.id, f.issued_qty]));
   const existing: ExistingInventoryLine[] = lines.map((l) => ({
@@ -132,7 +134,10 @@ export async function applyInventoryLineEdits(
     parsed.rows.map((r) => ({ materialKey: r.id ? savedLine.get(r.id)?.materialKey ?? null : r.materialKey, saved: r.id ? savedLine.get(r.id)?.estimatedUnitCost ?? null : undefined, posted: r.price }))
   );
   const rows = parsed.rows.map((r, i) => ({ ...r, price: r.id && r.price === undefined ? undefined : prices[i] }));
-  const result = planInventoryLineEdits(existing, rows, { openRequestNumber: openRequest ? openRequest.parts_request_number ?? "" : null });
+  const result = planInventoryLineEdits(existing, rows, {
+    openRequestNumber: openRequest && !requestReturned ? openRequest.parts_request_number ?? "" : null,
+    openRequestHelp: openRequest ? askManagerToReturn(openRequest.parts_request_number, openRequest.status) : undefined,
+  });
   if (!result.ok) return result;
   const { plan } = result;
   const materialKeyOf = new Map(existing.map((e) => [e.id, e.materialKey]));

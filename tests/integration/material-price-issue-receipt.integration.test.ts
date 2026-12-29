@@ -274,12 +274,13 @@ describe("Price rights: issue, standalone request, receiving (disposable DB)", (
     const name = await material(1);
     const form = (price: string) => {
       const f = new FormData();
-      for (const [k, v] of Object.entries({ purpose: RUN, material_name_0: name, material_key_0: keyOf(name), quantity_0: "1", unit_0: "Nos", purchase_unit_0: "Nos", unit_price_0: price, price_basis_0: "purchase_unit" })) f.set(k, v);
+      for (const [k, v] of Object.entries({ submission_id: randomUUID(), purpose: RUN, material_name_0: name, material_key_0: keyOf(name), quantity_0: "1", unit_0: "Nos", purchase_unit_0: "Nos", unit_price_0: price, price_basis_0: "purchase_unit" })) f.set(k, v);
       return f;
     };
-    assert.deepEqual(await generalActions.createGeneralInventoryRequestAction(form("8.888")), { error: CHANGED });
+    assert.deepEqual(await generalActions.createGeneralInventoryRequestAction(form("8.888")), { ok: false, error: CHANGED, pricesRefused: true });
     await set(DE, "request", true);
-    await assert.rejects(generalActions.createGeneralInventoryRequestAction(form("abc")), (e: { digest?: string }) => String(e.digest).includes("error="));
+    const bad = await generalActions.createGeneralInventoryRequestAction(form("abc"));
+    assert.ok(!bad.ok && !bad.pricesRefused && bad.error);
     assert.equal(await prisma.general_inventory_requests.count({ where: { purpose: RUN, items: { some: { material_name: name } } } }), 0);
   });
 

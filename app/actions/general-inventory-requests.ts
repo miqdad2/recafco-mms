@@ -20,6 +20,7 @@ import {
 import { CUSTOM_UNIT_VALUE } from "@/components/store/general-inventory-units";
 import { PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
+import { isSubmissionId } from "@/lib/work-orders/job-card-create-result";
 import { safeErrorMessage } from "@/lib/errors/error-handler";
 import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
 
@@ -74,6 +75,8 @@ function parseGeneralItems(formData: FormData) {
         // Not a number = a validation error, never a price dropped quietly.
         unitPrice: field(formData, "unit_price", index) === "" ? undefined : Number(field(formData, "unit_price", index)),
         priceBasis: priceBasis || undefined,
+        printedTotal: field(formData, "printed_total", index) === "" ? undefined : Number(field(formData, "printed_total", index)),
+        amountChoice: field(formData, "amount_choice", index) || undefined,
         // Manager / Super Admin "request without an Inventory link".
         unlinkedOverride: formData.get(`unlinked_override_${index}`) === "1",
         supplier: field(formData, "supplier", index) || undefined,
@@ -99,12 +102,17 @@ export async function searchInventoryMaterialsForRequestAction(
   }
 }
 
-/** Redirects, except when the price right was switched off: the form then stays open with its entries. */
-export async function createGeneralInventoryRequestAction(formData: FormData): Promise<{ error: string }> {
+export type CreateGeneralInventoryRequestResult =
+  | { ok: true; href: string }
+  // pricesRefused: the price right was switched off while the form was open.
+  | { ok: false; error: string; pricesRefused?: boolean };
+
+/** Nothing is redirected here, so a refused save keeps the form and its entries. */
+export async function createGeneralInventoryRequestAction(formData: FormData): Promise<CreateGeneralInventoryRequestResult> {
   const context = await requireUser();
-  // Opened from Add New Material: keep that material selected after an error.
-  const presetKey = String(formData.get("preset_material_key") ?? "").trim();
-  const formHref = `/store/parts-requests?newRequest=1&type=general${presetKey ? `&material=${encodeURIComponent(presetKey)}` : ""}`;
+  // The same save sent again returns the request that was saved the first time.
+  const submissionId = String(formData.get("submission_id") ?? "");
+  if (!isSubmissionId(submissionId)) return { ok: false, error: "This form is out of date. Refresh the page and try again." };
 
   const parsed = createGeneralInventoryRequestSchema.safeParse({
     purpose: String(formData.get("purpose") ?? ""),
@@ -115,29 +123,25 @@ export async function createGeneralInventoryRequestAction(formData: FormData): P
   });
 
   if (!parsed.success) {
-    const message = parsed.error.issues[0]?.message ?? "Please check the form and try again.";
-    redirect(`${formHref}&error=${encodeURIComponent(message)}`);
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "Please check the form and try again." };
   }
 
-  let targetPath = formHref;
   try {
-    const result = await createGeneralInventoryRequest(context, parsed.data);
+    const result = await createGeneralInventoryRequest(context, parsed.data, { submissionId });
     revalidatePath("/store/parts-requests");
     revalidatePath("/dashboard");
-    // Opens straight into the new request's detail view as confirmation —
-    // it already shows the generated request number and full item list.
-    // submitted=1 makes that view show its one-time "request submitted"
-    // state with next-action buttons; any later open of the same request
-    // (list link, receive error redirect) has no such flag.
-    targetPath = `/store/parts-requests?genPreview=${result.id}&submitted=1`;
+    // submitted=1 opens the saved request with its one-time "request
+    // submitted" state. A request started for one material (Add New Material)
+    // instead asks whether it has arrived: submitted=arrived.
+    const started = String(formData.get("preset_material_key") ?? "").trim() !== "";
+    return { ok: true, href: `/store/parts-requests?genPreview=${result.id}&submitted=${started ? "arrived" : "1"}` };
   } catch (error) {
-    if (error instanceof PricePermissionChangedError) return { error: error.message };
+    if (error instanceof PricePermissionChangedError) return { ok: false, error: error.message, pricesRefused: true };
     await logSystemError(errorToLogInput(error, "general-inventory-requests.createGeneralInventoryRequestAction", context.userId, {
       entityType: "general_inventory_request"
     }));
-    redirect(`${formHref}&error=${encodeURIComponent(safeErrorMessage(error))}`);
+    return { ok: false, error: safeErrorMessage(error) };
   }
-  redirect(targetPath);
 }
 
 const receiveItemSchema = z.object({
@@ -150,7 +154,7 @@ const receiveItemSchema = z.object({
 
 const MAX_RECEIVE_ROWS = 20;
 
-/** Same rule as above: a refused price keeps the receive form and its quantities. */
+/** Redirects, except for a refused price: the receive form then keeps its quantities. */
 export async function receiveGeneralInventoryRequestAction(formData: FormData): Promise<{ error: string }> {
   const context = await requireUser();
   const requestId = String(formData.get("request_id") ?? "");

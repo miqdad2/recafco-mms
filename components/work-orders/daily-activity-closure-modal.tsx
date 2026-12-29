@@ -310,7 +310,7 @@ export function DailyActivityClosureModal({
             className="flex flex-1 items-center justify-center gap-2 rounded-md bg-[#ED1C24] py-2.5 text-sm font-bold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {isSubmitting ? "Requesting…" : rows.length && !batch ? "Upload files before closure" : "Request Closure"}
+            {isSubmitting ? "Requesting…" : rows.length && !batch ? "Upload files before closure" : card.closureReturn ? "Submit for Closure Again" : "Request Closure"}
           </button>
           <button
             type="button"

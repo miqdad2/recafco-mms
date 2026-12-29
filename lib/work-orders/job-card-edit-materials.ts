@@ -11,8 +11,10 @@
 //     what was issued; the line cannot be removed. Stock that was issued is
 //     never returned or re-moved from here.
 //   * While a Materials Request is open for the Job Card, the list itself
-//     (add / remove / quantity) is changed on the Materials Request, because
-//     its items are a separate copy; price and notes stay editable here.
+//     (add / remove / quantity) is locked, because its items are a separate
+//     copy; price and notes stay editable here. Once the Manager returned the
+//     request for correction (nothing received or issued), the list opens
+//     again and the request follows it (syncReturnedRequestInTx).
 // The quantity is always in the material's Stock Unit; a changed or new
 // quantity must be a whole number greater than 0 (the existing Job Card rule).
 
@@ -58,11 +60,12 @@ const fmt = (n: number) => String(Math.round(n * 1000) / 1000);
 export function planInventoryLineEdits(
   existing: ExistingInventoryLine[],
   posted: PostedInventoryLine[],
-  opts: { openRequestNumber: string | null }
+  // openRequestHelp: what the user can do about the lock (askManagerToReturn).
+  opts: { openRequestNumber: string | null; openRequestHelp?: string }
 ): InventoryEditResult {
   const byId = new Map(existing.map((e) => [e.id, e]));
   const lockedByRequest = (what: string) =>
-    `Materials Request ${opts.openRequestNumber ?? ""} is open for this Job Card, so ${what} must be changed on the Materials Request. Prices and notes can still be changed here.`.replace("  ", " ");
+    `Materials Request ${opts.openRequestNumber ?? ""} is open for this Job Card, so ${what} is not possible yet. ${opts.openRequestHelp ?? "Ask your Manager."} Prices and notes can still be changed here.`.replace("  ", " ");
 
   for (const p of posted) {
     if (p.id && !byId.has(p.id)) return { ok: false, stale: true, problem: "This Job Card's materials changed since you opened it. Reload the page and try again." };

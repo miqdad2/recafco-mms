@@ -1,6 +1,7 @@
 import { requirePermission } from "@/lib/auth/context";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
+import { MaterialRegisteredDialog } from "@/components/store/material-step-dialogs";
 import { StoreBalanceView } from "@/components/store/store-balance-view";
 import { prisma } from "@/lib/db/prisma";
 import { canStartMaterialReceipt } from "@/lib/backend/general-inventory-requests/service";
@@ -62,6 +63,9 @@ export default async function StoreBalancePage({
     presetWorkOrder && !workOrdersRaw.some((wo) => wo.id === presetWorkOrder.id)
       ? [presetWorkOrder, ...workOrdersRaw]
       : workOrdersRaw;
+
+  // ?registered=<key>: just registered with Register Only.
+  const registered = canManage && sp.registered ? balanceItems.find((item) => item.key === sp.registered) : undefined;
 
   // Inventory Dashboard Spending and Simple Low Stock Rules Unit 10G.63,
   // Task 4/5/6/7 — depends on balanceItems (for the category stock-value
@@ -159,6 +163,14 @@ export default async function StoreBalancePage({
         issueMaterialKey={issueMaterialKey}
         issueWorkOrderId={issueWorkOrderId}
       />
+      {registered && (
+        <MaterialRegisteredDialog
+          name={registered.display_name}
+          balance={String(Number(registered.balance.toFixed(3)))}
+          unit={registered.unit}
+          requestHref={canStartMaterialReceipt(context) ? `/store/parts-requests?newRequest=1&type=general&material=${encodeURIComponent(registered.key)}` : null}
+        />
+      )}
     </>
   );
 }

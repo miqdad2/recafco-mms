@@ -44,6 +44,15 @@ describe("Purchase cost", () => {
     assert.equal(cost({ quantity: "2", unitPrice: "45", conversion: "200" }).unitCost, 0.225);
   });
 
+  it("a price per stock unit: the total covers every stock unit, and either amount gives a cost per stock unit", () => {
+    const coolant = { quantity: "3", unitPrice: "1.154", printedTotal: "720", conversion: "208", priceBasis: "stock_unit" as const };
+    const open = resolvePurchaseCost(figures(coolant));
+    assert.ok(!open.ok);
+    assert.deepEqual(open.amounts, { calculated: 720.096, printed: 720 });
+    assert.deepEqual([cost({ ...coolant, choice: "printed" }).confirmedTotal, cost({ ...coolant, choice: "printed" }).unitCost], [720, 1.153846]);
+    assert.deepEqual([cost({ ...coolant, choice: "calculated" }).confirmedTotal, cost({ ...coolant, choice: "calculated" }).unitCost], [720.096, 1.154]);
+  });
+
   it("decimals are exact, where floating point is not", () => {
     assert.equal(exactLineTotal(1.005, 1), 1.005);
     assert.equal(exactLineTotal(0.5, 1.001), 0.501, "0.5005 rounds half up");

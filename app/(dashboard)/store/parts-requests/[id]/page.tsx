@@ -20,6 +20,7 @@ import { PageBreadcrumb } from "@/components/ui/page-breadcrumb";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { requirePermission } from "@/lib/auth/context";
+import { requestNamesInventoryItems } from "@/lib/backend/parts-requests/receive-target";
 import { prisma } from "@/lib/db/prisma";
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { canViewEntityFile } from "@/lib/security/file-access";
@@ -36,6 +37,12 @@ import {
   NEEDS_UPDATE_TONE,
 } from "@/lib/work-orders/simplified-status";
 import { canReceiveIssueMaterials, getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
+import { getRequestFacts, getReturnBlockedReason } from "@/lib/backend/parts-requests/correction-state";
+import { openRequestMessage, openRequestStep, REQUEST_CORRECTED_ACTION, REQUEST_RETURNED_ACTION } from "@/lib/parts-requests/request-correction";
+import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
+import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
+import { ReturnRequestButton } from "@/components/work-orders/return-request-button";
+import { requestStockNote } from "@/components/work-orders/request-stock-note";
 import { PARTS_REQUEST_ATTACHMENT_CATEGORIES } from "@/lib/files/attachment-constants";
 import { AutoRefresh } from "@/components/auto-refresh";
 import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
@@ -75,6 +82,16 @@ function metaGet(metadata: unknown, key: string): string | undefined {
   return undefined;
 }
 
+// "Oil (4 PCS), Filter (1 PCS)" from the item snapshot kept in the history row.
+function itemsText(metadata: unknown, key: string): string {
+  const rows = metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>)[key] : null;
+  if (!Array.isArray(rows) || rows.length === 0) return "no items";
+  return rows
+    .map((r) => r as { description?: string; quantity?: number; unit?: string | null })
+    .map((r) => `${r.description ?? "material"} (${r.quantity ?? "?"} ${r.unit ?? ""})`.replace(" )", ")"))
+    .join(", ");
+}
+
 // Maps a parts_request-scoped audit_logs row to a clean timeline entry.
 // parts_request.issue is intentionally skipped — the linked Offline Inventory
 // movement(s) already show that action with the exact material/quantity (same
@@ -90,6 +107,18 @@ function materialsRequestAuditEntry(
         id: `audit-${log.id}`, at: log.created_at, title: "Materials Request approved",
         detail: metaGet(log.metadata, "comments") ?? "Approved for Store issue.",
         actor, tone: "green", label: "Materials",
+      };
+    case REQUEST_RETURNED_ACTION:
+      return {
+        id: `audit-${log.id}`, at: log.created_at, title: "Returned for correction",
+        detail: `${metaGet(log.metadata, "reason") ?? ""} Before: ${itemsText(log.metadata, "items")}`.trim(),
+        actor, tone: "red", label: "Materials",
+      };
+    case REQUEST_CORRECTED_ACTION:
+      return {
+        id: `audit-${log.id}`, at: log.created_at, title: "Request corrected from the Job Card",
+        detail: `${itemsText(log.metadata, "before")} → ${itemsText(log.metadata, "after")}`,
+        actor, tone: "blue", label: "Materials",
       };
     case "parts_request.waiting_stock":
       return {
@@ -281,6 +310,23 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
 
   const canApprove = context.role?.slug === "super_admin" || context.permissions.includes("parts_requests.approve");
   const canReceive = canReceiveIssueMaterials(context);
+  // A request that names Inventory items is received line by line only.
+  const linkedToInventory = await requestNamesInventoryItems(prisma, request.work_order_id, rawItems);
+  // Return Request for Correction: state, stock on hand, and whether it is still possible.
+  const facts = (await getRequestFacts(prisma, [request.id])).get(request.id) ?? null;
+  const returned = facts?.returned ?? null;
+  const jobCardCanChange = jobCard !== null && isJobCardEditable(jobCard.status);
+  const returnBlocked = canApprove && jobCardCanChange && !returned && request.status !== "Issued" ? await getReturnBlockedReason(prisma, request.id) : null;
+  const canReturn = canApprove && jobCardCanChange && !returned && request.status !== "Issued" && returnBlocked === null;
+  const jobCardLines = facts?.coveredByStock && jobCard ? await getMaterialFulfillmentForWorkOrder(prisma, jobCard.id) : [];
+  const step = facts && request.status !== "Issued"
+    ? openRequestStep({
+        ...facts,
+        returned: returned !== null,
+        jobCardLinesOpen: jobCardLines.some((f) => f.remaining_qty > 1e-9),
+        jobCardStockOnHand: jobCardLines.some((f) => f.remaining_qty > 1e-9 && f.available_now > 1e-9),
+      })
+    : null;
   const jobCardHasPendingCorrection = jobCard
     ? (await getPendingCorrectionWorkOrderIds([jobCard.id])).has(jobCard.id)
     : false;
@@ -361,6 +407,17 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
     auditLogs,
     offlineMovements,
     actorName
+  );
+
+  const receivePanel = (
+    <StoreIssuePanel
+      requestId={request.id}
+      status={request.status}
+      jobCardStatus={jobCard?.status ?? null}
+      jobCardHasPendingCorrection={jobCardHasPendingCorrection}
+      items={items ?? []}
+      context={context}
+    />
   );
 
   return (
@@ -494,6 +551,50 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
 
         {/* ── Action panels ────────────────────────────────────────── */}
         <section className="space-y-5">
+          {facts && step && step !== "receive" && jobCard ? (
+            <section className="rounded-md border border-amber-300 bg-amber-50 p-5 shadow-sm">
+              <h2 className="text-lg font-bold text-[#92400E]">
+                {step === "correct" ? "Returned for correction" : step === "approve" ? "Corrected — needs approval" : "Material is already in stock"}
+              </h2>
+              <p className="mt-1 text-sm font-semibold text-[#111827]">{openRequestMessage(step, facts.number, facts.status, canApprove)}</p>
+              {returned?.reason ? <p className="mt-1 text-sm text-[#374151]">Manager&apos;s note: {returned.reason}</p> : null}
+              {step === "process" || step === "return" ? (
+                <p className="mt-1 text-sm text-[#374151]">Do not receive it again: receiving would add stock that did not arrive.</p>
+              ) : null}
+              <ul className="mt-2 space-y-1 text-sm text-[#374151]">
+                {facts.items.map((i) => (
+                  <li key={i.id}>
+                    {i.description} — {i.quantity} {i.unit}
+                    {requestStockNote(i) ? <span className="block text-xs text-[#92400E]">{requestStockNote(i)}</span> : null}
+                  </li>
+                ))}
+              </ul>
+              {step === "correct" && context.permissions.includes("work_orders.manage") && jobCardCanChange ? (
+                <Link
+                  href={`/maintenance/work-orders/${jobCard.id}/edit?tab=materials`}
+                  className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-md bg-[#ED1C24] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#c8181e]"
+                >
+                  Correct Job Card <ArrowRight className="h-4 w-4" aria-hidden />
+                </Link>
+              ) : null}
+            </section>
+          ) : null}
+          {canReturn && facts ? (
+            <section className="rounded-md border border-[#E5E7EB] bg-white p-5 shadow-sm">
+              <h2 className="text-lg font-bold">Request made by mistake?</h2>
+              <p className="mb-3 mt-1 text-sm text-[#4B5563]">
+                Nothing was received or issued yet. You can return it so Data Entry corrects the material on the same Job Card. The request number and history are kept.
+              </p>
+              <ReturnRequestButton
+                requestId={request.id}
+                requestNumber={request.parts_request_number}
+                jobCardNumber={jobCard?.work_order_number ?? null}
+                items={facts.items.map((i) => ({ description: i.description, quantity: i.quantity, unit: i.unit, stockNote: requestStockNote(i) }))}
+              />
+            </section>
+          ) : returnBlocked ? (
+            <p className="rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-4 py-3 text-sm text-[#4B5563]">{returnBlocked}</p>
+          ) : null}
           {/* Simplified Workflow UI Consistency Cleanup Task 4: no standalone
               "Materials Request approval" step while the linked Job Card
               isn't Open yet — the Materials Request is approved together
@@ -503,7 +604,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               still appears is materials requested/added AFTER the Job Card
               was already Open (Case C — a second Materials Request on an
               already-open Job Card). */}
-          {canApprove && request.status === "Requested" && jobCard ? (
+          {canApprove && request.status === "Requested" && jobCard && step !== "correct" ? (
             jobCard.status === "Created" ? (
               <section className="rounded-md border border-amber-200 bg-amber-50 p-5 shadow-sm">
                 <h2 className="text-lg font-bold text-amber-900">Waiting for Job Card to be opened</h2>
@@ -538,12 +639,13 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               <section className="rounded-md border border-[#E5E7EB] bg-white p-5 shadow-sm">
                 <h2 className="text-lg font-bold">Approve Materials Request</h2>
                 <p className="mt-1 text-sm text-[#4B5563]">
-                  {jobCard.work_order_number ?? "This Job Card"} is already open — approve these additional materials to make them ready to receive.
+                  {jobCard.work_order_number ?? "This Job Card"} is already open. {returned ? "Check the corrected materials below, then approve the request again." : "Approve these additional materials to make them ready to receive."}
                 </p>
                 <div className="mt-4 grid gap-3">
                   <AttachmentDecision parent={request.id}>
                   <form action={approvePartsRequestAction} className="space-y-2">
                     <input type="hidden" name="parts_request_id" value={request.id} />
+                    <input type="hidden" name="expected_version" value={facts?.version ?? ""} />
                     <textarea className="focus-ring min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2" name="comments" placeholder="Approval comments" />
                     <Button type="submit" className="w-full">Approve</Button>
                   </form>
@@ -557,7 +659,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               "Receive Materials" panel below for the active workflow (Data
               Entry/Manager/Super Admin); kept available to Store Keeper only
               so a legacy free-text log capability isn't deleted outright. */}
-          {canReceive && isOpen && context.role?.slug === "store_keeper" && (
+          {canReceive && isOpen && !returned && context.role?.slug === "store_keeper" && !linkedToInventory && (
             <section className="rounded-md border border-[#E5E7EB] bg-white p-5 shadow-sm">
               <h2 className="text-lg font-bold">Receive Material</h2>
               <p className="mt-1 text-sm text-[#4B5563]">Record materials received against this request.</p>
@@ -586,12 +688,12 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Unit</label>
+                    <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Unit *</label>
                     <input
                       className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
                       name="unit"
-                      defaultValue="PCS"
-                      placeholder="PCS"
+                      required
+                      placeholder="e.g. Nos, PCS, LITER"
                     />
                   </div>
                 </div>
@@ -630,6 +732,8 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               Receive Materials panel below, sharing the exact same 3-value
               status mapping as the badge/KPI/quick-view surfaces. */}
           {(() => {
+            // The box above already says what to do; "waiting to be received" would be wrong.
+            if (step && step !== "receive") return null;
             const receipt = materialsReceiptStatus(request.status, jobCard?.status ?? null, jobCardHasPendingCorrection);
             if (receipt === "Completed") {
               return (
@@ -655,14 +759,16 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
           {/* Receive Materials panel — per-item receive against the approved
               Materials Request; creates the Offline Inventory Control
               movement and marks the request Received once fully received. */}
-          <StoreIssuePanel
-            requestId={request.id}
-            status={request.status}
-            jobCardStatus={jobCard?.status ?? null}
-            jobCardHasPendingCorrection={jobCardHasPendingCorrection}
-            items={items ?? []}
-            context={context}
-          />
+          {returned ? null : step === "process" || step === "return" ? (
+            // Stock on hand is issued, not received. A real new delivery can
+            // still be recorded, but only on purpose.
+            <details className="rounded-md border border-[#E5E7EB] bg-white p-4 text-sm">
+              <summary className="focus-ring min-h-11 cursor-pointer py-2 font-semibold text-[#4B5563]">A new delivery really arrived for this request</summary>
+              <div className="mt-3">{receivePanel}</div>
+            </details>
+          ) : (
+            receivePanel
+          )}
         </section>
 
         {/* ── Items table ──────────────────────────────────────────── */}

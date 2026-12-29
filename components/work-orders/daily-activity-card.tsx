@@ -89,6 +89,8 @@ export type DailyActivityCardData = {
   closureReasons: string[];
   materialAlert: string | null;
   materialsActionLabel: string;
+  /** What the open Materials Request needs when it is not simply "process" or "receive" (returned, corrected, or a mistake). */
+  requestNote: string | null;
   materialsActionHref: string;
   // Unified Material Processing Flow Unit 10G.23 (replaces Unit 10D's
   // separate issue/receive modal-action split): true when the primary
@@ -547,7 +549,7 @@ function computeGuidance(
     return { message: "Job Card closed.", button: null, urgent: false };
   }
   if (materials.state === "pending") {
-    return { message: "Materials are pending. Process remaining materials before closure.", button: "materials", urgent: true };
+    return { message: card.requestNote ?? "Materials are pending. Process remaining materials before closure.", button: "materials", urgent: true };
   }
   if (workers.working > 0) {
     return { message: "Worker is currently working. Finish work before requesting closure.", button: "workers", urgent: false };
@@ -577,7 +579,7 @@ function computeGuidance(
     };
   }
   if (card.closureChip.label === "Ready") {
-    return { message: "Ready for closure. Submit to Manager for approval.", button: "closure", urgent: false };
+    return { message: card.closureReturn ? "The corrections are complete. Submit this Job Card for closure again." : "Ready for closure. Submit to Manager for approval.", button: "closure", urgent: false };
   }
   return { message: "Review the Job Card details before requesting closure.", button: null, urgent: false };
 }
@@ -706,6 +708,14 @@ export function DailyActivitySelectedPanel({
             {formatKuwaitDateTime(card.closureReturn.at)}
           </p>
           {card.closureReturn.remarks ? <p className="mt-0.5 whitespace-pre-line">{card.closureReturn.remarks}</p> : null}
+          {card.canEditJobCard ? (
+            <Link
+              href={`${detailHref}/edit?from=daily-activity${missingMaterials || card.requestNote ? "&tab=materials" : ""}`}
+              className="mt-2 inline-flex min-h-11 items-center gap-1 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white hover:bg-[#c8181e]"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Correct Job Card
+            </Link>
+          ) : null}
         </div>
       ) : null}
       {card.timeSummary && card.timeSummary.pendingManualEntries + card.timeSummary.pendingCorrections > 0 ? (
@@ -791,7 +801,7 @@ export function DailyActivitySelectedPanel({
             // permission — same gate/action the Closure mini-section below
             // already uses.
             <button type="button" onClick={onRequestClosure} className={guidanceBtnClass}>
-              Request Closure
+              {card.closureReturn ? "Submit for Closure Again" : "Request Closure"}
             </button>
           ) : null}
           {card.showReviewClosure ? (
@@ -1024,7 +1034,7 @@ export function DailyActivitySelectedPanel({
               onClick={onRequestClosure}
               className="inline-flex min-h-7 items-center rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#111827] transition hover:bg-gray-50"
             >
-              Request Closure
+              {card.closureReturn ? "Submit for Closure Again" : "Request Closure"}
             </button>
           </div>
         ) : null}

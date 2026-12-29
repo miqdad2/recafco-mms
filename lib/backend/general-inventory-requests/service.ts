@@ -9,14 +9,14 @@ import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { assertActiveUser } from "@/lib/backend/security/guards";
 import { AppError } from "@/lib/errors/app-error";
-import { resolvePurchaseCost, type PurchaseCost } from "@/lib/materials/purchase-cost";
+import { exactLineTotal, resolvePurchaseCost, type PurchaseCost } from "@/lib/materials/purchase-cost";
 import { resolveReceiptCost, type ReceiptAmountChoice } from "@/lib/materials/receipt-amount";
 import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { lockGeneralInventoryRequest } from "@/lib/backend/general-inventory-requests/price-verification";
 import { decideReceiptPrice, requestPriceState, VERIFY_PRICE_FIRST_MESSAGE } from "@/lib/materials/receipt-price";
 import { canConfirmReceiptAmounts, canEnterMaterialRequestPrice, isManagerRole } from "@/lib/security/permissions";
 import { samePrice } from "@/lib/store/default-price";
-import { pricePerPurchaseUnit } from "@/lib/materials/request-pricing";
+import { pricePerPurchaseUnit, type PriceBasis } from "@/lib/materials/request-pricing";
 import {
   buildBalanceKey,
   canManageOfflineInventory,
@@ -66,9 +66,9 @@ const generalRequestItemSchema = z
     conversionQuantity: z.number().positive("Enter how many stock units are inside 1 purchase unit.").optional(),
     unitPrice: z.number().min(0, "Estimated unit price must be 0 or greater.").optional(),
     priceBasis: z.enum(["purchase_unit", "stock_unit"]).optional(),
-    // The total printed on the purchase document (per purchase unit prices
-    // only) and which amount is right when it differs from quantity × price.
-    printedTotal: z.number().positive("Total amount must be greater than 0.").optional(),
+    // The total printed on the purchase document and which amount is right
+    // when it differs from quantity × price.
+    printedTotal: z.number("Total for this item on the PO must be a number in KWD.").positive("Total for this item on the PO must be greater than 0.").optional(),
     amountChoice: z.enum(["printed", "calculated"]).optional(),
     supplier: z.string().trim().optional(),
     remarks: z.string().trim().optional(),
@@ -356,8 +356,8 @@ export async function createGeneralInventoryRequest(
         quantity_requested: quantity,
         unit: unitsDiffer ? purchaseUnit : stockUnit,
         unit_price: order ? order.unitPrice : priced ? pricePerPurchaseUnit(item.unitPrice!, basis!, conversion ?? 1) : null,
-        entered_unit_price: order ? order.unitPrice : priced ? item.unitPrice! : null,
-        price_basis: order ? "purchase_unit" : basis,
+        entered_unit_price: order ? order.enteredPrice : priced ? item.unitPrice! : null,
+        price_basis: order ? (basis ?? "purchase_unit") : basis,
         printed_total: order?.printedTotal ?? null,
         amount_choice: order?.choice ?? null,
         supplier: item.supplier || null,
@@ -441,19 +441,54 @@ function orderFigures(
   item: { materialName: string; unitPrice?: number; printedTotal?: number; amountChoice?: "printed" | "calculated" },
   quantity: number,
   conversion: number | null,
-  basis: string | null
-): { unitPrice: number; printedTotal: number; choice: "printed" | "calculated" } {
-  if (basis === "stock_unit") throw new AppError(`${item.materialName}: enter the unit price per purchase unit to use a total amount.`, { code: "BAD_REQUEST" });
+  basis: PriceBasis | null
+): { unitPrice: number; enteredPrice: number; printedTotal: number; choice: "printed" | "calculated" } {
   const figures = resolvePurchaseCost({
     quantity: String(quantity),
     unitPrice: item.unitPrice === undefined ? "" : String(item.unitPrice),
     printedTotal: String(item.printedTotal),
     choice: item.amountChoice ?? null,
-    conversion: conversion === null ? "" : String(conversion)
+    conversion: conversion === null ? "" : String(conversion),
+    priceBasis: basis ?? undefined
   });
   if (!figures.ok) throw new AppError(`${item.materialName}: ${figures.error}`, { code: "BAD_REQUEST" });
   const { unitPrice, printedTotal, choice } = figures.cost;
-  return { unitPrice: unitPrice ?? Math.round((printedTotal! / quantity) * 1000) / 1000, printedTotal: printedTotal!, choice: choice! };
+  const enteredPrice = unitPrice ?? Math.round((printedTotal! / quantity) * 1000) / 1000;
+  return { unitPrice: pricePerPurchaseUnit(enteredPrice, basis ?? "purchase_unit", conversion ?? 1), enteredPrice, printedTotal: printedTotal!, choice: choice! };
+}
+
+const REMAINING_REQUESTED_ACTION = "general_inventory_request.remaining_requested";
+const REMAINING_REMARK = "Remaining delivery of ";
+
+/**
+ * For a request that holds the rest of a partly received order: the total of
+ * the whole first order, per line, so that it is never charged again on a
+ * later delivery. Empty for any other request.
+ */
+export async function getOriginalOrderTotals(
+  db: Pick<BackendTransaction, "audit_logs" | "general_inventory_requests">,
+  request: { id: string; remarks: string | null; items: Array<{ id: string; material_name: string; unit: string; inventory_material_key: string | null }> }
+): Promise<Map<string, number>> {
+  const totals = new Map<string, number>();
+  if (!request.remarks?.startsWith(REMAINING_REMARK)) return totals;
+  let id = request.id;
+  // Each partial delivery adds one step back to the first order.
+  for (let step = 0; step < 30; step++) {
+    const link = await db.audit_logs.findFirst({
+      where: { action: REMAINING_REQUESTED_ACTION, metadata: { path: ["follow_up_request_id"], equals: id } },
+      select: { entity_id: true }
+    });
+    if (!link?.entity_id) break;
+    const earlier = await db.general_inventory_requests.findUnique({ where: { id: link.entity_id }, include: { items: true } });
+    if (!earlier) break;
+    for (const item of request.items) {
+      const same = earlier.items.filter((i) => i.material_name === item.material_name && i.unit === item.unit && i.inventory_material_key === item.inventory_material_key);
+      if (same.length !== 1 || same[0].unit_price === null) continue;
+      totals.set(item.id, requestOrderTotal(same[0]) ?? exactLineTotal(Number(same[0].quantity_requested), Number(same[0].unit_price)));
+    }
+    id = earlier.id;
+  }
+  return totals;
 }
 
 export async function receiveGeneralInventoryRequest(
@@ -514,6 +549,7 @@ export async function receiveGeneralInventoryRequest(
       canConfirmReceiptAmounts(context) &&
       ((await hasPriceRightNow(tx, context, "request")) || (await hasPriceRightNow(tx, context, "receipt")));
     if (hasPostedAmount && !mayConfirmAmounts) throw new PricePermissionChangedError();
+    const originalTotals = hasPostedAmount ? await getOriginalOrderTotals(tx, request) : null;
     const now = new Date();
     const remaining: Array<{ item: (typeof request.items)[number]; quantity: number; amount: number | null }> = [];
     for (const row of input.items) {
@@ -574,6 +610,7 @@ export async function receiveGeneralInventoryRequest(
         order: { quantity: orderedQuantity, total: orderTotal },
         invoiceAmount: row.invoiceAmount,
         choice: row.amountChoice,
+        originalTotal: originalTotals?.get(item.id),
         confirmPartial: mayConfirmAmounts
       });
       if (!cost.ok) throw new AppError(`${item.material_name}: ${cost.error}`, { code: "BAD_REQUEST" });
@@ -670,7 +707,7 @@ export async function receiveGeneralInventoryRequest(
       await tx.audit_logs.create({
         data: {
           actor_id: context.userId,
-          action: followUp ? "general_inventory_request.remaining_requested" : "general_inventory_request.remaining_closed",
+          action: followUp ? REMAINING_REQUESTED_ACTION : "general_inventory_request.remaining_closed",
           entity_type: "general_inventory_request",
           entity_id: request.id,
           summary: followUp
@@ -720,7 +757,7 @@ async function createRemainingRequest(
     data: {
       request_number: await nextGeneralInventoryRequestNumber(tx),
       purpose: request.purpose,
-      remarks: [`Remaining delivery of ${request.request_number ?? "an earlier request"}.`, request.remarks].filter(Boolean).join(" "),
+      remarks: [`${REMAINING_REMARK}${request.request_number ?? "an earlier request"}.`, request.remarks].filter(Boolean).join(" "),
       department: request.department,
       location: request.location,
       requested_by_id: request.requested_by_id ?? context.userId,

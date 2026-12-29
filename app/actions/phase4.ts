@@ -6,9 +6,6 @@ import { z } from "zod";
 
 import { requirePermission, requireUser } from "@/lib/auth/context";
 import { writeAuditLog } from "@/lib/audit/log";
-import { savePrivateFileThenRecord } from "@/lib/files/local-storage";
-import { getFileSecuritySettings } from "@/lib/files/settings";
-import { validatePrivateFileWithOptions, pickUploadedFile } from "@/lib/files/validation";
 import { checkAttachmentBatch } from "@/lib/files/upload-policy";
 import { parsePendingAttachments, saveAttachmentBatch } from "@/lib/files/attachment-form";
 import { MAX_ATTACHMENT_ROWS } from "@/lib/files/attachment-constants";
@@ -32,10 +29,12 @@ import {
   issueMaterials,
   rejectPartsRequest
 } from "@/lib/backend/parts-requests/service";
+import { requestNamesInventoryItems } from "@/lib/backend/parts-requests/receive-target";
 import { safeErrorMessage } from "@/lib/errors/error-handler";
 import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
+import { assertRequestNotReturned, returnRequestForCorrection } from "@/lib/backend/parts-requests/correction";
+import { lockPartsRequestForUpdate } from "@/lib/backend/parts-requests/repository";
 import { prisma } from "@/lib/db/prisma";
-import { OPEN_PR_STATUSES } from "@/lib/display/parts-request-labels";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { isManagerRole } from "@/lib/security/permissions";
 import { getMaterialUnitSetupByKey, getOfflineInventoryMaterialByKey } from "@/lib/store/offline-inventory-data";
@@ -304,16 +303,39 @@ export async function approvePartsRequestAction(formData: FormData) {
   try {
     const result = await approvePartsRequest(context, {
       partsRequestId: id,
-      comments: String(formData.get("comments") ?? "") || undefined
+      comments: String(formData.get("comments") ?? "") || undefined,
+      expectedVersion: String(formData.get("expected_version") ?? "") || undefined
     });
     revalidatePath(`/store/parts-requests/${result.partsRequestId}`);
     revalidatePath("/store/parts-requests");
     revalidatePath("/dashboard");
+    if (result.workOrderId) revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
     targetPath = `/store/parts-requests/${result.partsRequestId}`;
   } catch (error) {
     redirect(`/store/parts-requests/${id}?error=${encodeURIComponent(safeErrorMessage(error))}`);
   }
   redirect(targetPath);
+}
+
+// Return Request for Correction (lib/backend/parts-requests/correction.ts).
+// No redirect: the dialog shows a refusal in place.
+export type ReturnRequestActionState = { ok: true; message: string } | { ok: false; error: string } | null;
+
+export async function returnPartsRequestForCorrectionAction(_prev: ReturnRequestActionState, formData: FormData): Promise<ReturnRequestActionState> {
+  const context = await requirePermission("parts_requests.approve");
+  const parsed = z.uuid().safeParse(formData.get("parts_request_id"));
+  if (!parsed.success) return { ok: false, error: "Invalid Materials Request." };
+  try {
+    const result = await returnRequestForCorrection(context, { partsRequestId: parsed.data, reason: String(formData.get("reason") ?? "") });
+    revalidatePath(`/store/parts-requests/${result.partsRequestId}`);
+    revalidatePath("/store/parts-requests");
+    revalidatePath("/maintenance/daily-activity");
+    revalidatePath("/dashboard");
+    if (result.workOrderId) revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
+    return { ok: true, message: `${result.partsRequestNumber ?? "The request"} was returned. Data Entry can now correct the Job Card.` };
+  } catch (error) {
+    return { ok: false, error: safeErrorMessage(error) };
+  }
 }
 
 export async function rejectPartsRequestAction(formData: FormData) {
@@ -473,216 +495,12 @@ export async function storeIssueModalAction(
   }
 }
 
-// ── Receive materials against a request (Data Entry/Manager/Admin) ──────────────
-// Creates one "RECEIVED" Offline Inventory Control movement per item with a
-// quantity entered, linked to both the Materials Request and its Job Card,
-// then moves the request to the simple "Received" status (internally still
-// "Waiting for Store" — see lib/display/parts-request-labels.ts).
-// MaterialsRequest-DataEntryReceiveIssue-01 Tasks 1/4/5/12.
-
-export async function receiveMaterialsForRequestAction(formData: FormData) {
-  const context = await requireReceiveIssuePermission();
-  const isManagerOrAdmin =
-    context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager";
-
-  const requestId = idFrom(formData, "parts_request_id");
-  let attachmentUploadFailed = false;
-
-  try {
-    const receivedFrom = String(formData.get("received_from") ?? "").trim() || null;
-    const refNum = String(formData.get("reference_number") ?? "").trim() || null;
-    const remarks = String(formData.get("remarks") ?? "").trim() || null;
-
-    const request = await prisma.parts_requests.findUnique({
-      where: { id: requestId },
-      select: {
-        id: true,
-        parts_request_number: true,
-        status: true,
-        work_order_id: true,
-        parts_request_items: {
-          select: {
-            id: true,
-            description: true,
-            part_number: true,
-            ss_rec_code: true,
-            quantity_requested: true,
-            issued_quantity: true,
-          },
-        },
-      },
-    });
-    if (!request) throw new Error("Materials request not found.");
-    if (!OPEN_PR_STATUSES.includes(request.status))
-      throw new Error("This request has already been fully processed.");
-
-    type ItemReceive = {
-      itemId: string;
-      description: string;
-      partNumber: string | null;
-      ssRecCode: string | null;
-      qtyNow: number;
-      unit: string;
-    };
-
-    const toReceive: ItemReceive[] = [];
-    for (const item of request.parts_request_items) {
-      const rawQty = String(formData.get(`qty_${item.id}`) ?? "").trim();
-      if (!rawQty) continue;
-      const qty = Number(rawQty);
-      if (!Number.isInteger(qty) || qty <= 0) {
-        throw new Error("Quantity received must be a whole number greater than 0.");
-      }
-
-      // Data Entry is capped at the requested quantity; Manager/Admin may
-      // receive more than requested (Task 4's explicit exception). Unit 5:
-      // receiving no longer touches issued_quantity (that's issueMaterials'
-      // job now), so the cap is against the requested total, not a
-      // receive-tracked "remaining".
-      const requestedQty = Number(item.quantity_requested);
-      if (!isManagerOrAdmin && qty > requestedQty + 1e-6) {
-        throw new Error(
-          `Cannot receive more than the requested quantity for "${item.description}" (${requestedQty}).`
-        );
-      }
-
-      toReceive.push({
-        itemId: item.id,
-        description: item.description,
-        partNumber: item.part_number as string | null,
-        ssRecCode: item.ss_rec_code as string | null,
-        qtyNow: qty,
-        unit: String(formData.get(`unit_${item.id}`) ?? "").trim() || "PCS",
-      });
-    }
-
-    if (toReceive.length === 0)
-      throw new Error("Enter a quantity received for at least one item.");
-
-    await prisma.$transaction(async (tx) => {
-      for (const ir of toReceive) {
-        await tx.offline_inventory_movements.create({
-          data: {
-            movement_type: "RECEIVED",
-            movement_date: new Date(),
-            manual_material_name: ir.description,
-            manual_part_number: ir.partNumber,
-            ss_rec_code: ir.ssRecCode,
-            category: normalizeCategory(null),
-            quantity: ir.qtyNow,
-            unit: ir.unit,
-            counterparty: receivedFrom,
-            reference_number: refNum,
-            related_work_order_id: request.work_order_id,
-            parts_request_id: requestId,
-            purpose: `Material receive — ${request.parts_request_number ?? requestId}`,
-            remarks,
-            created_by: context.userId,
-          },
-        });
-
-        await writeAuditLog({
-          actorId: context.userId,
-          action: "parts_request.receive",
-          entityType: "parts_request",
-          entityId: requestId,
-          summary: `Received ${ir.qtyNow} ${ir.unit} of "${ir.description}" for ${request.parts_request_number ?? requestId}`,
-          metadata: {
-            partsRequestId: requestId,
-            workOrderId: request.work_order_id,
-            materialName: ir.description,
-            quantity: ir.qtyNow,
-            unit: ir.unit,
-            receivedFrom,
-            referenceNumber: refNum,
-            remarks,
-          },
-        });
-      }
-
-      // Unit 5: receiving stock into the Offline Inventory Control ledger no
-      // longer changes the Materials Request's status — "Waiting for Store"
-      // is not a valid status in the simplified model. Receiving is now a
-      // general store stock-in event, decoupled from any one request's
-      // lifecycle; issuing (issueMaterials) is what advances request status.
-    });
-
-    // Enterprise-Wide Real-Time Update Verification Task 7: one event per
-    // action, not per item in the loop above.
-    await Promise.all([
-      emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_RECEIVED, null, context.userId),
-      emitMaterialsRequestRealtimeEvent(REALTIME_EVENTS.MATERIAL_LEDGER_UPDATED, requestId, context.userId),
-      request.work_order_id ? emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_UPDATED, request.work_order_id, context.userId) : Promise.resolve(),
-    ]);
-
-    // Optional attachment — save after main transaction; failure is non-fatal.
-    // The form pairs a normal file input with a camera-capture input under the
-    // same name (either/or), so pick whichever one actually has content.
-    const attachmentFile = pickUploadedFile(formData, "attachment_file");
-    if (attachmentFile) {
-      const attachmentType = String(formData.get("attachment_type") ?? "").trim() || "Received Material Photo";
-      const settings = await getFileSecuritySettings();
-      const validationErr = validatePrivateFileWithOptions(attachmentFile, {
-        maxSizeBytes: settings.maxUploadSizeBytes,
-        allowedTypes: settings.allowedFileTypes,
-      });
-      if (validationErr) {
-        attachmentUploadFailed = true;
-      } else {
-        try {
-          await savePrivateFileThenRecord("work-order-files", request.work_order_id, attachmentFile, (filePath) =>
-            prisma.parts_request_attachments.create({
-              data: {
-                parts_request_id: requestId,
-                work_order_id: request.work_order_id,
-                attachment_type: attachmentType,
-                file_name: attachmentFile.name,
-                file_path: filePath,
-                content_type: attachmentFile.type,
-                file_size: attachmentFile.size,
-                uploaded_by: context.userId,
-              },
-            })
-          );
-          await writeAuditLog({
-            actorId: context.userId,
-            action: "file.upload",
-            entityType: "parts_request",
-            entityId: requestId,
-            summary: `Uploaded ${attachmentType} proof on material receipt`,
-            metadata: { fileName: attachmentFile.name, bucket: "work-order-files", workOrderId: request.work_order_id },
-          });
-        } catch {
-          // attachment save failure must not block the receipt confirmation
-          attachmentUploadFailed = true;
-        }
-      }
-    }
-
-    revalidatePath(`/store/parts-requests/${requestId}`);
-    revalidatePath("/store/parts-requests");
-    revalidatePath("/store/offline-inventory");
-    revalidatePath("/store/offline-inventory/movements");
-    revalidatePath("/maintenance/work-orders");
-    revalidatePath("/dashboard");
-    if (request.work_order_id)
-      revalidatePath(`/maintenance/work-orders/${request.work_order_id}`);
-  } catch (error) {
-    redirect(
-      `/store/parts-requests?receive=${requestId}&receive_error=${encodeURIComponent(safeErrorMessage(error))}`
-    );
-  }
-  redirect(
-    `/store/parts-requests?success=material-request-received&received=${encodeURIComponent(requestId)}${attachmentUploadFailed ? "&warning=attachments-failed" : ""}`
-  );
-}
-
 // ── Issue materials against a request (Data Entry/Manager/Admin) ────────────────
 // Disabled (Unit 5). This action's model — issue against whatever was
 // RECEIVED specifically for this request, keyed by a derived part/material
 // line rather than parts_request_items.id — no longer fits the simplified
 // engine: receiving is now decoupled from any one request (see
-// receiveMaterialsForRequestAction above), and issuing goes through
+// issueMaterials), and issuing goes through
 // issueMaterials (itemId-based, absolute-total semantics) via storeIssueAction
 // on the Materials Request detail page instead. That page's Store Issue
 // panel is the supported issue path; this list-page quick action returns a
@@ -813,7 +631,8 @@ export async function receiveMaterialFromRequestAction(formData: FormData) {
     const materialName = String(formData.get("material_name") ?? "").trim();
     if (!materialName) throw new Error("Material name is required.");
 
-    const unit = String(formData.get("unit") ?? "").trim() || "PCS";
+    const unit = String(formData.get("unit") ?? "").trim();
+    if (!unit) throw new Error("Unit is required.");
     const counterparty = String(formData.get("received_from") ?? "").trim() || null;
     const refNum = String(formData.get("reference_number") ?? "").trim() || null;
     const remarks = String(formData.get("remarks") ?? "").trim() || null;
@@ -825,7 +644,7 @@ export async function receiveMaterialFromRequestAction(formData: FormData) {
         parts_request_number: true,
         status: true,
         work_order_id: true,
-        parts_request_items: { select: { quantity_requested: true } },
+        parts_request_items: { select: { quantity_requested: true, part_id: true, inventory_material_key: true } },
       },
     });
     if (!request) throw new Error("Materials request not found.");
@@ -834,6 +653,8 @@ export async function receiveMaterialFromRequestAction(formData: FormData) {
     // Issued (nothing left to usefully receive against it).
     if (request.status === "Issued")
       throw new Error("This request has already been fully issued.");
+    if (await requestNamesInventoryItems(prisma, request.work_order_id, request.parts_request_items))
+      throw new Error("This request is linked to Inventory. Use Receive Materials, so the stock goes to the exact item in its own unit. Nothing was received.");
 
     const totalRequested = request.parts_request_items.reduce(
       (sum, item) => sum + Number(item.quantity_requested),
@@ -849,6 +670,8 @@ export async function receiveMaterialFromRequestAction(formData: FormData) {
     // valid status in the simplified model) — issuing (issueMaterials) is
     // what advances request status.
     await prisma.$transaction(async (tx) => {
+      await lockPartsRequestForUpdate(tx, requestId);
+      await assertRequestNotReturned(tx, request);
       await tx.offline_inventory_movements.create({
         data: {
           movement_type: "RECEIVED",

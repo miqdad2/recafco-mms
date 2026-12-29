@@ -1,4 +1,4 @@
-import { formatKwd } from "@/lib/materials/request-pricing";
+import { formatKwd, type PriceBasis } from "@/lib/materials/request-pricing";
 
 // The three figures of a purchase document — quantity, unit price and total —
 // and the cost they give. Client-safe: the forms preview with the same rule the
@@ -74,11 +74,13 @@ export type PurchaseFigures = {
   choice: AmountChoice | null;
   /** Stock units in 1 purchase unit; "" = the same unit. */
   conversion: string;
+  /** What the unit price is for; the purchase unit when not given. */
+  priceBasis?: PriceBasis;
 };
 
 export type PurchaseCost = {
   quantity: number | null;
-  /** KWD per purchase unit; null when only the total was entered. */
+  /** As typed, per purchase unit or per stock unit (priceBasis); null when only the total was entered. */
   unitPrice: number | null;
   /** quantity x unit price; null unless both were entered. */
   calculatedTotal: number | null;
@@ -114,7 +116,8 @@ export function resolvePurchaseCost(input: PurchaseFigures): PurchaseCostResult 
   if (!conversion || conversion.n === BigInt(0)) return refuse("conversion", "Enter how many stock units are in 1 purchase unit, with up to 4 decimals.");
   if (printed && !quantity) return refuse("quantity", "Enter the quantity ordered as well as the total amount.");
 
-  const calculated = quantity && unitPrice ? toNumber(multiply(quantity, unitPrice), 3) : null;
+  const perStockUnit = input.priceBasis === "stock_unit";
+  const calculated = quantity && unitPrice ? toNumber(multiply(perStockUnit ? multiply(quantity, conversion) : quantity, unitPrice), 3) : null;
   const printedTotal = printed ? toNumber(printed, 3) : null;
   let choice: AmountChoice | null = null;
   if (printedTotal !== null) {
@@ -129,7 +132,7 @@ export function resolvePurchaseCost(input: PurchaseFigures): PurchaseCostResult 
     choice === "printed" && quantity
       ? divide(printed!, multiply(quantity, conversion), UNIT_COST_DECIMALS)
       : unitPrice
-        ? divide(unitPrice, conversion, UNIT_COST_DECIMALS)
+        ? divide(unitPrice, perStockUnit ? ONE : conversion, UNIT_COST_DECIMALS)
         : null;
   if (unitCost === 0) return refuse(printed ? "printedTotal" : "unitPrice", "The cost per stock unit is too small. Check the figures.");
   return {

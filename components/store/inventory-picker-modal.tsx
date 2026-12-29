@@ -5,6 +5,7 @@ import { AlertCircle, ChevronLeft, ChevronRight, Loader2, Package, Search, X } f
 
 import { StatusBadge } from "@/components/ui/status-badge";
 import { INVENTORY_PICKER_PAGE_SIZE, type InventoryPickerItem, type InventoryPickerPage, type InventoryPickerQuery, type InventoryStockFilter } from "@/lib/store/inventory-picker";
+import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import type { OfflineInventorySearchMatch } from "@/lib/store/offline-inventory-data";
 
 // Select Material from Inventory. Reusable: the caller passes how to load a
@@ -169,6 +170,7 @@ export function InventoryPickerModal({
                       {item.ssRecCode ? <div className="flex gap-1"><dt className="text-[#6B7280]">SS Rec.</dt><dd>{item.ssRecCode}</dd></div> : null}
                       <div className="flex gap-1"><dt className="text-[#6B7280]">Category</dt><dd>{item.category}</dd></div>
                       <div className="flex gap-1"><dt className="text-[#6B7280]">Unit</dt><dd>{item.unit}</dd></div>
+                      {item.match.known_cost ? <div className="flex gap-1"><dt className="text-[#6B7280]">Unit cost</dt><dd className="font-semibold text-[#111827]">{formatUnitCost(item.match.known_cost.unitCost)} KWD</dd></div> : null}
                       {item.location ? <div className="flex gap-1"><dt className="text-[#6B7280]">Location</dt><dd>{item.location}</dd></div> : null}
                     </dl>
                     {item.notes ? <p className="mt-0.5 text-xs text-[#6B7280]">{item.notes}</p> : null}
