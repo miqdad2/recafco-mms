@@ -5,7 +5,6 @@ import Link from "next/link";
 
 import {
   approvePartsRequestAction,
-  receiveMaterialFromRequestAction,
 } from "@/app/actions/phase4";
 import {
   deletePartsRequestAttachmentAction,
@@ -20,7 +19,6 @@ import { PageBreadcrumb } from "@/components/ui/page-breadcrumb";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { requirePermission } from "@/lib/auth/context";
-import { requestNamesInventoryItems } from "@/lib/backend/parts-requests/receive-target";
 import { prisma } from "@/lib/db/prisma";
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { canViewEntityFile } from "@/lib/security/file-access";
@@ -36,7 +34,7 @@ import {
   NEEDS_UPDATE_LABEL,
   NEEDS_UPDATE_TONE,
 } from "@/lib/work-orders/simplified-status";
-import { canReceiveIssueMaterials, getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
+import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
 import { getRequestFacts, getReturnBlockedReason } from "@/lib/backend/parts-requests/correction-state";
 import { openRequestMessage, openRequestStep, REQUEST_CORRECTED_ACTION, REQUEST_RETURNED_ACTION } from "@/lib/parts-requests/request-correction";
 import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
@@ -309,9 +307,6 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
   }));
 
   const canApprove = context.role?.slug === "super_admin" || context.permissions.includes("parts_requests.approve");
-  const canReceive = canReceiveIssueMaterials(context);
-  // A request that names Inventory items is received line by line only.
-  const linkedToInventory = await requestNamesInventoryItems(prisma, request.work_order_id, rawItems);
   // Return Request for Correction: state, stock on hand, and whether it is still possible.
   const facts = (await getRequestFacts(prisma, [request.id])).get(request.id) ?? null;
   const returned = facts?.returned ?? null;
@@ -330,11 +325,6 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
   const jobCardHasPendingCorrection = jobCard
     ? (await getPendingCorrectionWorkOrderIds([jobCard.id])).has(jobCard.id)
     : false;
-
-  // The single-material receive panel below only applies while the request
-  // is still "Requested" — once received, use the list's Issue popup instead
-  // (MaterialsRequest-DataEntryReceiveIssue-01 Task 2/5).
-  const isOpen = displayPartsRequestStatus(request.status) === "Requested";
 
   const canUploadFiles =
     context.role?.slug === "super_admin" ||
@@ -654,78 +644,6 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               </section>
             ) : null
           ) : null}
-
-          {/* Generic free-text receive log — superseded by the per-item
-              "Receive Materials" panel below for the active workflow (Data
-              Entry/Manager/Super Admin); kept available to Store Keeper only
-              so a legacy free-text log capability isn't deleted outright. */}
-          {canReceive && isOpen && !returned && context.role?.slug === "store_keeper" && !linkedToInventory && (
-            <section className="rounded-md border border-[#E5E7EB] bg-white p-5 shadow-sm">
-              <h2 className="text-lg font-bold">Receive Material</h2>
-              <p className="mt-1 text-sm text-[#4B5563]">Record materials received against this request.</p>
-              <form action={receiveMaterialFromRequestAction} className="mt-4 space-y-3">
-                <input type="hidden" name="parts_request_id" value={request.id} />
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Material name *</label>
-                  <input
-                    className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
-                    name="material_name"
-                    required
-                    placeholder="e.g. Hydraulic oil, Filter, Bearing…"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Quantity received *</label>
-                    <input
-                      className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
-                      name="quantity_received"
-                      type="number"
-                      min="0.01"
-                      step="0.01"
-                      required
-                      placeholder="0"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Unit *</label>
-                    <input
-                      className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
-                      name="unit"
-                      required
-                      placeholder="e.g. Nos, PCS, LITER"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Received from</label>
-                  <input
-                    className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
-                    name="received_from"
-                    placeholder="Supplier / vendor name (optional)"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Reference number</label>
-                  <input
-                    className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
-                    name="reference_number"
-                    placeholder="Invoice or delivery note number (optional)"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#4B5563]">Remarks</label>
-                  <textarea
-                    className="focus-ring w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm"
-                    name="remarks"
-                    rows={2}
-                    placeholder="Optional notes"
-                  />
-                </div>
-                <Button type="submit">Confirm receipt</Button>
-              </form>
-            </section>
-          )}
 
           {/* Manager Approval Success Popup and Materials Awaiting Receipt
               Flow Task 8: a short, plain-language banner ahead of the

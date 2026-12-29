@@ -29,18 +29,14 @@ import {
   issueMaterials,
   rejectPartsRequest
 } from "@/lib/backend/parts-requests/service";
-import { requestNamesInventoryItems } from "@/lib/backend/parts-requests/receive-target";
 import { safeErrorMessage } from "@/lib/errors/error-handler";
 import { errorToLogInput, logSystemError } from "@/lib/errors/logging";
-import { assertRequestNotReturned, returnRequestForCorrection } from "@/lib/backend/parts-requests/correction";
-import { lockPartsRequestForUpdate } from "@/lib/backend/parts-requests/repository";
+import { returnRequestForCorrection } from "@/lib/backend/parts-requests/correction";
 import { prisma } from "@/lib/db/prisma";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { isManagerRole } from "@/lib/security/permissions";
 import { getMaterialUnitSetupByKey, getOfflineInventoryMaterialByKey } from "@/lib/store/offline-inventory-data";
 import { computeRequestLine, isPriceBasis, pricePerStockUnit, type PriceBasis } from "@/lib/materials/request-pricing";
-import { normalizeCategory } from "@/components/store/offline-inventory-types";
-import { emitOfflineInventoryRealtimeEvent, emitMaterialsRequestRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 
 // ── Form parsing helpers (used for indexed item fields from parts-request form) ──
 
@@ -613,121 +609,6 @@ export async function ceoDecisionAction(formData: FormData) {
     redirect(`/purchase/requests/${id}?error=${encodeURIComponent(safeErrorMessage(error))}`);
   }
 
-  redirect(targetPath);
-}
-
-// ── Receive material from a materials request ────────────────────────────────
-
-export async function receiveMaterialFromRequestAction(formData: FormData) {
-  const context = await requireReceiveIssuePermission();
-
-  const requestId = idFrom(formData, "parts_request_id");
-  let targetPath = `/store/parts-requests/${requestId}`;
-
-  try {
-    const qty = parseFloat(String(formData.get("quantity_received") ?? ""));
-    if (isNaN(qty) || qty <= 0) throw new Error("Quantity must be greater than 0.");
-
-    const materialName = String(formData.get("material_name") ?? "").trim();
-    if (!materialName) throw new Error("Material name is required.");
-
-    const unit = String(formData.get("unit") ?? "").trim();
-    if (!unit) throw new Error("Unit is required.");
-    const counterparty = String(formData.get("received_from") ?? "").trim() || null;
-    const refNum = String(formData.get("reference_number") ?? "").trim() || null;
-    const remarks = String(formData.get("remarks") ?? "").trim() || null;
-
-    const request = await prisma.parts_requests.findUnique({
-      where: { id: requestId },
-      select: {
-        id: true,
-        parts_request_number: true,
-        status: true,
-        work_order_id: true,
-        parts_request_items: { select: { quantity_requested: true, part_id: true, inventory_material_key: true } },
-      },
-    });
-    if (!request) throw new Error("Materials request not found.");
-    // Unit 5: receiving is a general store stock-in event, decoupled from the
-    // request's lifecycle status — only blocked once the request is fully
-    // Issued (nothing left to usefully receive against it).
-    if (request.status === "Issued")
-      throw new Error("This request has already been fully issued.");
-    if (await requestNamesInventoryItems(prisma, request.work_order_id, request.parts_request_items))
-      throw new Error("This request is linked to Inventory. Use Receive Materials, so the stock goes to the exact item in its own unit. Nothing was received.");
-
-    const totalRequested = request.parts_request_items.reduce(
-      (sum, item) => sum + Number(item.quantity_requested),
-      0,
-    );
-    const isManagerOrAdmin =
-      context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager";
-    if (!isManagerOrAdmin && totalRequested > 0 && qty > totalRequested)
-      throw new Error(`Cannot receive more than requested (${totalRequested} ${unit}).`);
-
-    // Unit 5: receiving into the Offline Inventory Control ledger no longer
-    // changes the Materials Request's status ("Waiting for Store" is not a
-    // valid status in the simplified model) — issuing (issueMaterials) is
-    // what advances request status.
-    await prisma.$transaction(async (tx) => {
-      await lockPartsRequestForUpdate(tx, requestId);
-      await assertRequestNotReturned(tx, request);
-      await tx.offline_inventory_movements.create({
-        data: {
-          movement_type: "RECEIVED",
-          movement_date: new Date(),
-          manual_material_name: materialName,
-          category: normalizeCategory(null),
-          quantity: qty,
-          unit,
-          counterparty,
-          reference_number: refNum,
-          related_work_order_id: request.work_order_id,
-          parts_request_id: requestId,
-          purpose: `Material receive — ${request.parts_request_number ?? requestId}`,
-          remarks,
-          created_by: context.userId,
-        },
-      });
-    });
-
-    await Promise.all([
-      emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_RECEIVED, null, context.userId),
-      emitMaterialsRequestRealtimeEvent(REALTIME_EVENTS.MATERIAL_LEDGER_UPDATED, requestId, context.userId),
-      request.work_order_id ? emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_UPDATED, request.work_order_id, context.userId) : Promise.resolve(),
-    ]);
-
-    await writeAuditLog({
-      actorId: context.userId,
-      action: "parts_request.receive",
-      entityType: "parts_request",
-      entityId: requestId,
-      summary: `Received ${qty} ${unit} of "${materialName}" for ${request.parts_request_number ?? requestId}`,
-      metadata: {
-        partsRequestId: requestId,
-        workOrderId: request.work_order_id,
-        materialName,
-        quantity: qty,
-        unit,
-        receivedFrom: counterparty,
-        referenceNumber: refNum,
-        remarks,
-      },
-    });
-
-    revalidatePath(`/store/parts-requests/${requestId}`);
-    revalidatePath("/store/parts-requests");
-    revalidatePath("/store/offline-inventory");
-    revalidatePath("/maintenance/work-orders");
-    revalidatePath("/dashboard");
-    if (request.work_order_id)
-      revalidatePath(`/maintenance/work-orders/${request.work_order_id}`);
-    targetPath = `/store/parts-requests/${requestId}`;
-  } catch (error) {
-    redirect(
-      `/store/parts-requests/${requestId}?error=${encodeURIComponent(safeErrorMessage(error))}`,
-    );
-  }
   redirect(targetPath);
 }
 

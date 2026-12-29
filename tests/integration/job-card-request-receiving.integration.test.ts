@@ -20,7 +20,7 @@ const { prisma } = await import("@/lib/db/prisma");
 const { requireUser } = await import("@/lib/auth/context");
 const { createJobCardFromForm } = await import("@/lib/backend/work-orders/job-card-creation");
 const { createPartsRequest, issueMaterials } = await import("@/lib/backend/parts-requests/service");
-const { receiveMaterialFromRequestAction } = await import("@/app/actions/phase4");
+const phase4 = await import("@/app/actions/phase4");
 const { getOfflineInventoryBalance } = await import("@/lib/store/offline-inventory-data");
 
 type Ctx = Awaited<ReturnType<typeof requireUser>>;
@@ -192,14 +192,24 @@ describe("a link, unit or conversion that does not agree stops the receipt", () 
     await assert.rejects(() => r.receive(5), /deleted/);
     await assertOneItem(m, 5, "deleted");
   });
+});
 
-  it("the Store Keeper's typed form cannot add stock to a request that names Inventory items", async () => {
-    const m = await material("typed");
-    const r = await request(await jobCard(), { description: m.name, quantity_requested: 5, unit: "Nos", inventory_material_key: m.key });
-    await signIn("store_keeper");
-    const fd = new FormData();
-    for (const [k, v] of Object.entries({ parts_request_id: r.id, material_name: m.name, quantity_received: "5", unit: "PCS" })) fd.set(k, v);
-    await assert.rejects(() => receiveMaterialFromRequestAction(fd)); // the redirect that carries the message
-    await assertOneItem(m, 5, "typed");
+describe("the Store Keeper", () => {
+  it("has no uncounted route: the typed receipt action is gone", () => {
+    assert.ok("storeIssueAction" in phase4);
+    assert.ok(!("receiveMaterialFromRequestAction" in phase4));
+  });
+
+  it("receives a material new to Inventory once, through the counted receipt", async () => {
+    const name = `${RUN} store keeper`;
+    const r = await request(await jobCard(), { description: name, quantity_requested: 15, unit: "Nos" });
+    const store = await signIn("store_keeper");
+    const receive = () => issueMaterials(store, { partsRequestId: r.id, items: [{ itemId: r.itemId, quantity: 15 }] });
+    await prisma.parts_requests.update({ where: { id: r.id }, data: { status: "Approved" } });
+    await receive();
+    await assert.rejects(receive);
+    await assert.rejects(() => r.receive(15));
+    assert.deepEqual((await receipts(name)).map((x) => [num(x.quantity), x.unit, x.parts_request_id]), [[15, "Nos", r.id]]);
+    assert.equal(num((await prisma.parts_request_items.findUniqueOrThrow({ where: { id: r.itemId } })).issued_quantity), 15);
   });
 });

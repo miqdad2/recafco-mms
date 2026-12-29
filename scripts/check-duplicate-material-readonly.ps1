@@ -1,7 +1,9 @@
 # RECAFCO MMS - duplicate material check (READ ONLY).
 #
 # Shows every record of one material, where its stock came from, everything
-# linked to it, and whether the records could be combined safely.
+# linked to it, which receipt could be the mistaken one and what undoing each
+# receipt would change (calculated only, never written), and whether the
+# records could be combined safely.
 #
 # Run on the production server, in Windows PowerShell:
 #
@@ -16,7 +18,10 @@ param(
   [string]$Database = 'recafco_maintenance',
   [string]$Material = 'REFLECTING LIGHT (YELLOW COLOUR)',
   [string]$Request = 'REC/STORE/PR/0071',
-  [string]$JobCard = 'REC/MD/AUTO/JOB/0007'
+  [string]$JobCard = 'REC/MD/AUTO/JOB/0007',
+  # First characters of the movement IDs shown in Material Details.
+  [string]$ReceiptA = '842d0486',
+  [string]$ReceiptB = 'a44a8ddf'
 )
 $ErrorActionPreference = 'Stop'
 function Stop-Check([string]$Why) { throw "STOPPED: $Why" }
@@ -36,7 +41,10 @@ SELECT to_regclass('public.inventory_unit_cost_corrections') IS NOT NULL AS has_
        to_regclass('public.inventory_cost_estimates') IS NOT NULL AS has_estimates,
        to_regclass('public.opening_stock_import_rows') IS NOT NULL AS has_import_rows,
        EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
-               AND table_name = 'inventory_material_settings' AND column_name = 'default_job_card_price') AS has_default_price \gset
+               AND table_name = 'inventory_material_settings' AND column_name = 'default_job_card_price') AS has_default_price,
+       (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND
+          ((table_name = 'offline_inventory_movements' AND column_name = 'unit_cost_source')
+           OR (table_name = 'work_order_required_parts' AND column_name = 'estimated_unit_cost'))) = 2 AS has_job_prices \gset
 
 \echo
 \echo == 0. Database
@@ -80,7 +88,7 @@ ORDER BY t.first_recorded;
 \echo
 \echo == 2. Every movement, with its source (deleted ones are marked)
 SELECT m.id, m.movement_type AS type, m.movement_date AS date, trim_scale(m.quantity) AS qty, m.unit,
-       round(m.unit_cost, 6) AS unit_cost, m.total_cost, m.reference_number, m.purpose,
+       round(m.unit_cost, 6) AS unit_cost, m.total_cost, m.reference_number, m.counterparty, m.purpose, m.remarks,
        pr.parts_request_number AS linked_request, wo.work_order_number AS linked_job_card, wo.status AS job_card_status,
        CASE WHEN m.movement_type <> 'RECEIVED' THEN '-'
             WHEN pr.id IS NOT NULL THEN 'Job Card Materials Request ' || coalesce(pr.parts_request_number, pr.id::text)
@@ -88,7 +96,14 @@ SELECT m.id, m.movement_type AS type, m.movement_date AS date, trim_scale(m.quan
             WHEN m.purpose LIKE 'Process Materials%' THEN 'Process Materials on the Job Card'
             WHEN wo.id IS NOT NULL THEN 'Receive form, Job Card chosen by hand'
             ELSE 'Receive form, no link' END AS receipt_source,
-       u.full_name AS entered_by, to_char(m.created_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI') AS entered_at,
+       CASE WHEN m.movement_type <> 'RECEIVED' OR pr.id IS NULL THEN '-'
+            WHEN EXISTS (SELECT 1 FROM audit_logs a WHERE a.action = 'parts_request.receive' AND a.entity_id = pr.id AND abs(extract(epoch FROM a.created_at - m.created_at)) < 20)
+              THEN 'Store Keeper typed form on the request page (stock goes up, the request does not count it)'
+            WHEN EXISTS (SELECT 1 FROM audit_logs a WHERE a.action = 'parts_request.issue' AND a.entity_id = pr.id AND abs(extract(epoch FROM a.created_at - m.created_at)) < 20)
+              THEN 'Receive Materials button, list or request page (stock goes up and the request counts it)'
+            ELSE 'No matching audit record' END AS entered_through,
+       u.full_name AS entered_by, to_char(m.created_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI:SS') AS entered_at,
+       to_char(m.updated_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI:SS') AS last_changed_at,
        m.deleted_at IS NOT NULL AS deleted
 FROM offline_inventory_movements m
 LEFT JOIN parts p ON p.id = m.part_id
@@ -102,9 +117,10 @@ ORDER BY m.created_at, m.id \gx
 
 \echo
 \echo == 3. The Materials Request asked about, and its lines
-SELECT pr.parts_request_number AS request, pr.status, wo.work_order_number AS job_card, wo.status AS job_card_status, i.description,
+SELECT pr.parts_request_number AS request, pr.id AS request_id, i.id AS request_line_id, pr.status,
+       to_char(pr.created_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI') AS requested_at, wo.work_order_number AS job_card, wo.status AS job_card_status, i.description,
        trim_scale(i.quantity_requested::numeric) AS requested, i.issued_quantity AS received, i.unit AS unit_on_request,
-       i.purchase_unit, trim_scale(i.conversion_quantity) AS conversion, i.inventory_material_key AS inventory_link
+       i.purchase_unit, trim_scale(i.conversion_quantity) AS conversion, i.unit_price, i.remarks AS line_remarks, i.inventory_material_key AS inventory_link
 FROM parts_requests pr LEFT JOIN parts_request_items i ON i.parts_request_id = pr.id LEFT JOIN work_orders wo ON wo.id = pr.work_order_id
 WHERE pr.parts_request_number = :'request' ORDER BY i.created_at \gx
 
@@ -218,11 +234,93 @@ SELECT count(*) AS names_with_two_units,
        (SELECT count(*) FROM offline_inventory_movements m JOIN parts_request_items i ON i.parts_request_id = m.parts_request_id AND lower(i.description) = lower(m.manual_material_name)
          WHERE m.deleted_at IS NULL AND m.movement_type = 'RECEIVED' AND i.unit IS NOT NULL AND lower(btrim(i.unit)) <> lower(btrim(m.unit))) AS receipts_in_another_unit_than_requested
 FROM names;
+-- Everything recorded about the request, in order: who approved, who received
+-- and with which button. Two receive entries a few seconds or minutes apart by
+-- the same person point to a double entry; two deliveries usually do not.
+\echo
+\echo == 11. What was recorded on the request, in order
+SELECT to_char(a.created_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI:SS') AS at, a.action, u.full_name AS by, a.summary,
+       a.metadata ->> 'quantity' AS qty, a.metadata ->> 'unit' AS unit, a.metadata ->> 'receivedFrom' AS received_from, a.metadata ->> 'referenceNumber' AS reference
+FROM audit_logs a JOIN parts_requests pr ON pr.id = a.entity_id LEFT JOIN profiles u ON u.id = a.actor_id
+WHERE pr.parts_request_number = :'request' AND a.action NOT LIKE '%.record_%' AND a.action NOT LIKE '%.print' ORDER BY a.created_at;
+SELECT 'Attached to the request' AS files, f.attachment_type, f.file_name, u.full_name AS uploaded_by, to_char(f.created_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI:SS') AS uploaded_at
+FROM parts_request_attachments f JOIN parts_requests pr ON pr.id = f.parts_request_id LEFT JOIN profiles u ON u.id = f.uploaded_by
+WHERE pr.parts_request_number = :'request' ORDER BY f.created_at;
+
+\echo
+\echo == 12. The two receipts shown in Material Details
+WITH asked(prefix) AS (VALUES (:'receipta'), (:'receiptb'))
+SELECT a.prefix, coalesce(m.id::text, 'NOT FOUND') AS full_movement_id, m.movement_type AS type, trim_scale(m.quantity) AS qty, m.unit, round(m.unit_cost, 6) AS unit_cost,
+       m.deleted_at IS NOT NULL AS deleted, pr.parts_request_number AS request, wo.work_order_number AS job_card, u.full_name AS entered_by,
+       to_char(m.created_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI:SS') AS entered_at,
+       (SELECT CASE WHEN count(*) = 0 THEN 'none' ELSE string_agg(to_char(i.created_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI:SS'), ', ' ORDER BY i.created_at) END
+          FROM offline_inventory_movements i WHERE i.movement_type = 'ISSUED' AND i.deleted_at IS NULL AND i.created_at > m.created_at
+           AND i.part_id IS NOT DISTINCT FROM m.part_id AND lower(btrim(i.manual_material_name)) IS NOT DISTINCT FROM lower(btrim(m.manual_material_name)) AND lower(btrim(i.unit)) = lower(btrim(m.unit))) AS issues_recorded_after_it
+FROM asked a LEFT JOIN offline_inventory_movements m ON m.id::text LIKE a.prefix || '%' LEFT JOIN parts_requests pr ON pr.id = m.parts_request_id
+LEFT JOIN work_orders wo ON wo.id = m.related_work_order_id LEFT JOIN profiles u ON u.id = m.created_by ORDER BY m.created_at \gx
+
+-- Calculated only. Stock price = newest priced receipt or opening stock, the
+-- same rule the application uses.
+\echo
+\echo == 13. If one receipt were undone (calculated only, nothing is changed)
+WITH movs AS (
+  SELECT m.*, coalesce(m.part_id::text, lower(btrim(m.manual_material_name)) || '|' || lower(btrim(m.unit))) AS k
+  FROM offline_inventory_movements m LEFT JOIN parts p ON p.id = m.part_id
+  WHERE m.deleted_at IS NULL
+    AND regexp_replace(upper(coalesce(p.part_name, m.manual_material_name)), '[^A-Z0-9]', '', 'g') = regexp_replace(upper(:'material'), '[^A-Z0-9]', '', 'g')
+), r AS (SELECT * FROM movs WHERE movement_type = 'RECEIVED')
+SELECT r.id AS undo_receipt, trim_scale(r.quantity) || ' ' || r.unit AS receipt, trim_scale(t.received - r.quantity) AS received_left, trim_scale(t.issued) AS issued,
+       trim_scale(t.balance - r.quantity) AS balance_left, t.balance - r.quantity >= 0 AS still_covers_every_issue,
+       round(c.unit_cost, 6) AS stock_price_left, CASE WHEN t.balance - r.quantity > 0 THEN round((t.balance - r.quantity) * c.unit_cost, 3) ELSE 0 END AS stock_value_left,
+       coalesce((SELECT string_agg(i.id || ' on ' || i.movement_date, ', ') FROM movs i WHERE i.k = r.k AND i.movement_type = 'ISSUED'
+          AND i.movement_date < (SELECT min(o.movement_date) FROM movs o WHERE o.k = r.k AND o.movement_type <> 'ISSUED' AND o.quantity > 0 AND o.id <> r.id)), 'none') AS issues_dated_before_the_receipt_left
+FROM r
+CROSS JOIN LATERAL (SELECT sum(quantity) FILTER (WHERE movement_type = 'RECEIVED') AS received, coalesce(sum(quantity) FILTER (WHERE movement_type = 'ISSUED'), 0) AS issued,
+    sum(CASE WHEN movement_type = 'ISSUED' THEN -quantity WHEN movement_type IN ('RECEIVED', 'OPENING_STOCK') THEN quantity ELSE 0 END) AS balance FROM movs WHERE k = r.k) t
+LEFT JOIN LATERAL (SELECT o.unit_cost FROM movs o WHERE o.k = r.k AND o.id <> r.id AND o.movement_type <> 'ISSUED' AND o.unit_cost IS NOT NULL ORDER BY o.movement_date DESC, o.created_at DESC LIMIT 1) c ON true
+ORDER BY r.created_at \gx
+
+\echo
+\echo == 14. The price of each issue on its Job Card, now and after each undo
+\if :has_job_prices
+WITH movs AS (
+  SELECT m.*, coalesce(m.part_id::text, lower(btrim(m.manual_material_name)) || '|' || lower(btrim(m.unit))) AS k
+  FROM offline_inventory_movements m LEFT JOIN parts p ON p.id = m.part_id
+  WHERE m.deleted_at IS NULL
+    AND regexp_replace(upper(coalesce(p.part_name, m.manual_material_name)), '[^A-Z0-9]', '', 'g') = regexp_replace(upper(:'material'), '[^A-Z0-9]', '', 'g')
+), issue AS (
+  SELECT i.*, wo.work_order_number, wo.status AS wo_status, l.id AS line_id, l.unit_of_measure AS line_unit, l.quantity_required, l.estimated_unit_cost,
+         (SELECT max(a.decided_at) FROM approvals a WHERE a.work_order_id = wo.id AND a.status = 'Closed') AS closed_at
+  FROM movs i JOIN work_orders wo ON wo.id = i.related_work_order_id
+  LEFT JOIN LATERAL (SELECT * FROM work_order_required_parts x WHERE x.work_order_id = wo.id AND x.entry_type = 'inventory'
+      AND (x.part_id = i.part_id OR (x.part_id IS NULL AND lower(x.description) = lower(i.manual_material_name)))
+      ORDER BY lower(x.unit_of_measure) = lower(i.unit) DESC LIMIT 1) l ON true
+  WHERE i.movement_type = 'ISSUED'
+), undo AS (SELECT NULL::uuid AS id, 'as it is now' AS label UNION ALL SELECT id, 'after undoing ' || left(id::text, 8) FROM movs WHERE movement_type = 'RECEIVED')
+SELECT i.work_order_number AS job_card, i.wo_status AS status, to_char(i.closed_at AT TIME ZONE 'Asia/Kuwait', 'YYYY-MM-DD HH24:MI:SS') AS closed_at, i.id AS issue_id,
+       trim_scale(i.quantity) || ' ' || i.unit AS issued, trim_scale(i.quantity_required) || ' ' || i.line_unit AS job_card_line,
+       round(i.unit_cost, 6) AS price_saved_on_issue, i.unit_cost_source AS saved_how, i.estimated_unit_cost AS job_card_price, u.label AS situation,
+       CASE WHEN i.wo_status = 'Closed' AND i.unit_cost IS NULL AND i.estimated_unit_cost IS NULL THEN 'fixed at closure, see the Job Card print' ELSE coalesce(
+         round(i.quantity * coalesce(CASE WHEN i.unit_cost_source IS DISTINCT FROM 'automatic' THEN i.unit_cost END, i.estimated_unit_cost, i.unit_cost,
+           (SELECT o.unit_cost FROM movs o WHERE o.k = i.k AND o.id IS DISTINCT FROM u.id AND o.movement_type <> 'ISSUED' AND o.unit_cost IS NOT NULL ORDER BY o.movement_date DESC, o.created_at DESC LIMIT 1)), 3)::text,
+         'UNKNOWN - no price left') END AS material_cost_kwd,
+       CASE WHEN i.line_id IS NULL THEN 'NO - the issue is not on a Job Card line' WHEN lower(i.line_unit) <> lower(i.unit) THEN 'NO - the Job Card line is in ' || i.line_unit ELSE 'YES' END AS counted_on_job_card
+FROM issue i CROSS JOIN undo u ORDER BY i.created_at, i.id, u.id NULLS FIRST \gx
+\else
+\echo This database has no saved Job Card prices.
+\endif
+
+\echo
+\echo == 15. Reading the result
+\echo The database cannot prove which delivery really happened. Section 11 shows how each receipt was entered.
+\echo A receipt is safe to undo only when: section 13 says it still covers every issue, section 14 keeps the
+\echo Job Card cost, AND staff confirm from the delivery note or invoice that this entry had no delivery of its own.
 ROLLBACK;
 '@
 $Sql = ($Sql -split "`r?`n") -join "`n"
 
 try {
+  foreach ($v in $ReceiptA, $ReceiptB) { if ($v -notmatch '^[0-9a-fA-F-]{8,36}$') { Stop-Check 'a receipt is given by the first 8 or more characters of its movement ID.' } }
   foreach ($v in $Material, $Request, $JobCard) { if ($v -match '["\r\n]') { Stop-Check 'names may not contain a double quote or a line break.' } }
   $envFile = Join-Path $AppPath '.env'
   if (-not (Test-Path -LiteralPath $envFile)) { Stop-Check "no .env in $AppPath. Give the folder the live application runs from." }
@@ -250,7 +348,7 @@ try {
   $port = if ($uri.Port -gt 0) { $uri.Port } else { 5432 }
   Write-Host "Computer $env:COMPUTERNAME, database $db on $($uri.DnsSafeHost) port $port (read-only session)" -ForegroundColor Cyan
   Write-Host "Material: $Material"
-  $Sql | & $psql -X -q -w -h $uri.DnsSafeHost -p $port -U $user -d $db -v "material=$Material" -v "request=$Request" -v "jobcard=$JobCard" -f -
+  $Sql | & $psql -X -q -w -h $uri.DnsSafeHost -p $port -U $user -d $db -v "material=$Material" -v "request=$Request" -v "jobcard=$JobCard" -v "receipta=$($ReceiptA.ToLower())" -v "receiptb=$($ReceiptB.ToLower())" -f -
   if ($LASTEXITCODE -ne 0) { Stop-Check 'a database query failed. Nothing was changed.' }
   Write-Host "`nFinished. Nothing was changed." -ForegroundColor Green
 }

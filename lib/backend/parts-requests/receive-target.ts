@@ -68,22 +68,6 @@ const sameUnit = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
 export const isLinkedRequestLine = (item: { part_id: string | null; inventory_material_key: string | null }) =>
   Boolean(item.part_id || item.inventory_material_key?.trim());
 
-/**
- * Whether any line of a request names an Inventory item, itself or through its
- * Job Card. Such a request is received line by line (issueMaterials); material
- * names and units typed by hand are not accepted for it.
- */
-export async function requestNamesInventoryItems(
-  db: Pick<BackendTransaction, "workOrderRequiredPart">,
-  workOrderId: string | null,
-  items: Array<{ part_id: string | null; inventory_material_key: string | null }>
-): Promise<boolean> {
-  if (items.some(isLinkedRequestLine)) return true;
-  if (!workOrderId) return false;
-  const lines = await db.workOrderRequiredPart.findMany({ where: { work_order_id: workOrderId, entry_type: "inventory" }, select: { part_id: true, inventory_material_key: true } });
-  return lines.some(isLinkedRequestLine);
-}
-
 async function settingsOf(tx: BackendTransaction, material: { part_id: string | null; manual_material_name: string | null; unit: string }) {
   const rows = await tx.inventory_material_settings.findMany({
     where: material.part_id
