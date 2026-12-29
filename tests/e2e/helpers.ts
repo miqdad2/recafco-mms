@@ -84,7 +84,11 @@ export async function installCriticalPopupHandler(page: Page) {
   // text is literally "Dismiss" — this component is the only one that does.
   const dismissText = page.getByRole("dialog").getByText("Dismiss", { exact: true });
   await page.addLocatorHandler(dismissText, async () => {
-    await dismissText.click();
+    // The popup can open underneath another open dialog (e.g. Receive
+    // Materials, when another user's receipt notifies this one). A real click
+    // would be intercepted by that dialog and stall the test, so the click is
+    // delivered to the Dismiss button itself.
+    await dismissText.dispatchEvent("click");
   });
 }
 
