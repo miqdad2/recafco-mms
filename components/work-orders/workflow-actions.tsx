@@ -383,7 +383,7 @@ export function WorkflowActions({
                 href={`/store/parts-requests/new?repair_order_id=${workOrderId}`}
                 className="text-sm font-bold text-[#ED1C24] hover:underline"
               >
-                Request materials →
+                Request Materials for This Job →
               </Link>
             )}
           </div>

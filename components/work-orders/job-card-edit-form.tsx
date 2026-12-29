@@ -12,6 +12,7 @@ import { JobCardMaterialsEditor, type EditInventoryLine, type EditManualLine } f
 import { DEFAULT_MAINTENANCE_TYPE, MAINTENANCE_TYPES } from "@/lib/work-orders/maintenance-types";
 import { formatKuwaitDateTime } from "@/lib/format/kuwait-time";
 import type { EditTab } from "@/lib/work-orders/job-card-edit-tabs";
+import { FROM_DAILY_ACTIVITY, type DailyActivityFilters } from "@/lib/work-orders/daily-activity-return";
 
 // Edit Job Card — six sections the user can open in any order (no forced
 // steps). Job Details, Dates & Time, Materials and Additional Details are
@@ -90,6 +91,8 @@ export function JobCardEditForm({
   assets,
   related,
   cancelHref,
+  dailyActivityFilters = null,
+  canRequestMaterials = false,
   derivedEstimateHours = null,
   version,
   statusLabel,
@@ -102,6 +105,9 @@ export function JobCardEditForm({
   assets: AssetOption[];
   related: JobCardEditRelated;
   cancelHref: string;
+  /** Opened from Daily Activity: its filters, so Save Changes goes back there. */
+  dailyActivityFilters?: DailyActivityFilters | null;
+  canRequestMaterials?: boolean;
   /** Sum of the assigned workers' estimates when any has one: the total is then read-only. */
   derivedEstimateHours?: number | null;
   /** work_orders.updated_at when the page was loaded — a save over a newer version is refused. */
@@ -158,7 +164,8 @@ export function JobCardEditForm({
   // which would clear everything typed when the save is refused.
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    // The ref also stops a second click before React shows the save as pending.
+    if (pending || submittingRef.current) return;
     submittingRef.current = true;
     const form = new FormData(event.currentTarget);
     startTransition(() => action(form));
@@ -246,6 +253,14 @@ export function JobCardEditForm({
       <form ref={formRef} onSubmit={submit} onInvalidCapture={onInvalid} onChange={markDirty} className="space-y-5">
         <input type="hidden" name="id" value={String(workOrder.id)} />
         <input type="hidden" name="edit_version" value={version} />
+        {dailyActivityFilters ? (
+          <>
+            <input type="hidden" name="return_from" value={FROM_DAILY_ACTIVITY} />
+            {Object.entries(dailyActivityFilters).map(([key, value]) => (
+              <input key={key} type="hidden" name={`return_${key}`} value={value} />
+            ))}
+          </>
+        ) : null}
         {/* Kept as they are: no longer edited here. */}
         <input type="hidden" name="assigned_supervisor_id" value={typeof workOrder.assigned_supervisor_id === "string" ? workOrder.assigned_supervisor_id : ""} />
         <input type="hidden" name="notes" value={typeof workOrder.notes === "string" ? workOrder.notes : ""} />
@@ -361,6 +376,7 @@ export function JobCardEditForm({
               saveProblem={state}
               openRequest={related.materialsRequest && related.materialsRequest.status !== "Issued" ? related.materialsRequest : null}
               detailHref={related.detailHref}
+              canRequestMaterials={canRequestMaterials}
               onDirty={markDirty}
             />
           </section>

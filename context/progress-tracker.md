@@ -2,6 +2,16 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Add Materials opens the Job Card's Materials editor (2026-12-29, branch feature/add-materials-routing from af92ded; no migration, no permission change; not pushed or deployed)
+
+- **Fault (REC/MD/MECH/JOB/0036, an ordinary open card):** Add Materials on Daily Activity opened the request wizard (`/store/parts-requests/new?repair_order_id=`) for every card. af92ded had already changed that link, but the correction banner on the Job Card page and the Job Card quick view still opened the wizard, and Save / Cancel lost the filter and the selected card.
+- **Now:** Add Materials always means Edit Job Card → Materials. The wizard link is called **Request Materials for This Job**, shown apart, and not while a request is open. Users who may not edit Job Cards see only that one.
+- **Return trip:** `lib/work-orders/daily-activity-return.ts` builds every link. Filters travel as values (`from=daily-activity&status=…`, posted as `return_*`), never as an address. Daily Activity takes `?card=<id>`: that card is selected, and still listed (with a note) when it no longer matches the filter.
+- **What saving does (unchanged):** adds lines to the Job Card only. No Materials Request, no stock movement, no Inventory item, no closure request. Only a request the Manager returned is updated, and goes back for approval. The editor now says this, and warns when more is asked than is in stock.
+- Daily Activity shows the open request's number, status and next step, and lists every material line by name, manual ones included.
+- **Open question, not changed:** materials entered on the New Job Card make a request for the Manager's approval; materials added later on Edit Job Card do not, and Process Materials then records a missing quantity as received without a request or approval.
+- Tests: `tests/unit/daily-activity-return.test.ts`, `tests/integration/add-materials-open-job-card.integration.test.ts`, `tests/e2e/add-materials-daily-activity.spec.ts` (disposable *_test database only).
+
 ## Urgent release 2026-12-29: exact-item receiving (branch release/mms-urgent-20261229 from 9783356; no migration; not pushed or deployed)
 
 - **Fault:** receiving a Job Card Materials Request ignored the line's Inventory link and unit. It took the unit of a Job Card line with the same name, else PCS. PR/0071 (15 Nos of a coded item) became a second, uncoded 15 PCS record.

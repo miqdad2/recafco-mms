@@ -70,6 +70,7 @@ import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { correctionPanelVisible, JobCardCorrectionPanel } from "@/components/work-orders/job-card-correction-panel";
 import { ProcessMaterialsButton } from "@/components/work-orders/process-materials-button";
 import { formatJobCardDate, isJobCardEditable, readJobCardEditChanges, toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
+import { jobCardMaterialsHref } from "@/lib/work-orders/daily-activity-return";
 import {
   canRequestJobCardDeletion,
   canReviewJobCardDeletion,
@@ -349,7 +350,7 @@ export default async function WorkOrderDetailPage({
     ? "View Materials"
     : hasIssuedMaterialsRequest
       ? "Request Extra Materials"
-      : "Request Materials";
+      : "Request Materials for This Job";
   const materialsButtonHref = activeMaterialsRequest
     ? `/store/parts-requests/${activeMaterialsRequest.id}`
     : `/store/parts-requests/new?repair_order_id=${wo.id}`;
@@ -650,7 +651,7 @@ export default async function WorkOrderDetailPage({
   const canProcessMaterials = canIssueFromJobCard && canReceiveIssueMaterials(context) && wo.status !== "Closure Requested" && requestFacts?.returned == null;
   // Add Materials opens this Job Card's own Materials tab: stock on hand is
   // picked there. The separate request form is only for stock to be received.
-  const addMaterialsHref = jobCardEditable ? `/maintenance/work-orders/${wo.id}/edit?tab=materials` : canCreatePartsRequest ? materialsButtonHref : null;
+  const addMaterialsHref = jobCardEditable ? jobCardMaterialsHref(wo.id) : null;
   const closureBlockers: string[] = [];
   if (hasPendingCorrection) closureBlockers.push("A correction is pending — respond to it before requesting closure.");
   if (pendingMaterialsRequestsCount > 0) {
@@ -1256,9 +1257,9 @@ export default async function WorkOrderDetailPage({
                 />
                 <div className="flex flex-wrap items-center gap-3">
                   <Button type="submit">Submit Response &amp; Resubmit</Button>
-                  {canCreatePartsRequest && !activeMaterialsRequest && (
+                  {addMaterialsHref && (
                     <Link
-                      href={`/store/parts-requests/new?repair_order_id=${wo.id}`}
+                      href={addMaterialsHref}
                       className="inline-flex items-center gap-1 text-sm font-bold text-[#ED1C24] hover:underline"
                     >
                       Add Materials <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -1829,7 +1830,7 @@ export default async function WorkOrderDetailPage({
                               href={`/store/parts-requests/new?repair_order_id=${wo.id}`}
                               className="inline-flex items-center rounded-md bg-[#ED1C24] px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-[#c8181e]"
                             >
-                              Request Materials
+                              Request Materials for This Job
                             </Link>
                           ) : activeMaterialsRequest ? (
                             <Link
@@ -1946,7 +1947,7 @@ export default async function WorkOrderDetailPage({
                         className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-bold text-[#111827] transition hover:bg-gray-50"
                       >
                         <PackageSearch className="h-4 w-4" aria-hidden="true" />
-                        Request Materials
+                        Request Materials for This Job
                       </Link>
                     ) : null}
                   </div>

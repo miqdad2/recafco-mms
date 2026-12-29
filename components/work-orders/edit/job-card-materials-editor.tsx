@@ -8,6 +8,8 @@ import { Lock, Plus, Search, X } from "lucide-react";
 import { getJobCardPriceInfoAction, getMaterialPriceFlagsAction, browseInventoryForJobCardAction, type JobCardPriceInfo } from "@/app/actions/offline-inventory";
 import { InventoryPickerModal } from "@/components/store/inventory-picker-modal";
 import type { OfflineInventorySearchMatch } from "@/lib/store/offline-inventory-data";
+import { shortRequestNumber } from "@/lib/parts-requests/request-correction";
+import { displayPartsRequestStatus } from "@/lib/display/parts-request-labels-display";
 import { NO_DEFAULT_CHOICE, UseAsDefaultPrice, type DefaultChoice } from "@/components/work-orders/use-as-default-price";
 import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import { priceInputText as priceText, samePrice, type DefaultPriceConflict } from "@/lib/store/default-price";
@@ -74,6 +76,7 @@ export function JobCardMaterialsEditor({
   saveProblem,
   openRequest,
   detailHref,
+  canRequestMaterials,
   onDirty,
 }: {
   inventoryLines: EditInventoryLine[];
@@ -84,6 +87,7 @@ export function JobCardMaterialsEditor({
   /** returned: the Manager sent it back, so the list is open again. help: the exact next step while it is locked. */
   openRequest: { number: string | null; status: string; href: string; returned: boolean; help: string } | null;
   detailHref: string;
+  canRequestMaterials: boolean;
   onDirty: () => void;
 }) {
   const uidRef = useRef(0);
@@ -219,6 +223,11 @@ export function JobCardMaterialsEditor({
         </>
       ) : null}
 
+      {openRequest ? (
+        <p className="text-sm text-[#111827]">
+          Materials Request <Link href={openRequest.href} className="font-bold underline">{shortRequestNumber(openRequest.number) || "open"}</Link> · {displayPartsRequestStatus(openRequest.status)}
+        </p>
+      ) : null}
       {listLocked ? (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
           <strong>{openRequest.help}</strong> Until then, Inventory materials cannot be added, removed or changed in quantity here. Prices, notes, manual materials and outside services can still be changed.{" "}
@@ -429,6 +438,11 @@ export function JobCardMaterialsEditor({
                     />
                   </div>
                 ) : null}
+                {r.kind === "inventory" && r.available !== null && qty - r.issued > r.available + 1e-9 ? (
+                  <p role="status" className="col-span-2 text-xs font-semibold text-amber-800 lg:col-span-7 lg:col-start-2">
+                    Not enough in stock: {fmtQty(Math.max(r.available, 0))} {r.unit} available, {fmtQty(qty - r.issued)} {r.unit} needed. The line can be saved, but nothing is ordered by saving.
+                  </p>
+                ) : null}
                 {issuedLocked ? (
                   <p className="col-span-2 text-xs text-[#6B7280] lg:col-span-7 lg:col-start-2">
                     Already issued from stock: the quantity can be raised but not lowered below {fmtQty(r.issued)} {r.unit}, and the line cannot be removed. To return or replace issued material, use Inventory Control.
@@ -500,10 +514,22 @@ export function JobCardMaterialsEditor({
             document.body
           )
         : null}
-      <p className="text-xs text-[#6B7280]">
-        Saved with Save Changes. Issuing or receiving stock is done in Process Materials on{" "}
-        <Link href={`${detailHref}?tab=materials`} className="font-semibold underline">the Job Card</Link> — this page never moves stock.
-      </p>
+      <div className="rounded-md bg-[#F9FAFB] px-3 py-2 text-sm text-[#4B5563]">
+        <p className="font-semibold text-[#111827]">What happens after Save Changes</p>
+        <ul className="mt-1 list-disc space-y-0.5 pl-5">
+          <li>The materials are added to this Job Card only. No stock moves and the Job Card is not sent for closure.</li>
+          <li>
+            {openRequest?.returned
+              ? "The returned request is corrected with these materials and goes to the Manager for approval."
+              : "No new Materials Request is made."}
+          </li>
+          <li>
+            Material in stock: issue it with Process Materials on Daily Activity or{" "}
+            <Link href={`${detailHref}?tab=materials`} className="font-semibold underline">the Job Card</Link>.
+          </li>
+          {!openRequest && canRequestMaterials ? <li>Not enough in stock: after saving, use Request Materials for This Job. The Manager approves it.</li> : null}
+        </ul>
+      </div>
     </div>
   );
 }

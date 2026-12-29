@@ -27,6 +27,7 @@ import { getPendingClarificationForWorkOrder } from "@/lib/backend/workflows/que
 import { assignmentGates } from "@/lib/work-orders/assignment-edit";
 import { getEditAssignmentData } from "@/lib/work-orders/assignment-edit-data";
 import { getJobCardTiming } from "@/lib/work-orders/job-card-dates-data";
+import { dailyActivityCardHref, editFromDailyActivityHref, FROM_DAILY_ACTIVITY, readDailyActivityFilters } from "@/lib/work-orders/daily-activity-return";
 import { isJobCardEditable, toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
 import { isExplicitIssuePrice } from "@/lib/work-orders/material-cost-rules";
@@ -44,15 +45,17 @@ export default async function EditWorkOrderPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams?: Promise<{ from?: string; tab?: string }>;
+  searchParams?: Promise<{ from?: string; tab?: string; q?: string; status?: string; team?: string; materials?: string }>;
 }) {
   const context = await requirePermission("work_orders.manage");
   const { id } = await params;
   const search = (await searchParams) ?? {};
-  // Cancel Edit returns to Daily Activity when the editor was opened from
-  // there (?from=daily-activity), otherwise to this Job Card. Only these two
-  // fixed internal paths — the query value is a flag, never a URL.
-  const cancelHref = search.from === "daily-activity" ? "/maintenance/daily-activity" : `/maintenance/work-orders/${id}`;
+  // Save Changes and Cancel Edit return to Daily Activity (same filters, this
+  // Job Card selected) when the editor was opened from there
+  // (?from=daily-activity), otherwise to this Job Card. Only these two fixed
+  // internal paths — the query values are a flag and filters, never a URL.
+  const returnFilters = search.from === FROM_DAILY_ACTIVITY ? readDailyActivityFilters((key) => search[key as keyof typeof search]) : null;
+  const cancelHref = returnFilters ? dailyActivityCardHref(returnFilters, id) : `/maintenance/work-orders/${id}`;
   const initialTab = editTabFrom(search.tab);
   // Same visibility filter as every other Job Card query, and only while the
   // Job Card can still be edited (not deleted, closure not yet requested) —
@@ -278,7 +281,7 @@ export default async function EditWorkOrderPage({
       createdAt: a.created_at.toISOString().slice(0, 10),
     }))
   );
-  const returnTo = `/maintenance/work-orders/${id}/edit?tab=attachments${search.from === "daily-activity" ? "&from=daily-activity" : ""}`;
+  const returnTo = returnFilters ? editFromDailyActivityHref(id, returnFilters, "attachments") : `/maintenance/work-orders/${id}/edit?tab=attachments`;
   const attachmentsPanel = (
     <section className="rounded-md border border-[#E5E7EB] bg-white p-4 shadow-sm sm:p-5">
       <h2 className="flex items-center gap-2 text-base font-bold text-[#111827]">
@@ -336,6 +339,8 @@ export default async function EditWorkOrderPage({
           assets={assets}
           related={related}
           cancelHref={cancelHref}
+          dailyActivityFilters={returnFilters}
+          canRequestMaterials={hasPermission(context, "parts_requests.create") || hasPermission(context, "work_orders.manage")}
           derivedEstimateHours={estimatedTotal.source === "workers" ? estimatedTotal.hours : null}
           version={rawWorkOrder.updated_at.toISOString()}
           statusLabel={displaySimplifiedStatus(rawWorkOrder.status)}

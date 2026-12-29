@@ -31,6 +31,8 @@ import {
 } from "@/lib/work-orders/simplified-status-display";
 import { materialsReceiptStatus, materialsReceiptStatusTone } from "@/lib/display/parts-request-labels-display";
 import { formatDateTime } from "@/lib/utils";
+import { jobCardMaterialsHref } from "@/lib/work-orders/daily-activity-return";
+import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 
 // ── Data contract ─────────────────────────────────────────────────────────────
 
@@ -653,7 +655,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
   // whether the record's raw status has since moved past "Under Review".
   const showEditResubmit = data.hasPendingCorrection && (data.isCreator || data.canManage);
   const showAddMaterialsForCorrection =
-    showEditResubmit && data.canCreateParts && !hasActiveMaterialsRequest;
+    showEditResubmit && data.canManage && isJobCardEditable(data.status) && !hasActiveMaterialsRequest;
   // Data Entry Correction Note Visibility Cleanup Task 3: when materials
   // were already requested before/alongside the correction, "Add Materials"
   // would just hit the duplicate-request error — offer "Update Materials"
@@ -1206,7 +1208,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
                         href={`/store/parts-requests/new?repair_order_id=${data.id}`}
                         className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-1.5 text-sm font-bold text-[#111827] hover:bg-gray-50"
                       >
-                        Request Materials <ArrowRight className="h-3.5 w-3.5" />
+                        Request Materials for This Job <ArrowRight className="h-3.5 w-3.5" />
                       </Link>
                     )}
                   </div>
@@ -1278,7 +1280,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
                   )}
                   {showAddMaterialsForCorrection && (
                     <Link
-                      href={`/store/parts-requests/new?repair_order_id=${data.id}`}
+                      href={jobCardMaterialsHref(data.id)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-bold text-red-700 hover:bg-red-50"
                     >
                       Add Materials <ArrowRight className="h-4 w-4" />

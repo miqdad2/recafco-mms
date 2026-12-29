@@ -50,6 +50,7 @@ import {
   type ParsedRequiredPartRow,
 } from "@/lib/work-orders/job-card-form";
 import { MANUAL_AVAILABILITY_STATUS, MANUAL_ENTRY_TYPE, planManualRequirementEdits } from "@/lib/work-orders/manual-requirements";
+import { dailyActivityCardHref, FROM_DAILY_ACTIVITY, readDailyActivityFilters } from "@/lib/work-orders/daily-activity-return";
 import { applyInventoryLineEdits, parsePostedInventoryLines, type ParsedInventoryEdits } from "@/lib/backend/work-orders/job-card-material-edits";
 import { extractBrand, resolveModelAndYear, CODE_TOKEN, NEEDS_REVIEW_LEAF } from "@/lib/assets/asset-excel-mapping";
 import { documentManagedExpiryProblem } from "@/lib/backend/assets/documents";
@@ -1004,12 +1005,21 @@ async function saveJobCardEdit(
   });
 
   revalidatePath("/maintenance/work-orders");
+  revalidatePath("/maintenance/daily-activity");
   revalidatePath("/dashboard");
   revalidatePath("/technician/jobs");
 
   return {
     ok: true,
-    href: `/maintenance/work-orders/${data.id}?success=work-order-saved${attachmentUploadFailed ? "&warning=attachments-failed" : ""}`,
+    // Edit Job Card opened from Daily Activity goes back to the same card and
+    // filters; the address is built here, only the filter values are posted.
+    href:
+      formData.get("return_from") === FROM_DAILY_ACTIVITY
+        ? dailyActivityCardHref(readDailyActivityFilters((key) => formData.get(`return_${key}`)), data.id, {
+            success: "work-order-saved",
+            ...(attachmentUploadFailed ? { warning: "attachments-failed" } : {}),
+          })
+        : `/maintenance/work-orders/${data.id}?success=work-order-saved${attachmentUploadFailed ? "&warning=attachments-failed" : ""}`,
   };
 }
 
