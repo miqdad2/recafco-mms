@@ -88,7 +88,8 @@ export async function installCriticalPopupHandler(page: Page) {
     // Materials, when another user's receipt notifies this one). A real click
     // would be intercepted by that dialog and stall the test, so the click is
     // delivered to the Dismiss button itself.
-    await dismissText.dispatchEvent("click");
+    // Bounded: if the popup goes away first (e.g. a page change), move on.
+    await dismissText.dispatchEvent("click", undefined, { timeout: 2000 }).catch(() => {});
   });
 }
 
