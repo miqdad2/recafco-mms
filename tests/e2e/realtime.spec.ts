@@ -74,6 +74,14 @@ test("Realtime: Manager dashboard reflects a new closure request", async ({ brow
     await row.click();
 
     const panel = dataEntryPage.locator("#daily-activity-panel");
+    // An empty Job Card is ready only once "no workers" (with a reason) and "no materials" are confirmed.
+    for (const requirement of ["No Workers Required", "No Materials Required"]) {
+      await panel.getByRole("button", { name: "Not Required" }).first().click();
+      const form = panel.getByRole("group", { name: requirement });
+      if (requirement === "No Workers Required") await form.getByRole("textbox").fill("E2E realtime check");
+      await form.getByRole("button", { name: "Confirm" }).click();
+      await expect(panel).toContainText(new RegExp(`${requirement}.{0,5}confirmed by`), { timeout: 15_000 });
+    }
     await expect(panel.getByText("Ready", { exact: true })).toBeVisible({ timeout: 10_000 });
     await panel.getByRole("button", { name: "Request Closure" }).click();
 

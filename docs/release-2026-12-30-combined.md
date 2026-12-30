@@ -21,6 +21,22 @@ Local branch only. Not pushed, not deployed, no production data changed.
 | Inter font | Preview only |
 | Adjust Stock, Correct a mistaken issue | Do not exist (below) |
 
+## Test results (disposable databases only)
+
+| Check | Result |
+|---|---|
+| Unit | 505 of 505 |
+| Typecheck, lint, database connection check, production build | Clean |
+| Server tests, 43 files | All pass, 2 skipped (they need outside workbooks). Three groups first failed on missing test data, the wrong database or a slow computer, and passed when rerun |
+| Super Admin walkthrough and the REFLECTING LIGHT case | 8 of 8 |
+| Other browser suites | All pass except 3 upload tests that need their own runner and were not run |
+
+The full server tests ran on 6513cdc. The merge after it changed only the Materials tab screen, its wording and tests, so only the inventory and shortage server tests were repeated (43 of 43).
+
+REFLECTING LIGHT, with one of the two receipts undone, the unit corrected and the records combined: 15 L received, 15 L issued, zero balance, zero stock value, 105.000 KWD on the Job Card. The request stays Issued. This does not show which production receipt was wrong; the delivery note decides that.
+
+Sign-in allows 30 attempts in 15 minutes from one network address, for everyone together (existing rule). If all staff share one address, ask them not to sign in at the same moment after the release.
+
 ## Open decisions about price visibility
 
 Neither shows an amount, and neither was changed:

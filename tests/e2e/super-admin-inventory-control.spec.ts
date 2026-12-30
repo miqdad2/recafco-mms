@@ -62,13 +62,17 @@ async function figures(page: Page, expected: Record<string, string>) {
 const corrections = () => prisma.audit_logs.count({ where: { action: "offline_inventory.corrected", created_at: { gte: started } } });
 const started = new Date();
 
+async function freeNumbers() {
+  await prisma.work_orders.updateMany({ where: { work_order_number: CARD }, data: { work_order_number: `${CARD}-MOVED-${Date.now()}` } });
+  await prisma.parts_requests.updateMany({ where: { parts_request_number: REQUEST }, data: { parts_request_number: `${REQUEST}-MOVED-${Date.now()}` } });
+}
+
 test.beforeAll(async () => {
   if (!new URL(process.env.DATABASE_URL ?? "postgres://unset/unset").pathname.endsWith("_test")) throw new Error("This suite corrects stock: use a disposable *_test database.");
   const de = (await prisma.auth_users.findUniqueOrThrow({ where: { email: DATA_ENTRY.email } })).profile_id;
   await prisma.notifications.updateMany({ where: { is_read: false }, data: { is_read: true } });
   // The copied test data already uses these numbers, or an earlier run did.
-  await prisma.work_orders.updateMany({ where: { work_order_number: CARD }, data: { work_order_number: `${CARD}-MOVED-${Date.now()}` } });
-  await prisma.parts_requests.updateMany({ where: { parts_request_number: REQUEST }, data: { parts_request_number: `${REQUEST}-MOVED-${Date.now()}` } });
+  await freeNumbers();
   await prisma.offline_inventory_movements.updateMany({ where: { manual_material_name: NAME }, data: { manual_material_name: `EARLIER TEST RUN ${Date.now()}` } });
   const old = `EARLIER TEST RUN ${Date.now()}`;
   await prisma.workOrderRequiredPart.updateMany({ where: { description: NAME }, data: { description: old, inventory_material_key: null } });
@@ -90,7 +94,11 @@ test.beforeAll(async () => {
   ids.card = wo.id;
   ids.request = pr.id;
 });
-test.afterAll(() => prisma.$disconnect());
+// Give the two numbers back: the automatic counter will reach them.
+test.afterAll(async () => {
+  await freeNumbers();
+  await prisma.$disconnect();
+});
 
 for (const [role, as] of [["Data Entry", DATA_ENTRY], ["Manager", MANAGER]] as const) {
   test(`${role}: no Correct Inventory and no Delete; the page itself refuses`, async ({ page }) => {
