@@ -105,6 +105,7 @@ export default async function AssetRepairHistoryPage({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
               Charges are incomplete for {totals.incomplete} Job Card{totals.incomplete === 1 ? "" : "s"}, so the totals below may not be the full cost.
+              {totals.notIncluded > 0 && <> <strong>{formatKwd(totals.notIncluded)} KWD not included.</strong></>}{" "}
               Select <strong>Charges</strong> on a marked asset to see why.
             </span>
           </p>
@@ -158,6 +159,7 @@ export default async function AssetRepairHistoryPage({
                         {asset.totals.incomplete > 0 && (
                           <span className="block whitespace-nowrap text-xs font-bold text-amber-700">
                             Incomplete ({asset.totals.incomplete})
+                            {asset.totals.notIncluded > 0 && <span className="block">{formatKwd(asset.totals.notIncluded)} KWD not included</span>}
                           </span>
                         )}
                       </td>
@@ -183,7 +185,10 @@ export default async function AssetRepairHistoryPage({
                     <td className="px-3 py-2.5" colSpan={3}>Total{totals.incomplete > 0 ? " (incomplete)" : ""}</td>
                     <td className="px-3 py-2.5 text-right">{jobCardCount}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums">{formatKwd(totals.labour)}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{formatKwd(totals.material)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      {formatKwd(totals.material)}
+                      {totals.notIncluded > 0 && <span className="block whitespace-nowrap text-xs text-amber-700">{formatKwd(totals.notIncluded)} KWD not included</span>}
+                    </td>
                     <td colSpan={4} />
                   </tr>
                 </tfoot>

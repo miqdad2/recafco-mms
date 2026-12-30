@@ -56,6 +56,7 @@ export default async function AssetRepairHistoryPrintPage({
           ? [
               { label: "Labour Charges (KWD)", value: formatKwd(totals.labour) },
               { label: "Material Charges (KWD)", value: formatKwd(totals.material) },
+              ...(totals.notIncluded > 0 ? [{ label: "Issued Material Not Included (KWD)", value: formatKwd(totals.notIncluded), tone: "red" as const }] : []),
               { label: "Job Cards with Incomplete Charges", value: totals.incomplete, tone: totals.incomplete > 0 ? ("red" as const) : ("green" as const) },
             ]
           : []),
@@ -64,7 +65,7 @@ export default async function AssetRepairHistoryPrintPage({
   return (
     <div className="p-4 lg:p-6 print:p-0">
       {/* No grey page background behind the printed report. */}
-      <style>{"@media print { body, body *:not(.print-sheet, .print-sheet *) { background: #fff !important; } }"}</style>
+      <style>{"@media print { body, body *:not(.print-sheet, .print-sheet *) { background: #fff !important; } .print-table tr.print-total-row { break-before: avoid; } }"}</style>
       <ReportPrintActions backHref={assetHistoryScreenHref(filters)} backLabel="Back to Asset Repair History" />
 
       <ReportPrintFilterBar range={filters.range} from={filters.from} to={filters.to} division={filters.division} divisions={REPORT_DIVISIONS} allowAllDates>
@@ -112,6 +113,19 @@ export default async function AssetRepairHistoryPrintPage({
           ...(filters.assetId ? [{ label: "Asset", value: selectedAsset ? `${selectedAsset.code} — ${selectedAsset.name}` : "Asset not found" }] : []),
         ]}
         summary={summary}
+        closing={
+          !tooMany && jobCardCount > 0 ? (
+            <section className="mt-3">
+              <h3 className="border-b border-[#E5E7EB] pb-1 text-[10px] font-black uppercase tracking-wide">Report Totals</h3>
+              <p className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1 text-[10.5px]">
+                <span>Job Cards: <strong>{jobCardCount}</strong></span>
+                {totals && <span>Labour Charges: <strong>{formatKwd(totals.labour)} KWD</strong></span>}
+                {totals && <span>Material Charges: <strong>{formatKwd(totals.material)} KWD{totals.incomplete > 0 ? " — Incomplete" : ""}</strong></span>}
+                {totals && totals.notIncluded > 0 && <strong className="text-[#B45309]">{formatKwd(totals.notIncluded)} KWD not included</strong>}
+              </p>
+            </section>
+          ) : null
+        }
         notes={
           "Current Location is where the asset is now, not necessarily where the repair was done." +
           (totals ? " Charges are the final closure amounts for closed Job Cards and the amounts recorded to date for open ones." : "")
@@ -166,6 +180,7 @@ export default async function AssetRepairHistoryPrintPage({
                             {formatKwd(c.charges.material)}
                             {isOpenJobCard(c.status) && <span className="block text-[8.5px] text-[#6B7280]">To date</span>}
                             {c.charges.checks.length > 0 && <span className="block text-[8.5px] font-bold text-[#B45309]">Incomplete</span>}
+                            {c.charges.notIncluded > 0 && <NotIncluded amount={c.charges.notIncluded} />}
                           </td>
                         )}
                       </tr>
@@ -208,15 +223,22 @@ export default async function AssetRepairHistoryPrintPage({
   );
 }
 
+function NotIncluded({ amount }: { amount: number }) {
+  return <span className="block text-[8.5px] font-bold text-[#B45309]">{formatKwd(amount)} KWD not included</span>;
+}
+
 function TotalRow({ label, totals, strong = false }: { label: string; totals: ChargeTotals; strong?: boolean }) {
   return (
-    <tr className={strong ? "bg-gray-100 font-black" : "bg-gray-50 font-bold"}>
+    <tr className={`print-total-row ${strong ? "bg-gray-100 font-black" : "bg-gray-50 font-bold"}`}>
       <td colSpan={8} className={`${CELL} text-right`}>
         {label}
         {totals.incomplete > 0 && <span className="text-[#B45309]"> — incomplete for {totals.incomplete} Job Card{totals.incomplete === 1 ? "" : "s"}</span>}
       </td>
       <td className={`${CELL} ${AMOUNT}`}>{formatKwd(totals.labour)}</td>
-      <td className={`${CELL} ${AMOUNT}`}>{formatKwd(totals.material)}</td>
+      <td className={`${CELL} ${AMOUNT}`}>
+        {formatKwd(totals.material)}
+        {totals.notIncluded > 0 && <NotIncluded amount={totals.notIncluded} />}
+      </td>
     </tr>
   );
 }

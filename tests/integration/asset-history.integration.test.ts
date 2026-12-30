@@ -147,13 +147,16 @@ describe("Asset Repair History", () => {
   });
   it("29 KWD issued against a 2 KWD closure keeps the closure amount and is marked incomplete", async () => {
     const c = find(await report(manager()), known).charges!;
-    assert.deepEqual([c.labour, c.material], [3, 2]);
+    assert.deepEqual([c.labour, c.material, c.notIncluded], [3, 2, 27]);
     assert.equal(c.checks.length, 1);
     assert.match(c.checks[0], /not on the Job Card's material list, not included: 27\.000 KWD/);
   });
   it("stock issued after closure does not change the final amount", async () => {
     const c = find(await report(manager()), late).charges!;
-    assert.equal(c.material, 4.125);
+    assert.deepEqual([c.material, c.notIncluded], [4.125, 4.125]);
+    assert.match(c.checks.join(), /Job Card and Cost Reports show 8\.250 KWD/);
+    const other = await getJobCardCostTotalsBulk(await prisma.work_orders.findMany({ where: { id: late }, select: { id: true, total_labor_cost: true, total_material_cost: true } }));
+    assert.equal(other.get(late)!.materialCost, 8.25);
     assert.match(c.checks.join(), /Issued after closure, not included: 4\.125 KWD/);
   });
   it("an open card shows charges to date and flags a missing price", async () => {
@@ -164,8 +167,8 @@ describe("Asset Repair History", () => {
   it("Job Card charges add up to the asset and report totals; deleted cards are left out", async () => {
     const r = await report(manager());
     assert.equal(r.jobCardCount, 4);
-    assert.deepEqual(r.assets[0].totals, { labour: 3, material: 6.125, incomplete: 2 });
-    assert.deepEqual(r.totals, { labour: 3.333, material: 9.125, incomplete: 3 });
+    assert.deepEqual(r.assets[0].totals, { labour: 3, material: 6.125, notIncluded: 31.125, incomplete: 2 });
+    assert.deepEqual(r.totals, { labour: 3.333, material: 9.125, notIncluded: 31.125, incomplete: 3 });
   });
   it("agrees with the shared Job Card cost where nothing was issued after closure", async () => {
     const shared = await getJobCardCostTotalsBulk(await prisma.work_orders.findMany({ where: { id: { in: [known, open] } }, select: { id: true, total_labor_cost: true, total_material_cost: true } }));
@@ -182,7 +185,7 @@ describe("Asset Repair History", () => {
     assert.equal(r.jobCardCount, 4);
     assert.equal(r.totals, null);
     assert.ok(r.assets.every((a) => a.totals === null && a.jobCards.every((c) => c.charges === null)));
-    assert.doesNotMatch(JSON.stringify(r), /KWD|labour|material"/);
+    assert.doesNotMatch(JSON.stringify(r), /KWD|labour|material"|notIncluded/);
   });
   it("Job Card visibility still applies", async () => {
     const r = await report(context("maintenance_data_entry", { userId: otherId }));

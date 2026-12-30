@@ -35,8 +35,8 @@ export type AssetHistoryJobCard = {
   charges: JobCardCharges | null;
 };
 
-/** Totals of a set of Job Cards; `incomplete` counts those with a check note. */
-export type ChargeTotals = { labour: number; material: number; incomplete: number };
+/** Totals of a set of Job Cards; `incomplete` counts those with a check note, `notIncluded` is the known value left out of `material`. */
+export type ChargeTotals = { labour: number; material: number; notIncluded: number; incomplete: number };
 
 export type AssetHistoryAsset = {
   id: string;
@@ -70,6 +70,7 @@ function totalsOf(cards: AssetHistoryJobCard[]): ChargeTotals {
   return {
     labour: round3(charges.reduce((sum, c) => sum + c.labour, 0)),
     material: round3(charges.reduce((sum, c) => sum + c.material, 0)),
+    notIncluded: round3(charges.reduce((sum, c) => sum + c.notIncluded, 0)),
     incomplete: charges.filter((c) => c.checks.length > 0).length,
   };
 }

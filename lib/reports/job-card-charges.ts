@@ -17,6 +17,8 @@ import { getJobCardPricingBulk } from "@/lib/work-orders/job-card-cost-summary";
 export type JobCardCharges = {
   labour: number;
   material: number;
+  /** Value of stock issued to the card but left out of `material` (issues without any price add nothing here). */
+  notIncluded: number;
   /** Why the charges may be incomplete; empty when nothing is wrong. */
   checks: string[];
 };
@@ -26,13 +28,13 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000;
 const kwd = (n: number) => `${n.toFixed(3)} KWD`;
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
-/** What a set of issues is worth, naming any part without a saved price. */
-function worth(issues: Array<{ quantity: number; storedUnitCost: number | null }>): string {
-  const priced = issues.filter((i) => i.storedUnitCost !== null);
-  const value = round3(priced.reduce((sum, i) => sum + i.quantity * i.storedUnitCost!, 0));
-  const unknown = issues.length - priced.length;
-  if (priced.length === 0) return "price unknown";
-  return unknown > 0 ? `${kwd(value)}, plus ${count(unknown, "issue")} with no price` : kwd(value);
+const sum = (values: Array<number | null>) => round3(values.reduce<number>((total, v) => total + (v ?? 0), 0));
+
+/** What a set of issues is worth, naming any part without a price. */
+function worth(values: Array<number | null>): string {
+  const unknown = values.filter((v) => v === null).length;
+  if (unknown === values.length) return "price unknown";
+  return unknown > 0 ? `${kwd(sum(values))}, plus ${count(unknown, "issue")} with no price` : kwd(sum(values));
 }
 
 export async function getJobCardCharges(
@@ -57,20 +59,25 @@ export async function getJobCardCharges(
       const { columns, labour, priced, issued } = pricing.get(card.id)!;
       const late = new Set(card.closedAt ? issued.filter((m) => (issuedAt.get(m.id)?.getTime() ?? 0) > card.closedAt!.getTime()).map((m) => m.id) : []);
       const listed = [...priced.materialLineById.values()].flatMap((l) => l.issues);
-      const listedIds = new Set(listed.map((m) => m.movementId));
-      const lateListedCost = listed.reduce((sum, m) => sum + (late.has(m.movementId) ? (m.totalCost ?? 0) : 0), 0);
+      const listedCost = new Map(listed.map((m) => [m.movementId, m.totalCost]));
+      // A listed issue is worth what the Job Card charges for it, any other its saved price.
+      const valueOf = (m: (typeof issued)[number]) => (listedCost.has(m.id) ? listedCost.get(m.id)! : m.storedUnitCost === null ? null : round3(m.quantity * m.storedUnitCost));
+      const lateListedCost = sum(listed.filter((m) => late.has(m.movementId)).map((m) => m.totalCost));
+      const material = round3(columns.materialCost - lateListedCost);
 
       const checks: string[] = [];
-      const unlisted = issued.filter((m) => !listedIds.has(m.id) && !late.has(m.id));
+      const unlisted = issued.filter((m) => !listedCost.has(m.id) && !late.has(m.id)).map(valueOf);
+      const afterClosure = issued.filter((m) => late.has(m.id)).map(valueOf);
       if (unlisted.length > 0) checks.push(`Issued but not on the Job Card's material list, not included: ${worth(unlisted)}`);
-      if (late.size > 0) checks.push(`Issued after closure, not included: ${worth(issued.filter((m) => late.has(m.id)))}`);
+      if (afterClosure.length > 0) checks.push(`Issued after closure, not included: ${worth(afterClosure)}`);
+      if (lateListedCost > 0) checks.push(`The Job Card and Cost Reports show ${kwd(columns.materialCost)} because they add the stock issued after closure`);
       if (columns.unpricedMaterialLines > 0) checks.push(`${count(columns.unpricedMaterialLines, "material")} with no price, not included`);
       if (card.status === "Closed" && !card.closedAt) checks.push("No closure record, so the closure amount cannot be confirmed");
       if (labour?.workers.some((w) => w.total_minutes > 0 && w.hourly_rate_snapshot === 0)) checks.push("Worker time with no hourly rate");
       if (columns.laborNeedsReview) checks.push(`Older labour entry not added, may be a duplicate: ${kwd(columns.legacyLaborLinesCost)}`);
       if (columns.materialNeedsReview) checks.push(`Older material entry not added, may be a duplicate: ${kwd(columns.legacyMaterialLinesCost)}`);
 
-      result.set(card.id, { labour: columns.laborCost, material: round3(columns.materialCost - lateListedCost), checks });
+      result.set(card.id, { labour: columns.laborCost, material, notIncluded: sum([...unlisted, ...afterClosure]), checks });
     }
   }
   return result;

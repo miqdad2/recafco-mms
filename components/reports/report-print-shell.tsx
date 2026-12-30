@@ -40,6 +40,7 @@ export function ReportPrintShell({
   filters,
   summary,
   notes,
+  closing,
   orientation = "portrait",
   pageNumbers = false,
   children,
@@ -55,6 +56,8 @@ export function ReportPrintShell({
   filters: PrintFilterItem[];
   summary: PrintSummaryItem[];
   notes?: string;
+  /** Printed on the same page as the notes and signatures, so nobody signs a page without the totals. */
+  closing?: React.ReactNode;
   children: React.ReactNode;
 }) {
   const reportReference = `RPT-${generatedAtIso.slice(0, 10).replace(/-/g, "")}-${generatedAtIso.slice(11, 16).replace(":", "")}`;
@@ -76,6 +79,7 @@ export function ReportPrintShell({
             max-width: 100% !important;
           }
           .print-signatures { break-inside: avoid; page-break-inside: avoid; }
+          .print-closing { break-inside: avoid; break-before: avoid; }
           .avoid-break { page-break-inside: avoid; break-inside: avoid; }
           .print-table-heading { break-after: avoid; page-break-after: avoid; }
           .print-table thead { display: table-header-group; }
@@ -131,6 +135,8 @@ export function ReportPrintShell({
             protects each <tr> from being split mid-row. */}
         {children}
 
+        <div className={closing ? "print-closing" : undefined}>
+        {closing}
         {notes && (
           <section className="avoid-break mt-3">
             <h3 className="border-b border-[#E5E7EB] pb-1 text-[10px] font-black uppercase tracking-wide">Notes</h3>
@@ -152,6 +158,7 @@ export function ReportPrintShell({
         <p className="mt-4 border-t border-[#E5E7EB] pt-2 text-center text-[8.5px] text-[#9CA3AF]">
           Generated from RECAFCO Maintenance Management System
         </p>
+        </div>
       </article>
     </div>
   );
