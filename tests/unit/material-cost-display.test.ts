@@ -29,5 +29,11 @@ describe("Edit Job Card estimated material cost wording", () => {
     assert.equal(text([{ kind: "saved_elsewhere" }, priced(2)]), "Priced items: 2.000 KWD · 1 item using a saved price, not included");
     assert.equal(text([{ kind: "saved_elsewhere" }, missing]), "Estimated Material Cost: Not priced yet · 1 item missing a price · 1 item using a saved price, not included");
   });
+  it("a price the viewer may not see: the same words whether one is saved or not", () => {
+    const hidden: LineEstimate = { kind: "not_shown" };
+    assert.equal(text([hidden, hidden]), "Estimated Material Cost: Not shown");
+    assert.equal(text([priced(5), hidden]), "Priced items: 5.000 KWD · 1 item not shown");
+    assert.equal(text([hidden, missing]), "Estimated Material Cost: Not shown · 1 item missing a price · 1 item not shown");
+  });
   it("a priced line whose quantity is not a number", () => assert.equal(text([{ kind: "bad_quantity" }, priced(2)]), "Priced items: 2.000 KWD · 1 item with a quantity to check"));
 });

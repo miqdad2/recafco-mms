@@ -19,7 +19,7 @@ import { knownCostLabel, type KnownUnitCost } from "@/lib/store/known-cost";
 import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import { MAX_INVENTORY_EDIT_ROWS } from "@/lib/work-orders/job-card-edit-materials";
 import { MANUAL_DESCRIPTION_MAX, MANUAL_NOTES_MAX, MANUAL_REQUIREMENT_UNITS } from "@/lib/work-orders/manual-requirements";
-import { estimatedMaterialCostText, NOT_PRICED_YET, type LineEstimate } from "@/lib/work-orders/material-cost-display";
+import { estimatedMaterialCostText, NOT_PRICED_YET, NOT_SHOWN, type LineEstimate } from "@/lib/work-orders/material-cost-display";
 import { materialLineTotal, parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
 
 // Edit Job Card — Materials tab. One list for Inventory materials, manual
@@ -134,6 +134,10 @@ export function JobCardMaterialsEditor({
   }, [addedUid]);
   const [flags, setFlags] = useState(initialPriceFlags);
   const showPrices = flags.canView;
+  // Lines whose saved issue / Manager's price this viewer may not see: the server
+  // leaves the field out of every line, priced or not, so this never tells which.
+  const [restricted] = useState(() => new Set([...inventoryLines.filter((l) => l.actualIssuePrice === undefined), ...manualLines.filter((l) => l.confirmedPrice === undefined)].map((l) => l.id)));
+  const priceRestricted = (r: Row) => r.id !== null && restricted.has(r.id) && r.price.trim() === "";
   const canEditPrices = flags.canEditJobCard;
 
   // A save refused because another user changed a default: ask on that line.
@@ -246,6 +250,7 @@ export function JobCardMaterialsEditor({
 
   const estimateOf = (r: Row): LineEstimate => {
     const unitPrice = unitPriceOf(r);
+    if (unitPrice === null && priceRestricted(r)) return { kind: "not_shown" };
     if (unitPrice === null) return (r.kind === "inventory" ? r.actualIssuePrice : r.confirmedPrice) !== null && r.price.trim() === "" ? { kind: "saved_elsewhere" } : { kind: "missing" };
     const total = materialLineTotal(Number(r.quantity), unitPrice);
     return total === null ? { kind: "bad_quantity" } : { kind: "priced", total };
@@ -494,7 +499,7 @@ export function JobCardMaterialsEditor({
                     <>
                       {/* Sent back unchanged: the prices of this list are posted together. */}
                       {canEditPrices ? <input type="hidden" name={n("price")} value={r.price} /> : null}
-                      <p data-readonly-price className="text-sm tabular-nums text-[#111827] xl:pt-3 xl:text-right">{!showPrices ? <span className="text-[#6B7280]" title="You do not have access to prices">Not shown</span> : unitPrice !== null || savedPrice !== null ? formatUnitCost((unitPrice ?? savedPrice)!) : <span className="text-[#6B7280]">Not entered</span>}</p>
+                      <p data-readonly-price className="text-sm tabular-nums text-[#111827] xl:pt-3 xl:text-right">{!showPrices ? <span className="text-[#6B7280]" title="You do not have access to prices">Not shown</span> : unitPrice !== null || savedPrice !== null ? formatUnitCost((unitPrice ?? savedPrice)!) : <span className="text-[#6B7280]">{priceRestricted(r) ? NOT_SHOWN : "Not entered"}</span>}</p>
                     </>
                   )}
                   {showPrices && known && r.price.trim() === "" ? <span className="mt-1 block text-right text-xs text-[#4B5563]">{knownCostLabel(known)}</span> : null}
@@ -520,7 +525,7 @@ export function JobCardMaterialsEditor({
                       estimate.total.toFixed(3)
                     ) : (
                       <span className="font-normal text-[#6B7280]">
-                        {estimate.kind === "bad_quantity" ? "Check quantity" : estimate.kind === "saved_elsewhere" ? "Not in estimate" : !parsedPrice.ok ? "Check price" : NOT_PRICED_YET}
+                        {estimate.kind === "bad_quantity" ? "Check quantity" : estimate.kind === "saved_elsewhere" ? "Not in estimate" : estimate.kind === "not_shown" ? NOT_SHOWN : !parsedPrice.ok ? "Check price" : NOT_PRICED_YET}
                       </span>
                     )}
                   </p>
