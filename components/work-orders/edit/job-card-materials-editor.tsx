@@ -8,6 +8,7 @@ import { Lock, Plus, Search, X } from "lucide-react";
 import { getJobCardPriceInfoAction, getMaterialPriceFlagsAction, browseInventoryForJobCardAction, type JobCardPriceInfo } from "@/app/actions/offline-inventory";
 import { InventoryPickerModal } from "@/components/store/inventory-picker-modal";
 import type { OfflineInventorySearchMatch } from "@/lib/store/offline-inventory-data";
+import { stockNeedText } from "@/lib/work-orders/stock-need";
 import { shortRequestNumber } from "@/lib/parts-requests/request-correction";
 import { displayPartsRequestStatus } from "@/lib/display/parts-request-labels-display";
 import { NO_DEFAULT_CHOICE, UseAsDefaultPrice, type DefaultChoice } from "@/components/work-orders/use-as-default-price";
@@ -440,7 +441,7 @@ export function JobCardMaterialsEditor({
                 ) : null}
                 {r.kind === "inventory" && r.available !== null && qty - r.issued > r.available + 1e-9 ? (
                   <p role="status" className="col-span-2 text-xs font-semibold text-amber-800 lg:col-span-7 lg:col-start-2">
-                    Not enough in stock: {fmtQty(Math.max(r.available, 0))} {r.unit} available, {fmtQty(qty - r.issued)} {r.unit} needed. The line can be saved, but nothing is ordered by saving.
+                    {stockNeedText({ available_now: r.available, shortage_qty: qty - r.issued - Math.max(r.available, 0) })}. Save the full quantity; saving does not order the missing part.
                   </p>
                 ) : null}
                 {issuedLocked ? (
@@ -527,7 +528,7 @@ export function JobCardMaterialsEditor({
             Material in stock: issue it with Process Materials on Daily Activity or{" "}
             <Link href={`${detailHref}?tab=materials`} className="font-semibold underline">the Job Card</Link>.
           </li>
-          {!openRequest && canRequestMaterials ? <li>Not enough in stock: after saving, use Request Materials for This Job. The Manager approves it.</li> : null}
+          {!openRequest && canRequestMaterials ? <li>Not enough in stock: after saving, use Request Materials for This Job for the missing quantity. The Manager approves it.</li> : null}
         </ul>
       </div>
     </div>

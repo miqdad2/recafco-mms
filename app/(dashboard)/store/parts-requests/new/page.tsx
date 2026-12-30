@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { PartsRequestWizard } from "@/components/store/parts-request-wizard";
 import type { WorkOrderOption } from "@/components/store/parts-request-wizard";
 import { GeneralInventoryRequestForm } from "@/components/store/general-inventory-request-form";
@@ -5,7 +7,9 @@ import { BackLink } from "@/components/ui/back-link";
 import { PageBreadcrumb } from "@/components/ui/page-breadcrumb";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireUser } from "@/lib/auth/context";
+import { getOpenRequestForJobCard, getShortagePrefill } from "@/lib/backend/parts-requests/shortage-prefill";
 import { prisma } from "@/lib/db/prisma";
+import { displayPartsRequestStatus } from "@/lib/display/parts-request-labels-display";
 import { canEditRequestPrices, isManagerRole } from "@/lib/security/permissions";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { formatDate } from "@/lib/utils";
@@ -149,6 +153,12 @@ export default async function NewPartsRequestPage({
       : Promise.resolve(null),
   ]);
 
+  // Request Materials for This Job: one open request at a time, and the form
+  // starts with what this Job Card is short of.
+  const [openRequest, shortage] = rawPreselected
+    ? await Promise.all([getOpenRequestForJobCard(rawPreselected.id), getShortagePrefill(rawPreselected.id)])
+    : [null, []];
+
   const workOrders: WorkOrderOption[] = rawWorkOrders.map(mapWo);
   const preselectedWorkOrder: WorkOrderOption | null = rawPreselected
     ? mapWo(rawPreselected)
@@ -169,11 +179,24 @@ export default async function NewPartsRequestPage({
         actions={<BackLink href="/store/parts-requests" label="Back to Materials Requests" />}
       />
       <div className="p-4 lg:p-6">
+        {openRequest ? (
+          <section role="status" className="mx-auto max-w-3xl rounded-md border border-amber-300 bg-amber-50 p-5">
+            <h2 className="text-lg font-bold text-[#92400E]">This Job Card already has an open request</h2>
+            <p className="mt-1 text-sm text-[#111827]">
+              Materials Request {openRequest.parts_request_number ?? ""} · {displayPartsRequestStatus(openRequest.status)}. Use this request; a second one cannot be made while it is open. If its quantity is wrong, ask your Manager to return it for correction.
+            </p>
+            <Link href={`/store/parts-requests/${openRequest.id}`} className="mt-3 inline-flex min-h-11 items-center rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white hover:bg-[#c8181e]">
+              View Request
+            </Link>
+          </section>
+        ) : (
         <PartsRequestWizard
+          shortage={shortage}
           workOrders={workOrders}
           preselectedWorkOrderId={preselectedId || undefined}
           preselectedWorkOrder={preselectedWorkOrder}
         />
+        )}
       </div>
     </>
   );

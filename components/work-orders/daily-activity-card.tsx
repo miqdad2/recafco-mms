@@ -32,6 +32,7 @@ import type { MaterialFulfillment } from "@/lib/work-orders/material-fulfillment
 // already on the card — never a re-guess from rendered text.
 import { deriveSimpleWorkerState } from "@/lib/work-orders/hours-variance";
 import { countedWorkers, supervisorsFirst, type RequirementConfirmation, type RequirementState } from "@/lib/work-orders/closure-readiness";
+import { REQUEST_FOR_JOB_LABEL, stockNeedText } from "@/lib/work-orders/stock-need";
 import { NotRequiredButton, NotRequiredNote } from "@/components/work-orders/requirement-not-required";
 import { formatKuwaitDateTime } from "@/lib/format/kuwait-time";
 import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
@@ -557,7 +558,7 @@ function computeGuidance(
     return { message: "Job Card closed.", button: null, urgent: false };
   }
   if (materials.state === "pending") {
-    return { message: card.requestNote ?? "Materials are pending. Process remaining materials before closure.", button: "materials", urgent: true };
+    return { message: card.requestNote ?? card.materialAlert ?? "Materials are pending. Complete them before closure.", button: "materials", urgent: true };
   }
   if (workers.working > 0) {
     return { message: "Worker is currently working. Finish work before requesting closure.", button: "workers", urgent: false };
@@ -997,6 +998,7 @@ export function DailyActivitySelectedPanel({
                         ? "Partially Available"
                         : "Needs Receiving"}
                 </span>
+                {stockNeedText(f) ? <span className="block font-bold text-[#B45309]">{stockNeedText(f)}</span> : null}
               </li>
             ))}
           </ul>
@@ -1029,10 +1031,10 @@ export function DailyActivitySelectedPanel({
             </Link>
           </div>
         ) : null}
-        {isOpen && card.requirements.requestMaterialsHref && !(missingMaterials && !card.requirements.addMaterialsHref) ? (
+        {isOpen && card.requirements.requestMaterialsHref && card.materialsActionLabel !== REQUEST_FOR_JOB_LABEL && !(missingMaterials && !card.requirements.addMaterialsHref) ? (
           <p className="mt-1.5 text-xs text-[#4B5563]">
             Not in stock?{" "}
-            <Link href={card.requirements.requestMaterialsHref} className="font-bold text-[#111827] underline hover:text-[#ED1C24]">Request Materials for This Job</Link>
+            <Link href={card.requirements.requestMaterialsHref} className="font-bold text-[#111827] underline hover:text-[#ED1C24]">{REQUEST_FOR_JOB_LABEL}</Link>
           </p>
         ) : null}
         {!materialsActionIsPrimary ? (

@@ -576,10 +576,12 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
     hasRequiredMaterialsTracking &&
     data.canReceiveMaterials &&
     jobCardIsOpen &&
+    // No open request: Request Materials for This Job (below) is the next step.
+    hasActiveMaterialsRequest &&
     (materialsAvailability === "shortage" || materialsAvailability === "partial");
   const showMaterialsCompletedLabel = hasRequiredMaterialsTracking && materialsAvailability === "fulfilled";
   const issueMaterialLabel = materialsAvailability === "partial" ? "Issue Available" : "Issue Material";
-  const receiveMaterialLabel = materialsAvailability === "partial" ? "Receive Shortage" : "Receive Materials";
+  const receiveMaterialLabel = activePartsRequest?.status === "Requested" ? "View Request" : materialsAvailability === "partial" ? "Receive Shortage" : "Receive Materials";
   // Issue links to the Job Card detail page's Materials section, where the
   // real per-material Issue links (Unit 6/8C) live — this popup doesn't have
   // the per-material balance-key granularity to issue directly. Receive
@@ -718,8 +720,8 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
   const nextActionText = (() => {
     if (data.status === "Closed") return "This Job Card is closed.";
     if (data.status === "Closure Requested") return "Waiting for Manager closure approval.";
-    if (materialsAvailability === "shortage") return "Materials are pending. Receive materials when they arrive.";
-    if (materialsAvailability === "partial") return "Some materials are available. Issue available stock and receive shortage later.";
+    if (materialsAvailability === "shortage") return hasActiveMaterialsRequest ? "Materials are pending. They can be issued after the delivery is received." : "Materials are not in stock. Request the missing quantity.";
+    if (materialsAvailability === "partial") return hasActiveMaterialsRequest ? "Part of the materials is in stock. Issue it now; the rest is on the open request." : "Part of the materials is in stock. Issue it now and request the missing quantity.";
     if (hasAnyAssignment && materialsAvailability === "issuable") return "Materials are available. Issue materials to this Job Card.";
     if (!hasRequiredMaterialsTracking && data.open_parts_requests_count > 0) return "Materials are pending. Receive materials before continuing.";
     if (!hasAnyAssignment) return "Assign workers to start tracking work.";

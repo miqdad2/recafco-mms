@@ -5,6 +5,7 @@ import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
 import { WorkerProfilesView } from "@/components/admin/worker-profiles-view";
 import { requirePermission } from "@/lib/auth/context";
 import { canViewCosts as canViewCostsForContext, isManagerRole } from "@/lib/security/permissions";
+import { withoutLaborCosts } from "@/lib/work-orders/hide-labor-costs";
 import { listWorkerProfiles, stripSalaryForNonManager } from "@/lib/backend/workers/service";
 
 // Work Assignment and Worker Profiles Foundation Unit 7, Task 3. Reuses
@@ -26,7 +27,9 @@ export default async function WorkerProfilesPage() {
   // Worker Salary Breakdown and Manager Labor Cost View Unit 10G.41B, Task
   // 10: strip the salary breakdown out of the actual data sent to a Data
   // Entry browser, not just out of what worker-profiles-view.tsx renders.
-  const workers = (await listWorkerProfiles()).map((w) => stripSalaryForNonManager(w, canManageWorkerProfiles));
+  const listed = (await listWorkerProfiles()).map((w) => stripSalaryForNonManager(w, canManageWorkerProfiles));
+  // A Manager who edits profiles needs the real rate in the form.
+  const workers = canViewCosts || canManageWorkerProfiles ? listed : withoutLaborCosts(listed);
 
   return (
     <>

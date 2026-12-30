@@ -18,29 +18,17 @@ import { writeAuditLog } from "@/lib/audit/log";
 import { assertMayTypeIssuePrice } from "@/lib/backend/material-prices/permissions";
 import { resolveIssuePriceInTx } from "@/lib/backend/store/issue-pricing";
 
-// Unified Material Processing Flow Unit 10G.23.
+// Process Materials: issues what is in stock to the Job Card, one confirmation
+// for every required line. It never receives: a missing quantity is requested,
+// approved by the Manager and recorded when it is delivered (issueMaterials,
+// lib/backend/parts-requests/service.ts). Until 2026-12-29 it recorded any
+// shortage as RECEIVED without a request, an approval or a delivery.
 //
-// Replaces Daily Activity's "Issue Available -> Receive Materials -> Issue
-// Available again" two-step dance with one action: for every required-
-// materials line that isn't fully issued yet, receive whatever shortage
-// exists (skipped entirely when nothing is short), then issue the full
-// remaining requirement. Writes directly against work_order_required_parts
-// + offline_inventory_movements — the same tables/conventions
-// getMaterialFulfillmentForWorkOrder and issueOfflineMaterialAction already
-// use — deliberately bypassing the parts_request_items table for the writes
-// themselves (unlike the old per-item Receive Materials modal) so the real
-// required unit (work_order_required_parts.unit_of_measure) is always used
-// directly, not the hardcoded-"PCS" fallback Unit 10G.14 had to work around
-// on that older path. No second inventory system, no new movement_type, no
-// bypassed history: every quantity that moves is still one real RECEIVED or
-// ISSUED offline_inventory_movements row, exactly like every other
-// Receive/Issue surface in this app already writes.
+// Every quantity that moves is one ISSUED offline_inventory_movements row, like
+// every other issue in this app; stock is read again under the material's lock.
 
 function assertCanProcessMaterials(context: CurrentUserContext) {
-  // Both existing gates, not a new permission — Task 12 explicitly forbids
-  // adding a new broad permission. Process Materials does both a receive and
-  // an issue, so it requires whichever of the two existing checks a given
-  // role's grant is missing to fail loudly rather than silently skip a step.
+  // The two gates this action has always had; who may use it is unchanged.
   if (!canManageOfflineInventory(context)) {
     throw new AppError("You do not have permission to issue materials for this Job Card.", { code: "FORBIDDEN" });
   }
@@ -52,21 +40,19 @@ function assertCanProcessMaterials(context: CurrentUserContext) {
 export type ProcessJobCardMaterialsResult = {
   workOrderId: string;
   workOrderNumber: string | null;
-  receivedCount: number;
   issuedCount: number;
   skippedCount: number;
+  /** Lines that still need material that is not in stock. */
+  shortCount: number;
   message: string;
 };
 
-function buildResultMessage(receivedCount: number, issuedCount: number): string {
-  if (receivedCount === 0 && issuedCount === 0) return "No remaining materials to process.";
-  const parts: string[] = [];
-  if (receivedCount > 0) parts.push(`received ${receivedCount} item${receivedCount === 1 ? "" : "s"}`);
-  if (issuedCount > 0) parts.push(`issued ${issuedCount} item${issuedCount === 1 ? "" : "s"}`);
-  // Task 4's own example: "Materials processed successfully. Received 1 item
-  // and issued 2 items." — capitalize only the first clause.
-  const body = parts.join(" and ");
-  return `Materials processed successfully. ${body.charAt(0).toUpperCase()}${body.slice(1)}.`;
+const lines = (n: number) => `${n} material${n === 1 ? "" : "s"}`;
+
+function buildResultMessage(issuedCount: number, shortCount: number): string {
+  if (issuedCount === 0) return "No remaining materials to process.";
+  const still = shortCount > 0 ? ` ${lines(shortCount)} still short. Use Request Materials for This Job for the missing quantity.` : "";
+  return `Issued ${lines(issuedCount)} from stock.${still}`;
 }
 
 async function resolveCurrentBalanceAndIssuedInTx(
@@ -143,12 +129,12 @@ export async function processJobCardMaterials(
     const candidates = fulfillment.filter((f) => f.remaining_qty > 1e-9);
 
     if (candidates.length === 0) {
-      return { workOrderNumber: wo.work_order_number, receivedCount: 0, issuedCount: 0, skippedCount: fulfillment.length };
+      return { workOrderNumber: wo.work_order_number, issuedCount: 0, skippedCount: fulfillment.length, shortCount: 0 };
     }
 
     const counterparty = `Job Card ${wo.work_order_number ?? workOrderId}`;
-    let receivedCount = 0;
     let issuedCount = 0;
+    let shortCount = 0;
     let raceSkipped = 0;
 
     // Sequential (not Promise.all) — required materials rows rarely exceed a
@@ -169,39 +155,10 @@ export async function processJobCardMaterials(
         continue;
       }
 
-      let availableNow = available;
-      const shortageNow = Math.max(remainingNow - availableNow, 0);
-
-      if (shortageNow > 1e-9) {
-        // Unit 10G.14 note carried forward: unit comes directly from this
-        // required-parts row (line.unit), never a parts_request_items
-        // fallback — the exact bug that unit fixed for the older receive
-        // path never applies here because this path never reads
-        // parts_request_items' own (nonexistent) unit column at all.
-        await tx.offline_inventory_movements.create({
-          data: {
-            movement_type: "RECEIVED",
-            movement_date: new Date(),
-            part_id: line.part_id,
-            manual_material_name: line.part_id ? null : line.description,
-            manual_part_number: line.part_id ? null : line.part_number,
-            category: normalizeCategory(null),
-            quantity: shortageNow,
-            unit: line.unit,
-            counterparty,
-            purpose: `Process Materials — required for ${wo.work_order_number ?? workOrderId}`,
-            related_work_order_id: workOrderId,
-            created_by: context.userId,
-          },
-        });
-        availableNow += shortageNow;
-        receivedCount += 1;
-      }
-
-      // Task 8 — after any needed receive, availableNow >= remainingNow
-      // always holds, so issueQty is just remainingNow; min() kept anyway as
-      // a defensive floor rather than trusting that invariant blindly.
-      const issueQty = Math.min(remainingNow, availableNow);
+      // Only what is really in stock is issued. The rest stays on the Job Card
+      // as remaining until a delivery is received.
+      const issueQty = Math.min(remainingNow, Math.max(available, 0));
+      if (remainingNow - issueQty > 1e-9) shortCount += 1;
       if (issueQty > 1e-9) {
         // The price this issue keeps: typed for this line, else the last
         // known cost, else unknown.
@@ -241,15 +198,18 @@ export async function processJobCardMaterials(
     // issueOfflineMaterialAction already calls after a direct Offline
     // Inventory issue, reused verbatim rather than reimplemented. A no-op
     // when there's nothing linked or materials aren't fully done yet.
-    if (receivedCount > 0 || issuedCount > 0) {
+    if (issuedCount === 0 && shortCount > 0) {
+      throw new AppError("Nothing was issued: the remaining materials are not in stock. Use Request Materials for This Job. They can be issued after the delivery is received.", { code: "CONFLICT" });
+    }
+    if (issuedCount > 0) {
       await syncPartsRequestStatusAfterFullIssueInTx(tx, context, workOrderId);
     }
 
     return {
       workOrderNumber: wo.work_order_number,
-      receivedCount,
       issuedCount,
       skippedCount: alreadyDone + raceSkipped,
+      shortCount,
     };
   });
 
@@ -269,9 +229,9 @@ export async function processJobCardMaterials(
   return {
     workOrderId,
     workOrderNumber: inner.workOrderNumber,
-    receivedCount: inner.receivedCount,
     issuedCount: inner.issuedCount,
     skippedCount: inner.skippedCount,
-    message: buildResultMessage(inner.receivedCount, inner.issuedCount),
+    shortCount: inner.shortCount,
+    message: buildResultMessage(inner.issuedCount, inner.shortCount),
   };
 }

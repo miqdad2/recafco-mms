@@ -22,6 +22,7 @@ import { toKuwaitInputValue } from "@/lib/format/kuwait-time";
 import { canViewEntityFile } from "@/lib/security/file-access";
 import { getKnownUnitCosts } from "@/lib/backend/material-prices/known-costs";
 import { getDefaultJobCardPrices } from "@/lib/backend/material-prices/default-prices";
+import { withoutLaborCosts } from "@/lib/work-orders/hide-labor-costs";
 import { canViewCosts, hasPermission, materialPriceFlags } from "@/lib/security/permissions";
 import { getPendingClarificationForWorkOrder } from "@/lib/backend/workflows/queries";
 import { assignmentGates } from "@/lib/work-orders/assignment-edit";
@@ -249,7 +250,7 @@ export default async function EditWorkOrderPage({
   const workTime = (
     <WorkTimeTracking
       workOrderId={id}
-      summary={laborSummary}
+      summary={showCosts ? laborSummary : withoutLaborCosts(laborSummary)}
       canManageSessions={canManageWorkSessions}
       isManager={context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager"}
       closureRequested={rawWorkOrder.status === "Closure Requested"}

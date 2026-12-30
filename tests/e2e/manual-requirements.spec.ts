@@ -90,7 +90,8 @@ test("Desktop: a mixed Inventory + manual Job Card saves both kinds; the manual 
 
   await wizard.getByRole("button", { name: "Next" }).click(); // -> attachments
   await wizard.getByRole("button", { name: "Next" }).click(); // -> review
-  await expect(wizard.getByText(SERVICE_DESC)).toBeVisible();
+  // Earlier steps stay in the page, hidden: exactly one visible, in the review.
+  await expect(wizard.getByText(SERVICE_DESC).filter({ visible: true })).toHaveCount(1);
   await expect(wizard.getByText("· Manual entry").first()).toBeVisible();
   await wizard.getByRole("button", { name: "Create Job Card", exact: true }).click();
   await expect(page.getByText("Job Card Created Successfully")).toBeVisible({ timeout: 20_000 });
@@ -142,7 +143,7 @@ test.describe("Phone width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     await wizard.getByRole("button", { name: "Next" }).click();
     await wizard.getByRole("button", { name: "Next" }).click();
-    await expect(wizard.getByText(MOBILE_DESC)).toBeVisible();
+    await expect(wizard.getByText(MOBILE_DESC).filter({ visible: true })).toHaveCount(1);
     await wizard.getByRole("button", { name: "Create Job Card", exact: true }).click();
     await expect(page.getByText("Job Card Created Successfully")).toBeVisible({ timeout: 20_000 });
     const jobCardNumber = extractJobCardNumber((await page.locator("body").innerText()) ?? "");

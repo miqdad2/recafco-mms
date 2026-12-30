@@ -6,7 +6,9 @@ import { revalidatePath } from "next/cache";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getMaterialFulfillmentForWorkOrder, type MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
 import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
-import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
+import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
+import { openRequestMessage, openRequestStep } from "@/lib/parts-requests/request-correction";
+import { canCreatePartsRequest, canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import type { StoreSendMaterialsData } from "@/components/store/store-send-materials-popup";
 import { processJobCardMaterials, type ProcessJobCardMaterialsResult } from "@/lib/backend/work-orders/material-processing";
 import { AppError } from "@/lib/errors/app-error";
@@ -43,6 +45,10 @@ export type JobCardMaterialsModalData = {
   // request" definition Daily Activity's own page.tsx already uses. null
   // means there is nothing open to receive against right now.
   activeRequest: StoreSendMaterialsData | null;
+  /** The open request in words, for the missing quantity (null = none open). */
+  openRequest: { number: string | null; href: string; next: string } | null;
+  /** May start Request Materials for This Job. */
+  canRequest: boolean;
   // Optional issue price (lib/store/issue-price.ts). canSeePrices = cost
   // permission — everyone else gets false and empty maps, so no price ever
   // reaches their browser. canSetPrices also needs both price-editing rights.
@@ -92,6 +98,7 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
 
   const fulfillment = await getMaterialFulfillmentForWorkOrder(prisma, workOrderId);
   const activeRequestRow = wo.parts_requests[0] ?? null;
+  const requestFacts = activeRequestRow ? (await getRequestFacts(prisma, [activeRequestRow.id])).get(activeRequestRow.id) ?? null : null;
   const canSeePrices = canViewCosts(context);
   const canSetPrices = canEditJobCardIssuePrices(context);
   const suggestedUnitCostByLineId: Record<string, number | null> = {};
@@ -143,6 +150,19 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
     canIssue: canManageOfflineInventory(context),
     canReceive: canReceiveIssueMaterials(context),
     fulfillment,
+    openRequest: requestFacts
+      ? {
+          number: requestFacts.number,
+          href: `/store/parts-requests/${requestFacts.id}`,
+          next: openRequestMessage(
+            openRequestStep({ ...requestFacts, returned: requestFacts.returned !== null, jobCardLinesOpen: true, jobCardStockOnHand: false }),
+            requestFacts.number,
+            requestFacts.status,
+            context.role?.slug === "super_admin" || context.permissions.includes("parts_requests.approve")
+          ),
+        }
+      : null,
+    canRequest: canCreatePartsRequest(context),
     canSeePrices,
     canSetPrices,
     suggestedUnitCostByLineId,

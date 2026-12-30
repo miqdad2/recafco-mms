@@ -47,6 +47,8 @@ import { ESTIMATE_NOT_ENTERED, MATERIAL_PRICE_STATUS_LABEL, materialLineTotal, M
 import { canViewEntityFile } from "@/lib/security/file-access";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete, summarizeMaterialAvailability } from "@/lib/work-orders/material-fulfillment";
+import { withoutLaborCosts } from "@/lib/work-orders/hide-labor-costs";
+import { REQUEST_FOR_JOB_LABEL, stockNeedText } from "@/lib/work-orders/stock-need";
 import { isManualEntry } from "@/lib/work-orders/manual-requirements";
 import { buildBalanceKey, canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { getWorkOrderLaborSummary } from "@/lib/work-orders/work-session-totals";
@@ -647,7 +649,10 @@ export default async function WorkOrderDetailPage({
       : null;
   const canApproveRequests = context.role?.slug === "super_admin" || hasPermission(context, "parts_requests.approve");
   const requestReturnBlocked = requestStep === "return" && requestFacts ? await getReturnBlockedReason(prisma, requestFacts.id) : null;
-  // Process Materials may receive and issue in one step, so it needs both gates (as on Daily Activity).
+  // A delivery can be recorded on the open request now (approved, or made with the New Job Card).
+  const receivableRequest = requestFacts !== null && !requestFacts.needsApproval && requestFacts.returned === null;
+  const shortageLabel = !activeMaterialsRequest ? REQUEST_FOR_JOB_LABEL : receivableRequest ? "Receive Shortage" : "View Request";
+  // Process Materials issues stock on hand; the same two gates as its server action.
   const canProcessMaterials = canIssueFromJobCard && canReceiveIssueMaterials(context) && wo.status !== "Closure Requested" && requestFacts?.returned == null;
   // Add Materials opens this Job Card's own Materials tab: stock on hand is
   // picked there. The separate request form is only for stock to be received.
@@ -753,8 +758,13 @@ export default async function WorkOrderDetailPage({
     if (materialsAvailability === "partial") {
       const buttons: ActionButton[] = [];
       if (canIssueFromJobCard) buttons.push({ label: "Issue Available", href: "?tab=materials" });
-      buttons.push({ label: activeMaterialsRequest ? "Receive Shortage" : materialsButtonLabel, href: materialsButtonHref });
-      return { message: "Some materials are available. Issue available stock and receive shortage later.", buttons };
+      if (activeMaterialsRequest || canCreatePartsRequest) buttons.push({ label: shortageLabel, href: materialsButtonHref });
+      return {
+        message: activeMaterialsRequest
+          ? "Part of the materials is in stock. Issue it now; the rest is on the open request."
+          : "Part of the materials is in stock. Issue it now and request the missing quantity.",
+        buttons,
+      };
     }
     if (materialsAvailability === "issuable") {
       const buttons: ActionButton[] = canIssueFromJobCard
@@ -763,10 +773,16 @@ export default async function WorkOrderDetailPage({
       return { message: "Materials are available. Issue materials to this Job Card.", buttons };
     }
     if (materialsPendingForClosure) {
-      const buttons: ActionButton[] = [
-        { label: activeMaterialsRequest ? "Receive Materials" : materialsButtonLabel, href: materialsButtonHref },
-      ];
-      return { message: "Materials are pending. Receive materials when they arrive.", buttons };
+      const buttons: ActionButton[] =
+        activeMaterialsRequest || canCreatePartsRequest
+          ? [{ label: !activeMaterialsRequest && materialsIncomplete ? REQUEST_FOR_JOB_LABEL : receivableRequest ? "Receive Materials" : activeMaterialsRequest ? "View Request" : materialsButtonLabel, href: materialsButtonHref }]
+          : [];
+      const message = !activeMaterialsRequest && materialsIncomplete
+        ? "Materials are not in stock. Request the missing quantity; the Manager approves it."
+        : requestFacts?.needsApproval
+          ? openRequestMessage("await_approval", requestFacts.number, requestFacts.status, canApproveRequests)
+          : "Materials are pending. Receive materials when they arrive.";
+      return { message, buttons };
     }
     // No workers and not confirmed as not required. (Confirmed: skip to the
     // checks below — there is no worker to track.)
@@ -1630,7 +1646,7 @@ export default async function WorkOrderDetailPage({
                 inside Overview above (Premium Redesign Unit 8C.2, Task 4). */}
             <WorkTimeTracking
               workOrderId={wo.id}
-              summary={laborSummary}
+              summary={canViewCosts ? laborSummary : withoutLaborCosts(laborSummary)}
               canManageSessions={canManageWorkSessions}
               isManager={isManagerRoleForSessions}
               closureRequested={wo.status === "Closure Requested"}
@@ -1793,7 +1809,7 @@ export default async function WorkOrderDetailPage({
                           />
                           {shortageQty > 0 && (
                             <p className="text-[11px] font-semibold text-[#B45309]">
-                              Shortage: {shortageQty} {unit}
+                              {stockNeedText({ available_now: availableNow, shortage_qty: shortageQty })}
                             </p>
                           )}
                         </div>,
@@ -1844,12 +1860,12 @@ export default async function WorkOrderDetailPage({
                               <CheckCircle2 className="h-3 w-3" aria-hidden="true" /> Fulfilled
                             </span>
                           )}
-                          {canIssueRow && status === "partial_available" && activeMaterialsRequest ? (
+                          {canIssueRow && status === "partial_available" && (activeMaterialsRequest || canCreatePartsRequest) ? (
                             <Link
                               href={materialsButtonHref}
                               className="inline-flex items-center rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-[11px] font-bold text-[#4B5563] transition hover:bg-gray-50"
                             >
-                              Receive Shortage
+                              {shortageLabel}
                             </Link>
                           ) : null}
                         </div>,

@@ -52,7 +52,7 @@ export function JobCardCorrectionPanel({
   // The Materials tab opens directly only when the saved data shows that a
   // material is missing — never guessed from the Manager's text.
   const aboutMaterials = materialsMissing || step === "correct" || step === "return";
-  const waitingForManager = step === "approve" || (step === "return" && !returnBlocked);
+  const waitingForManager = step === "approve" || step === "await_approval" || (step === "return" && !returnBlocked);
   const ready = closureReturn !== null && closureReady;
   // Said once: the request's own message is in the box above the list.
   const requestMessage = request && step && step !== "receive" ? openRequestMessage(step, request.number, request.status, can.approve) : null;

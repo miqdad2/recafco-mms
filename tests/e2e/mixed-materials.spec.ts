@@ -19,9 +19,9 @@ import {
  * RECAFCO MMS — mixed required-materials scenario on the current,
  * register-first workflow. One line has enough Offline Inventory stock (must
  * be issued directly, never received); the other is a registered material
- * with no stock (must be received first, then issued). Both are processed by
- * the single "Process Materials" action that replaced the separate Receive /
- * Issue dialogs. Covers the original bug too: the Job Card must never read
+ * with no stock (approved by the Manager, received on the Materials Request,
+ * then issued). "Process Materials" issues stock on hand and never receives.
+ * Covers the original bug too: the Job Card must never read
  * as "Materials Completed" while one line still needs receiving.
  *
  * Uses freshly-seeded, uniquely-named fixtures so the stock assertions are
@@ -120,14 +120,47 @@ test("Mixed materials: existing stock issues directly, registered material witho
     await expect(panel().getByRole("button", { name: "Request Closure" })).toHaveCount(0);
   });
 
-  await test.step("Process Materials lists the stocked line as Ready to Issue and the other as Need Receiving", async () => {
+  await test.step("Process Materials issues the stocked line only and says the other is not in stock", async () => {
     await panel().getByRole("button", { name: "Process Materials" }).first().click();
     await expect(processDialog).toBeVisible({ timeout: 10_000 });
     await expect(group("Ready to Issue").getByText(EXISTING_MATERIAL_NAME)).toBeVisible({ timeout: 10_000 });
     await expect(group("Ready to Issue").getByText(NEW_MATERIAL_NAME)).toHaveCount(0);
-    await expect(group("Need Receiving").getByText(NEW_MATERIAL_NAME)).toBeVisible();
-    await expect(group("Need Receiving").getByText(EXISTING_MATERIAL_NAME)).toHaveCount(0);
+    await expect(group("Not Enough in Stock").getByText(NEW_MATERIAL_NAME)).toBeVisible();
+    await expect(group("Not Enough in Stock").getByText(EXISTING_MATERIAL_NAME)).toHaveCount(0);
+    await expect(processDialog.getByText(`0 in stock · ${REQUIRED_NEW_QTY} needed`)).toBeVisible();
 
+    await processDialog.getByRole("button", { name: "Confirm & Process Materials" }).click();
+    await expect(processDialog).toBeHidden({ timeout: 15_000 });
+  });
+
+  await test.step("Nothing was received for the missing line; it cannot be issued", async () => {
+    const moves = await getJobCardMovements(jobCardNumber);
+    expect(moves.map((m) => [m.name, m.type, m.quantity])).toEqual([[EXISTING_MATERIAL_NAME, "ISSUED", REQUIRED_EXISTING_QTY]]);
+    await expect(panel().getByRole("button", { name: "Process Materials" })).toHaveCount(0);
+    await expect(panel().getByText("Materials Completed")).toHaveCount(0);
+  });
+
+  await test.step("Manager approves the New Job Card's request; the delivery is received; the rest is issued", async () => {
+    const href = await panel().getByRole("link", { name: "View Request" }).first().getAttribute("href");
+    const managerPage = await browser.newPage();
+    await installCriticalPopupHandler(managerPage);
+    await login(managerPage, MANAGER.email, MANAGER.password);
+    await managerPage.goto(href!);
+    await managerPage.getByRole("button", { name: /^Approve/ }).first().click();
+    await expect(managerPage.getByText("Approved", { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+    await managerPage.close();
+
+    const back = dataEntryPage.url();
+    await dataEntryPage.goto(href!);
+    // The stocked line was already issued to this Job Card: only the oil arrives.
+    const inputs = dataEntryPage.getByLabel("Quantity received now").or(dataEntryPage.locator('input[type="number"][max]'));
+    await expect(inputs).toHaveCount(2);
+    await dataEntryPage.locator("div.grid").filter({ hasText: EXISTING_MATERIAL_NAME }).filter({ hasText: "Quantity received now" }).last().locator('input[type="number"]').fill("0");
+    await dataEntryPage.getByRole("button", { name: "Receive Materials", exact: true }).click();
+    await expect.poll(async () => (await getJobCardMovements(jobCardNumber)).filter((m) => m.type === "RECEIVED").length, { timeout: 15_000 }).toBe(1);
+
+    await dataEntryPage.goto(back);
+    await panel().getByRole("button", { name: "Process Materials" }).first().click();
     await processDialog.getByRole("button", { name: "Confirm & Process Materials" }).click();
     await expect(processDialog).toBeHidden({ timeout: 15_000 });
   });

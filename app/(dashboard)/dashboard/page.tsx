@@ -1941,7 +1941,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
   const canAssignAtCreation =
     context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign");
   const newJobCardActiveWorkers =
-    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment() : [];
+    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment(context) : [];
 
   // Store Guided Send Materials Popup Workflow Unit Task 2: a second,
   // independent preview param (never conflated with the Job Card ?preview)

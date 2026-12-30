@@ -158,6 +158,12 @@ describe("Needs My Action filter and count", () => {
     assert.equal(summary.readyToClose, 1);
   });
 
+  it("missing materials: the page's own next step shows only when there is no stock to issue", () => {
+    const base = { workers: [finished], requirements: { workers: "present", materials: "present" } } as const;
+    assert.equal(deriveMyAction(card({ ...base, workers: [finished], materialsNextStep: "Request the missing materials" }))?.message, "Request the missing materials");
+    assert.equal(deriveMyAction(card({ ...base, workers: [finished], materialsNeedProcessing: true, can: { ...dataEntryCan, processMaterials: true }, materialsNextStep: "Request the missing materials" }))?.message, "Process materials");
+  });
+
   it("a Closed card is never under Needs My Action even if flagged", () => {
     const c = classifyDailyActivity({ status: "Closed", workers: [], closureReady: false, materialsPending: false, needsMyAction: true });
     assert.equal(matchesDailyActivityFilter(c, "needs-action"), false);

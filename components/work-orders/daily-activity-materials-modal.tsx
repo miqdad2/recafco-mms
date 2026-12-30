@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, Loader2, PackageCheck, PackageSearch } from "lucide-react";
 
@@ -8,6 +9,7 @@ import { getJobCardMaterialsModalDataAction, processJobCardMaterialsAction, type
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { dispatchActionToast } from "@/lib/action-messages";
 import type { MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
+import { REQUEST_FOR_JOB_LABEL, requestForJobHref, stockNeedText } from "@/lib/work-orders/stock-need";
 import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
 import { ISSUE_UNIT_PRICE_LABEL, parseIssueUnitPrice } from "@/lib/store/issue-price";
 
@@ -22,18 +24,10 @@ type PriceProps = {
   onChange: (value: string) => void;
 };
 
-// Unified Material Processing Flow Unit 10G.23.
-//
-// Replaces the old two-modal Issue Material / Receive Materials pair (which
-// forced Data Entry to click Issue Available, then Receive Materials, then
-// Issue Available again for a mixed Job Card) with one modal + one
-// confirmation: review every required material grouped by what it needs,
-// then Confirm & Process Materials receives whatever shortage exists and
-// issues everything remaining in a single server action
-// (processJobCardMaterialsAction -> lib/backend/work-orders/material-processing.ts).
-// Still fetches its own data client-side (Pattern B, same shape the old
-// modals and WorkerActivityDetailModal already use) via the same, unchanged
-// getJobCardMaterialsModalDataAction this file always used.
+// Process Materials: every required material, what is in stock and what is
+// missing. Confirm issues only the stock on hand
+// (lib/backend/work-orders/material-processing.ts). A missing quantity goes
+// through Request Materials for This Job, the Manager's approval and a receipt.
 
 function ModalNotice({ title, message, onClose }: { title: string; message: string; onClose: () => void }) {
   return (
@@ -66,11 +60,7 @@ function statusLabel(status: MaterialFulfillment["status"]): string {
   return "Needs Receiving";
 }
 
-function actionNeededLabel(status: MaterialFulfillment["status"]): string {
-  if (status === "fulfilled") return "Completed";
-  if (status === "ready_to_issue") return "Issue from inventory";
-  return "Receive then issue";
-}
+const issueNowOf = (row: MaterialFulfillment) => Math.min(row.remaining_qty, row.available_now);
 
 // Task 2/3 — one row per required material line, grouped by section below.
 // Quantity to receive = the line's own shortage_qty (0/omitted when none is
@@ -78,7 +68,7 @@ function actionNeededLabel(status: MaterialFulfillment["status"]): string {
 // — both numbers already computed by getMaterialFulfillmentForWorkOrder, not
 // recalculated here.
 function MaterialRow({ row, price }: { row: MaterialFulfillment; price?: PriceProps }) {
-  const showPrice = Boolean(price?.canSetPrices) && row.remaining_qty > 1e-9;
+  const showPrice = Boolean(price?.canSetPrices) && issueNowOf(row) > 1e-9;
   const priceProblem = showPrice && price ? (() => { const p = parseIssueUnitPrice(price.value); return p.ok ? null : p.error; })() : null;
   return (
     <div className="rounded-md border border-[#E5E7EB] p-3">
@@ -97,19 +87,12 @@ function MaterialRow({ row, price }: { row: MaterialFulfillment; price?: PricePr
         <span>Issued: <strong className="text-[#111827]">{row.issued_qty} {row.unit}</strong></span>
         <span>Remaining: <strong className="text-[#111827]">{row.remaining_qty} {row.unit}</strong></span>
       </div>
-      <p className="mt-1.5 text-xs text-[#4B5563]">
-        Action: <strong className="text-[#111827]">{actionNeededLabel(row.status)}</strong>
-        {row.shortage_qty > 1e-9 ? (
-          <>
-            {" · "}Receive qty: <strong className="text-[#111827]">{row.shortage_qty} {row.unit}</strong>
-          </>
-        ) : null}
-        {row.remaining_qty > 1e-9 ? (
-          <>
-            {" · "}Issue qty: <strong className="text-[#111827]">{row.remaining_qty} {row.unit}</strong>
-          </>
-        ) : null}
-      </p>
+      {row.remaining_qty > 1e-9 ? (
+        <p className="mt-1.5 text-xs text-[#4B5563]">
+          Issue now: <strong className="text-[#111827]">{issueNowOf(row)} {row.unit}</strong>
+          {row.shortage_qty > 1e-9 ? <strong className="text-[#B45309]"> · {stockNeedText(row)}</strong> : null}
+        </p>
+      ) : null}
       {showPrice && price ? (
         <label className="mt-2 block max-w-xs">
           <span className="text-xs font-semibold text-[#111827]">{ISSUE_UNIT_PRICE_LABEL}</span>
@@ -133,7 +116,7 @@ function MaterialRow({ row, price }: { row: MaterialFulfillment; price?: PricePr
           </span>
         </label>
       ) : null}
-      {price && !price.canSetPrices && row.remaining_qty > 1e-9 ? (
+      {price && !price.canSetPrices && issueNowOf(row) > 1e-9 ? (
         <p data-readonly-issue-price className="mt-2 text-xs text-[#4B5563]">
           Unit Price:{" "}
           <strong className="text-[#111827]">
@@ -252,14 +235,10 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
     return <ModalNotice title="Process Materials" message="You do not have permission to process materials for this Job Card." onClose={onClose} />;
   }
 
-  // Task 3 — three simple groups: already-stocked lines, lines that still
-  // need some receiving (covers both "nothing available yet" and "partial
-  // stock" — either way the next step for that line is the same: receive
-  // the shortage, then issue), and lines already fully issued.
   const readyToIssue = data.fulfillment.filter((f) => f.status === "ready_to_issue");
-  const needReceiving = data.fulfillment.filter((f) => f.status === "needs_receiving" || f.status === "partial_available");
+  const short = data.fulfillment.filter((f) => f.status === "needs_receiving" || f.status === "partial_available");
   const completed = data.fulfillment.filter((f) => f.status === "fulfilled");
-  const hasWorkToDo = readyToIssue.length + needReceiving.length > 0;
+  const canIssueNow = data.fulfillment.some((f) => issueNowOf(f) > 1e-9);
   const priceFor = (row: MaterialFulfillment): PriceProps | undefined =>
     data.canSeePrices
       ? {
@@ -275,7 +254,7 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
   return (
     <LargeFormModal
       title="Process Materials"
-      subtitle="Review required materials, receive missing items if needed, then issue materials for this Job Card."
+      subtitle="Issue the materials that are in stock to this Job Card. Nothing is received here."
       onClose={onClose}
     >
       <div className="space-y-4">
@@ -284,12 +263,30 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
         ) : (
           <div className="space-y-4">
             <MaterialGroup title="Ready to Issue" icon={PackageCheck} tone="blue" rows={readyToIssue} priceFor={priceFor} />
-            <MaterialGroup title="Need Receiving" icon={PackageSearch} tone="amber" rows={needReceiving} priceFor={priceFor} />
+            <MaterialGroup title="Not Enough in Stock" icon={PackageSearch} tone="amber" rows={short} priceFor={priceFor} />
             <MaterialGroup title="Already Completed" icon={CheckCircle2} tone="green" rows={completed} />
           </div>
         )}
 
-        {!hasWorkToDo && data.fulfillment.length > 0 ? (
+        {short.length > 0 ? (
+          <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {data.openRequest ? (
+              <>
+                The missing quantity is on Materials Request{" "}
+                <Link href={data.openRequest.href} className="font-bold underline">{data.openRequest.number ?? "open"}</Link>. {data.openRequest.next}
+              </>
+            ) : data.canRequest ? (
+              <>
+                The missing quantity needs the Manager&apos;s approval.{" "}
+                <Link href={requestForJobHref(workOrderId)} className="font-bold underline">{REQUEST_FOR_JOB_LABEL}</Link>
+              </>
+            ) : (
+              "The missing quantity must be requested and approved by the Manager."
+            )}
+          </div>
+        ) : null}
+
+        {short.length === 0 && !canIssueNow && data.fulfillment.length > 0 ? (
           <p className="text-sm font-semibold text-green-700">No remaining materials to process.</p>
         ) : null}
 
@@ -304,7 +301,7 @@ export function ProcessMaterialsModal({ workOrderId, onClose }: { workOrderId: s
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={isProcessing || !hasWorkToDo || hasPriceProblem}
+            disabled={isProcessing || !canIssueNow || hasPriceProblem}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-[#ED1C24] px-3.5 py-1.5 text-sm font-bold text-white transition hover:bg-[#c8181e] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isProcessing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}

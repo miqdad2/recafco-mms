@@ -28,6 +28,8 @@ import type {
 } from "@/lib/backend/parts-requests/validators";
 import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
+import { awaitsApproval, isNewJobCardRequest } from "@/lib/parts-requests/approval-rule";
+import { shortRequestNumber } from "@/lib/parts-requests/request-correction";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { canTransition, transitionError } from "@/lib/workflows/status-rules";
 import { emitMaterialsRequestRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
@@ -61,12 +63,21 @@ function assertCanCreatePartsRequest(context: CurrentUserContext) {
   throw new AppError("You do not have permission to create parts requests.", { code: "FORBIDDEN" });
 }
 
+// The text on a New Job Card's own request decides its approval rule
+// (approval-rule.ts), so it cannot be typed on any other request.
+function assertNotReservedRemarks(remarks: string | null | undefined) {
+  if (isNewJobCardRequest(remarks)) throw new AppError("Please write different remarks on this request.", { code: "VALIDATION_ERROR" });
+}
+
 export async function createPartsRequest(
   context: CurrentUserContext,
   input: CreatePartsRequestInput,
-  submissionId?: string
+  submissionId?: string,
+  // Set only by the New Job Card creation itself.
+  options: { withNewJobCard?: boolean } = {}
 ): Promise<PartsRequestResult> {
   assertCanCreatePartsRequest(context);
+  if (!options.withNewJobCard) assertNotReservedRemarks(input.remarks);
 
   const inner = await withBackendTransaction(context.userId, async (tx) => {
     const workOrder = await findWorkOrderForPartsRequest(tx, input.workOrderId, context);
@@ -335,6 +346,7 @@ function assertCanEditMaterialsRequest(context: CurrentUserContext) {
  */
 export async function editMaterialsRequest(context: CurrentUserContext, input: EditMaterialsRequestInput) {
   assertCanEditMaterialsRequest(context);
+  assertNotReservedRemarks(input.remarks);
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
     const existing = await findPartsRequestForWorkflow(tx, input.partsRequestId);
@@ -594,7 +606,8 @@ export async function markWaitingStock(context: CurrentUserContext, input: { par
 // never runs. The UI's "Pending" status (materialsReceiptStatus) already
 // treats a Requested request as receivable whenever its linked Job Card is
 // open — see materialsRequestJobCardHelper() — so this list must agree with
-// that, not just the legacy post-approval statuses. "Issued" (user-facing
+// that, not just the legacy post-approval statuses. Only the request made with
+// a New Job Card is received while "Requested" (awaitsApproval below). "Issued" (user-facing
 // "Completed") is intentionally excluded — it's terminal, nothing left to
 // receive.
 const ISSUABLE_MATERIALS_REQUEST_STATUSES = ["Requested", "Approved", "Waiting Stock", "Partially Issued"];
@@ -642,6 +655,11 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
       throw new AppError("This materials request is not ready to receive yet.", { code: "WORKFLOW_ERROR" });
     }
     await assertRequestNotReturned(tx, request);
+    // A request made for an open Job Card needs the Manager's approval first.
+    const { remarks } = await tx.parts_requests.findUniqueOrThrow({ where: { id: request.id }, select: { remarks: true } });
+    if (awaitsApproval({ status: request.status, remarks })) {
+      throw new AppError(`Request ${shortRequestNumber(request.parts_request_number)} is waiting for the Manager's approval. The delivery can be recorded after it is approved.`, { code: "WORKFLOW_ERROR" });
+    }
 
     // Materials cannot be recorded as received before the linked Job Card has
     // been Manager-approved (still Created/Under Review), nor after it has

@@ -1094,7 +1094,7 @@ export default async function WorkOrdersPage({ searchParams }: PageProps) {
   // Optional Work Assignment During Job Card Creation Unit 7C, Task 10.
   const canAssignAtCreation = isAdmin || context.permissions.includes("work_orders.assign");
   const newJobCardActiveWorkers =
-    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment() : [];
+    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment(context) : [];
 
   // The previewed Job Card may not be one of the rows currently on this page
   // (e.g. opened via a direct/bookmarked ?preview= link), so its reviewed

@@ -26,8 +26,11 @@ export type MyActionInput = {
   closureReady: boolean;
   workers: { assignmentStatus: string; sessionStatus: string; manualMinutes?: number }[];
   requirements: { workers: RequirementState; materials: RequirementState };
-  // Required materials still to receive / issue on this Job Card.
+  // Required materials that are in stock and still to issue on this Job Card.
   materialsNeedProcessing: boolean;
+  // Otherwise the one step this viewer can take for missing materials
+  // (request, approve, correct, receive), already checked by the page.
+  materialsNextStep?: string | null;
   // The last closure decision was "Closure Returned" (Manager sent it back).
   closureReturned: boolean;
   pendingTimeReviews: number;
@@ -75,6 +78,7 @@ export function deriveMyAction(input: MyActionInput): MyAction | null {
 
   if (notStarted > 0 && can.manageSessions) return { rank: 4, message: "Start or record worker time" };
   if (input.materialsNeedProcessing && can.processMaterials) return { rank: 5, message: "Process materials" };
+  if (input.materialsNextStep) return { rank: 5, message: input.materialsNextStep };
   if (input.pendingTimeReviews > 0 && can.reviewTime) return { rank: 5, message: "Review worker time entries" };
   return null;
 }

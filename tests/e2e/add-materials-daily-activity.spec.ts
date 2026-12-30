@@ -135,9 +135,9 @@ test("3. Inventory + manual saved with a double click; back on the same card and
   await picker.getByRole("button", { name: `Select ${BELT}, PCS` }).click();
   const quantity = page.getByLabel(`Quantity for ${BELT}`);
   await quantity.fill("9");
-  await expect(page.getByText(/Not enough in stock: 5 PCS available, 9 PCS needed/)).toBeVisible();
+  await expect(page.getByText(/5 in stock · 4 needed/)).toBeVisible();
   await quantity.fill("2");
-  await expect(page.getByText(/PCS needed/)).toHaveCount(0);
+  await expect(page.getByText(/in stock · \d+ needed/)).toHaveCount(0);
   await expect(page.getByText("5 PCS", { exact: true })).toBeVisible();
   await button(page, "Add Manual Material").click();
   await page.getByLabel("Material or service 2").fill("Hose clamp");
