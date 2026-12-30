@@ -16,7 +16,8 @@ import {
   updatePartsRequestStatus
 } from "@/lib/backend/parts-requests/repository";
 import { assertApprovalVersion, assertRequestNotReturned, getReturnedRequests, isRequestCorrected } from "@/lib/backend/parts-requests/correction";
-import { applyReviewedQuantities, assertQuantitiesReviewed } from "@/lib/backend/parts-requests/quantity-review";
+import { applyReviewedQuantities, assertQuantitiesReviewed, getReviewLines } from "@/lib/backend/parts-requests/quantity-review";
+import { alreadyInStock, coveredByStock } from "@/lib/parts-requests/quantity-review";
 import { RECEIVE_ITEM_SELECT, resolveReceiveTargets } from "@/lib/backend/parts-requests/receive-target";
 import { getActiveUserIdsByRoleSlugs, lockJobCardActivity, lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
@@ -227,7 +228,7 @@ export async function approvePartsRequest(
     // canTransition's same-status shortcut would otherwise let this through
     // as a harmless-looking no-op re-approval (double click, two tabs, or
     // approveJobCardAndMaterials racing a direct Materials Request approval).
-    const row = await tx.parts_requests.findUniqueOrThrow({ where: { id: existing.id }, select: { approved_by: true, remarks: true } });
+    const row = await tx.parts_requests.findUniqueOrThrow({ where: { id: existing.id }, select: { approved_by: true } });
     const pending = awaitsApproval({ status: existing.status, approved_by: row.approved_by });
     if (!pending && input.quantities) {
       if (!REVIEWABLE_REQUEST_STATUSES.includes(existing.status)) {
@@ -261,7 +262,7 @@ export async function approvePartsRequest(
       quantityChanged = await applyReviewedQuantities(tx, context, existing, input.quantities, input.comments ?? "");
       if (!pending && !quantityChanged) throw new AppError("The quantities are the same as before. Nothing was changed.", { code: "VALIDATION_ERROR" });
     } else if (!returned) {
-      await assertQuantitiesReviewed(tx, { ...existing, remarks: row.remarks });
+      await assertQuantitiesReviewed(tx, existing);
     }
     if (!pending) {
       const { requested_by } = existing;
@@ -753,6 +754,12 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
     // The exact Inventory item and stock unit of every line received now;
     // refuses the whole receipt when a link, unit or conversion disagrees.
     const receivingIds = new Set(input.items.filter((l) => l.quantity - Number(itemById.get(l.itemId)?.issued_quantity ?? 0) > 1e-9).map((l) => l.itemId));
+    // Goods that reached stock another way are never counted a second time by
+    // mistake: the receiver confirms that this is another delivery.
+    if (input.expectedVersion !== undefined && !input.anotherDelivery) {
+      const covered = (await getReviewLines(tx, request.id, request.work_order_id)).find((l) => receivingIds.has(l.itemId) && coveredByStock(l));
+      if (covered) throw new AppError(alreadyInStock(covered), { code: "CONFLICT" });
+    }
     const targets = await resolveReceiveTargets(tx, request.work_order_id, items.filter((i) => receivingIds.has(i.id)));
 
     // Unit 7: per-item issue detail for the Job Card timeline (Task 4/5) —

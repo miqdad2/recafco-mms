@@ -6,7 +6,6 @@ import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import type { prisma } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors/app-error";
 import { savedStockLineTotal } from "@/lib/materials/request-pricing";
-import { asksForFullQuantity } from "@/lib/parts-requests/approval-rule";
 import { asksForMoreThanMissing, checkQuantityFirst, outstandingOf, quantityReviewProblem, REQUEST_QUANTITY_REVIEWED_ACTION, type ReviewLine } from "@/lib/parts-requests/quantity-review";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
 
@@ -34,6 +33,7 @@ export async function getReviewLines(db: DbClient, requestId: string, workOrderI
       unit: i.unit ?? line?.unit ?? "",
       requested: Number(i.quantity_requested),
       received: Number(i.issued_quantity),
+      onJobCard: Boolean(line),
       needed: round2(line?.remaining_qty ?? 0),
       inStock: round2(line?.available_now ?? 0),
       purchaseUnit: i.purchase_unit,
@@ -42,9 +42,12 @@ export async function getReviewLines(db: DbClient, requestId: string, workOrderI
   });
 }
 
-/** A request from before the shortage rule is approved only where its quantities are shown. */
-export async function assertQuantitiesReviewed(db: DbClient, request: { id: string; parts_request_number: string | null; work_order_id: string | null; remarks: string | null }) {
-  if (!asksForFullQuantity(request.remarks)) return;
+/**
+ * A request that asks for more than is missing is approved only where its
+ * quantities are shown: an older request for the full quantity, or goods that
+ * came into stock another way after the request was made.
+ */
+export async function assertQuantitiesReviewed(db: DbClient, request: { id: string; parts_request_number: string | null; work_order_id: string | null }) {
   const over = asksForMoreThanMissing(await getReviewLines(db, request.id, request.work_order_id));
   if (over.length > 0) throw new AppError(checkQuantityFirst(request.parts_request_number, over), { code: "CONFLICT" });
 }

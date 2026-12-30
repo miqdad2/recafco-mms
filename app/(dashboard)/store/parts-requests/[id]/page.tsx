@@ -12,7 +12,7 @@ import { PartsRequestItemsTable } from "@/components/store/parts-request-items-t
 import { RequestQuantityForm } from "@/components/store/request-quantity-form";
 import { StoreIssuePanel } from "@/components/store/store-issue-panel";
 import { getReviewLines } from "@/lib/backend/parts-requests/quantity-review";
-import { asksForMoreThanMissing, REQUEST_QUANTITY_REVIEWED_ACTION } from "@/lib/parts-requests/quantity-review";
+import { asksForMoreThanMissing, coveredByStock, REQUEST_QUANTITY_REVIEWED_ACTION } from "@/lib/parts-requests/quantity-review";
 import { BackLink } from "@/components/ui/back-link";
 import { Button } from "@/components/ui/button";
 import { canEnterMaterialRequestPrice } from "@/lib/security/permissions";
@@ -330,7 +330,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
   const jobCardCanChange = jobCard !== null && isJobCardEditable(jobCard.status);
   const returnBlocked = canApprove && jobCardCanChange && !returned && request.status !== "Issued" ? await getReturnBlockedReason(prisma, request.id) : null;
   const canReturn = canApprove && jobCardCanChange && !returned && request.status !== "Issued" && returnBlocked === null;
-  const reviewLines = canApprove && jobCard && request.status !== "Issued" ? await getReviewLines(prisma, request.id, jobCard.id) : [];
+  const reviewLines = jobCard && request.status !== "Issued" ? await getReviewLines(prisma, request.id, jobCard.id) : [];
   const jobCardLines = facts?.coveredByStock && jobCard ? await getMaterialFulfillmentForWorkOrder(prisma, jobCard.id) : [];
   const step = facts && request.status !== "Issued"
     ? openRequestStep({
@@ -426,6 +426,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
       jobCardHasPendingCorrection={jobCardHasPendingCorrection}
       items={items ?? []}
       context={context}
+      inStock={reviewLines.some(coveredByStock)}
     />
   );
 

@@ -78,6 +78,7 @@ export function StoreIssuePanel({
   jobCardHasPendingCorrection = false,
   items,
   context,
+  inStock = false,
 }: {
   requestId: string;
   /** The request as shown here (updated_at): a receipt on an older screen is refused. */
@@ -87,6 +88,8 @@ export function StoreIssuePanel({
   jobCardHasPendingCorrection?: boolean;
   items: Array<{ id: unknown; part_id: unknown; description: unknown; quantity_requested: unknown; issued_quantity: unknown }>;
   context: CurrentUserContext;
+  /** Stock already covers the Job Card: recording a delivery needs a confirmation. */
+  inStock?: boolean;
 }) {
   // Mirrors canReceiveIssueMaterials() (lib/parts-requests/visibility.ts) —
   // duplicated inline since that helper is server-only and this is a client
@@ -140,6 +143,12 @@ export function StoreIssuePanel({
             name="store_issue_comments"
             placeholder="Note (optional)"
           />
+          {inStock ? (
+            <label className="flex min-h-11 items-start gap-2 text-sm font-semibold text-[#92400E]">
+              <input type="checkbox" name="another_delivery" value="1" required className="mt-0.5 h-5 w-5 shrink-0" />
+              This is another delivery. It is not the material already in stock.
+            </label>
+          ) : null}
           <Button type="submit">Receive Materials</Button>
         </form>
       ) : (

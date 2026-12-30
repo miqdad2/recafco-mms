@@ -1,11 +1,12 @@
 import { test, expect, type Browser, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
-import { NEW_JOB_CARD_REQUEST_REMARKS } from "../../lib/parts-requests/approval-rule";
+import { NEW_JOB_CARD_REQUEST_REMARKS, NEW_JOB_CARD_SHORTAGE_REMARKS } from "../../lib/parts-requests/approval-rule";
 import { DATA_ENTRY, E2E_PREFIX, MANAGER, installCriticalPopupHandler, login } from "./helpers";
 
 /**
  * RECAFCO MMS — an older full-quantity request: nothing is received before the
- * Manager checks it; an old receiving screen; deliveries after the approval. DISPOSABLE local database only (*_test). Set
+ * Manager checks it; an old receiving screen; deliveries after the approval;
+ * a delivery for general stock while a Job Card waits for the same material. DISPOSABLE local database only (*_test). Set
  * SHOTS to a folder to keep screenshots.
  */
 
@@ -145,4 +146,42 @@ test("6. Phone: the Manager's quantity check fits and tells when the request cha
   await field.scrollIntoViewIfNeeded();
   await shot(page, "8-phone-manager");
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+});
+
+test("7. A general-stock delivery while a Job Card waits: Data Entry is told what to do, the Manager records it once, the request shows nothing is missing", async ({ page, browser }) => {
+  const BELT = `${E2E_PREFIX} SRQ BELT`;
+  const key = `manual:${BELT.toLowerCase()}|pcs`;
+  const de = (await prisma.auth_users.findUniqueOrThrow({ where: { email: DATA_ENTRY.email } })).profile_id;
+  const ledger = async () => (await prisma.offline_inventory_movements.findMany({ where: { manual_material_name: BELT }, orderBy: { created_at: "asc" } })).map((m) => `${m.movement_type} ${Number(m.quantity)}`);
+  await prisma.offline_inventory_movements.create({ data: { movement_type: "RECEIVED", movement_date: new Date(), manual_material_name: BELT, quantity: 1, unit: "PCS", created_by: de } });
+  const wo = await prisma.work_orders.create({ data: { ordered_by: "E2E-MMS-Test", created_by: de, maintenance_type: "Repair", worker_type: "Auto", priority: "Normal", status: "Approved", operator_complaint: `${E2E_PREFIX} SRQ belt`, date_of_order: new Date("2026-12-20T00:00:00Z"), job_card_start_date: new Date("2026-12-20T00:00:00Z") } });
+  await prisma.workOrderRequiredPart.create({ data: { work_order_id: wo.id, entry_type: "inventory", description: BELT, inventory_material_key: key, quantity_required: 4, unit_of_measure: "PCS" } });
+  const pr = await prisma.parts_requests.create({ data: { work_order_id: wo.id, requested_by: de, created_by: de, status: "Requested", remarks: NEW_JOB_CARD_SHORTAGE_REMARKS, parts_request_items: { create: [{ description: BELT, inventory_material_key: key, quantity_requested: 3, unit: "PCS" }] } } });
+  const general = await prisma.general_inventory_requests.create({ data: { purpose: "Workshop stock", status: "Pending", requested_by_id: de, items: { create: [{ material_name: BELT, inventory_material_key: key, quantity_requested: 10, unit: "PCS" }] } } });
+  const form = `/store/parts-requests?genPreview=${general.id}&receive=1`;
+
+  await open(page, DATA_ENTRY, form);
+  await page.getByLabel("Received quantity in PCS").fill("10");
+  await page.getByRole("dialog").locator('button[type="submit"]').click();
+  await expect(page.getByText(/If it is for general stock, ask the Maintenance Manager to record it\./).first()).toBeVisible();
+  await shot(page, "9-general-stock-data-entry");
+  expect(await ledger()).toEqual(["RECEIVED 1"]);
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const manager = await context.newPage();
+  await open(manager, MANAGER, form);
+  await manager.getByLabel("Received quantity in PCS").fill("10");
+  await manager.getByRole("dialog").locator('button[type="submit"]').dblclick();
+  await expect.poll(ledger, { timeout: 15_000 }).toEqual(["RECEIVED 1", "RECEIVED 10"]);
+  await manager.goto(`/store/parts-requests/${pr.id}`);
+  await expect(manager.getByText(/Everything on this request is already in stock\./)).toBeVisible();
+  await manager.getByText(/Everything on this request is already in stock\./).scrollIntoViewIfNeeded();
+  await shot(manager, "10-general-stock-manager-request");
+  await context.close();
+
+  await page.goto(`${PAGE}?status=all&q=${encodeURIComponent(E2E_PREFIX)}&card=${wo.id}`);
+  await page.getByRole("button", { name: "Process Materials" }).first().click();
+  await page.getByRole("button", { name: "Confirm & Process Materials" }).click();
+  await expect.poll(ledger, { timeout: 15_000 }).toEqual(["RECEIVED 1", "RECEIVED 10", "ISSUED 4"]);
+  expect((await prisma.parts_requests.findUniqueOrThrow({ where: { id: pr.id } })).status).toBe("Issued");
 });

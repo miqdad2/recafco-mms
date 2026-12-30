@@ -426,6 +426,7 @@ export async function storeIssueAction(formData: FormData) {
       partsRequestId: requestId,
       items,
       expectedVersion: String(formData.get("expected_version") ?? ""),
+      anotherDelivery: formData.get("another_delivery") === "1",
       reason: String(formData.get("store_issue_comments") ?? "") || undefined
     });
     revalidatePath(`/store/parts-requests/${requestId}`);
@@ -489,6 +490,7 @@ export async function storeIssueModalAction(
       partsRequestId: requestId,
       items,
       expectedVersion: String(formData.get("expected_version") ?? ""),
+      anotherDelivery: formData.get("another_delivery") === "1",
       reason: String(formData.get("store_issue_comments") ?? "") || undefined
     });
 

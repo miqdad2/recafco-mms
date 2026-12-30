@@ -73,11 +73,15 @@ test.beforeAll(async () => {
   await prisma.notifications.updateMany({ where: { is_read: false }, data: { is_read: true } });
   // The copied test data already uses these numbers, or an earlier run did.
   await freeNumbers();
-  await prisma.offline_inventory_movements.updateMany({ where: { manual_material_name: NAME }, data: { manual_material_name: `EARLIER TEST RUN ${Date.now()}` } });
+  // Earlier copies are found by name in any letter case, or by their Inventory link: a
+  // request that keeps the link is part of this case and changes its results.
+  const same = { equals: NAME, mode: "insensitive" as const };
+  const linked = { startsWith: `manual:${NAME.toLowerCase()}|` };
+  await prisma.offline_inventory_movements.updateMany({ where: { manual_material_name: same }, data: { manual_material_name: `EARLIER TEST RUN ${Date.now()}` } });
   const old = `EARLIER TEST RUN ${Date.now()}`;
-  await prisma.workOrderRequiredPart.updateMany({ where: { description: NAME }, data: { description: old, inventory_material_key: null } });
-  await prisma.parts_request_items.updateMany({ where: { description: NAME }, data: { description: old } });
-  await prisma.inventory_material_settings.deleteMany({ where: { manual_material_name: NAME } });
+  await prisma.workOrderRequiredPart.updateMany({ where: { OR: [{ description: same }, { inventory_material_key: linked }] }, data: { description: old, inventory_material_key: null } });
+  await prisma.parts_request_items.updateMany({ where: { OR: [{ description: same }, { inventory_material_key: linked }] }, data: { description: old, inventory_material_key: null } });
+  await prisma.inventory_material_settings.deleteMany({ where: { manual_material_name: same } });
 
   const day = new Date(new Date().toISOString().slice(0, 10));
   const move = (movement_type: string, unit: string, quantity: number, unit_cost: number | null, extra: Record<string, unknown> = {}) =>

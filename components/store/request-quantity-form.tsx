@@ -26,11 +26,19 @@ export function RequestQuantityForm({ requestId, version, lines, approve }: { re
   }
   const valueOf = (l: ReviewLine) => typed[l.itemId] ?? String(outstandingOf(l));
   const changed = lines.some((l) => Number(valueOf(l)) !== outstandingOf(l));
+  const over = lines.some((l) => Number(valueOf(l)) > missingOf(l));
+  const nothingMissing = lines.length > 0 && lines.every((l) => missingOf(l) <= 0);
+  const needsReason = changed || over;
 
   return (
     <form action={action} className="space-y-3">
       <input type="hidden" name="parts_request_id" value={requestId} />
       <input type="hidden" name="expected_version" value={version} />
+      {nothingMissing ? (
+        <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-[#92400E]">
+          Everything on this request is already in stock. {approve ? "No approval is needed: " : ""}Process Materials issues it, and the request is then completed. {approve ? "Approve only if another delivery is still coming." : ""}
+        </p>
+      ) : null}
       <ul className="space-y-3">
         {lines.map((l) => {
           const missing = missingOf(l);
@@ -60,9 +68,9 @@ export function RequestQuantityForm({ requestId, version, lines, approve }: { re
               {tooMuch ? (
                 <p className="mt-2 text-sm font-semibold text-[#92400E]">
                   {missing > 0 ? `Only ${missing} ${l.unit} ${missing === 1 ? "is" : "are"} missing.` : "Nothing is missing: it is in stock."}{" "}
-                  <button type="button" className="focus-ring min-h-11 underline" onClick={() => setTyped((t) => ({ ...t, [l.itemId]: String(missing) }))}>
+                  {nothingMissing ? null : <button type="button" className="focus-ring min-h-11 underline" onClick={() => setTyped((t) => ({ ...t, [l.itemId]: String(missing) }))}>
                     Use {missing}
-                  </button>
+                  </button>}
                 </p>
               ) : null}
             </li>
@@ -71,10 +79,10 @@ export function RequestQuantityForm({ requestId, version, lines, approve }: { re
       </ul>
       <div>
         <label className="block text-sm font-semibold text-[#374151]" htmlFor="review-note">
-          {changed ? "Why does the quantity change?" : "Note (optional)"}
-          {changed ? <span className="text-[#B91C1C]"> *</span> : null}
+          {changed ? "Why does the quantity change?" : over ? "Why is another delivery needed?" : "Note (optional)"}
+          {needsReason ? <span className="text-[#B91C1C]"> *</span> : null}
         </label>
-        <textarea id="review-note" name="comments" required={changed} value={note} onChange={(e) => setNote(e.target.value)} className="focus-ring mt-1 min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2" />
+        <textarea id="review-note" name="comments" required={needsReason} value={note} onChange={(e) => setNote(e.target.value)} className="focus-ring mt-1 min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2" />
       </div>
       {state?.ok === false ? <p role="alert" className="text-sm font-semibold text-[#B91C1C]">{state.error}</p> : null}
       {moved && !state ? <p role="status" className="text-sm font-semibold text-[#92400E]">This request changed after you opened it. Check the latest quantities before you save.</p> : null}

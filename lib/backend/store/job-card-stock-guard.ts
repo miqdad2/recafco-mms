@@ -86,7 +86,7 @@ export async function assertNoReceiptAroundApproval(tx: BackendTransaction, cont
     if (request && !awaitsApproval(request)) continue;
     const card = await tx.work_orders.findUnique({ where: { id }, select: { work_order_number: true } });
     throw new AppError(
-      `Job Card ${card?.work_order_number ?? ""} is short of "${short.description}" and ${request ? `Request ${shortRequestNumber(request.parts_request_number)} is not approved yet. After the Manager approves it, receive the delivery on that request.` : "has no approved request for it. Request the missing quantity on that Job Card first; the Manager approves it."} Nothing was received.`,
+      `Nothing was received. Job Card ${card?.work_order_number ?? ""} is short of "${short.description}" and ${request ? `its Request ${shortRequestNumber(request.parts_request_number)} is not approved yet` : "has no approved request for it"}. If this delivery is for that Job Card, ${request ? "receive it on that request after the Manager approves it" : "request the missing quantity there first; the Manager approves it"}. If it is for general stock, ask the Maintenance Manager to record it.`,
       { code: "WORKFLOW_ERROR" }
     );
   }

@@ -180,11 +180,11 @@ describe("Shortage and approval, one rule for every Job Card request (disposable
   const items = async (id: string) => (await prisma.parts_request_items.findMany({ where: { parts_request_id: id }, orderBy: { description: "asc" } })).map((i) => [i.description, Number(i.quantity_requested), Number(i.issued_quantity)]);
   const req = (id: string) => prisma.parts_requests.findUniqueOrThrow({ where: { id } });
   /** The receiving screen: total received, and the version it was opened with. */
-  async function receive(id: string, total: number, seen?: string) {
+  async function receive(id: string, total: number, seen?: string, another = false) {
     const item = await prisma.parts_request_items.findFirstOrThrow({ where: { parts_request_id: id } });
     const v = seen ?? (await version(id));
     await dataEntry();
-    return storeIssueModalAction(null, form({ parts_request_id: id, expected_version: v, [`issued_${item.id}`]: String(total) }));
+    return storeIssueModalAction(null, form({ parts_request_id: id, expected_version: v, [`issued_${item.id}`]: String(total), ...(another ? { another_delivery: "1" } : {}) }));
   }
   /** The Manager's form: still to receive for the only item. */
   async function review(id: string, outstanding: number, note = "", seen?: string) {
@@ -378,6 +378,44 @@ describe("Shortage and approval, one rule for every Job Card request (disposable
     assert.match(errorOf(await receiveOfflineMaterialAction(null, stockForm(n, 3))), /has no approved request/);
     await manager();
     assert.equal((await receiveOfflineMaterialAction(null, stockForm(n, 3)))?.ok, true);
+  });
+
+  it("a general-stock delivery while a Job Card waits for approval: Data Entry is told what to do, the Manager records it once, the shortage is worked out again", async () => {
+    const m = mat("General"); await stock(m, 1, "PCS");
+    const c = await newCard([[m, 4]]);
+    const id = c.requests[0].id;
+    const general = await createGeneralInventoryRequest(await dataEntry(), { purpose: RUN, items: [{ materialName: m, quantity: 10, purchaseUnit: "PCS", unit: "PCS", inventoryMaterialKey: keyOf(m, "PCS") }] } as Parameters<typeof createGeneralInventoryRequest>[1]);
+    generalIds.push(general.id);
+    const row = await prisma.general_inventory_request_items.findFirstOrThrow({ where: { request_id: general.id } });
+    const receiveGeneral = (ctx: Ctx) => receiveGeneralInventoryRequest(ctx, { requestId: general.id, items: [{ itemId: row.id, receivedQuantity: 10 }] } as Parameters<typeof receiveGeneralInventoryRequest>[1]);
+    await assert.rejects(receiveGeneral(await dataEntry()), /Nothing was received.* If it is for general stock, ask the Maintenance Manager to record it/);
+    assert.deepEqual([await moves(m), (await line(c.id))[0]], [[["RECEIVED", 1]], [4, 0, 1, 3]]);
+
+    const mgr = await manager();
+    const twice = await Promise.allSettled([receiveGeneral(mgr), receiveGeneral(mgr)]);
+    assert.equal(twice.filter((r) => r.status === "fulfilled").length, 1);
+    await assert.rejects(receiveGeneral(mgr), /already been received/);
+    assert.deepEqual([await moves(m), (await line(c.id))[0]], [[["RECEIVED", 1], ["RECEIVED", 10]], [4, 0, 11, 0]], "one receipt, nothing missing any more");
+    assert.deepEqual([await items(id), (await req(id)).status], [[[m, 3, 0]], "Requested"], "the request is not rewritten");
+
+    // Neither an approval nor a receipt can count the same goods again by mistake.
+    await assert.rejects(approvePartsRequest(await manager(), { partsRequestId: id, expectedVersion: await version(id) }), /nothing is missing: it is in stock/);
+    assert.match(errorOf(await review(id, 3)), /why another delivery is needed/);
+    assert.match(errorOf(await receive(id, 3)), /waiting for the Manager's approval/);
+
+    await process(c.id);
+    assert.deepEqual([(await req(id)).status, await balance(m, "PCS"), (await line(c.id))[0], await moves(m)], ["Issued", 7, [4, 4, 7, 0], [["RECEIVED", 1], ["RECEIVED", 10], ["ISSUED", 4]]]);
+    assert.match(errorOf(await receive(id, 3)), /not ready to receive/);
+  });
+
+  it("an approved request whose goods reached stock another way: receiving asks to confirm another delivery", async () => {
+    const m = mat("Twice"); await stock(m, 1, "PCS");
+    const { id } = { id: (await newCard([[m, 4]])).requests[0].id };
+    await review(id, 3);
+    await stock(m, 3, "PCS");
+    assert.match(errorOf(await receive(id, 3)), /already in stock for this Job Card \(4 PCS\).*Nothing was received/);
+    assert.equal((await receive(id, 3, undefined, true))?.ok, true, "a real second delivery is still possible");
+    assert.equal(await balance(m, "PCS"), 7);
   });
 
   it("Data Entry cannot approve or correct a quantity, also not by a direct call", async () => {

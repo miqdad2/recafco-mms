@@ -311,19 +311,27 @@ export async function approveJobCardAndMaterials(
     if (!wo) throw new AppError("Job Card was not found.", { code: "NOT_FOUND" });
     const linkedRequested = await tx.parts_requests.findMany({
       where: { work_order_id: workOrderId, status: "Requested" },
-      select: { id: true, parts_request_number: true, work_order_id: true, remarks: true }
+      select: { id: true, parts_request_number: true, work_order_id: true }
     });
     // Before anything is approved: never quantities the approver has not seen
     // (checked again under the request lock in approvePartsRequest).
     const returned = await getReturnedRequests(tx, linkedRequested.map((r) => r.id));
+    // A Job Card not opened yet is approved without such a request: its page
+    // shows the quantities once the Job Card is open.
+    const checkLater = new Set<string>();
     for (const r of linkedRequested) {
       await assertApprovalVersion(tx, r.id, expectedRequestVersion, returned.has(r.id));
-      if (!returned.has(r.id)) await assertQuantitiesReviewed(tx, r);
+      if (!returned.has(r.id)) {
+        await assertQuantitiesReviewed(tx, r).catch((error) => {
+          if (wo.status !== "Under Review") throw error;
+          checkLater.add(r.id);
+        });
+      }
     }
     return {
       workOrderNumber: wo.work_order_number,
       jobCardNeedsApproval: wo.status === "Under Review",
-      requestedMaterialsRequestIds: linkedRequested.map((r) => r.id)
+      requestedMaterialsRequestIds: linkedRequested.map((r) => r.id).filter((id) => !checkLater.has(id))
     };
   });
 

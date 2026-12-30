@@ -75,7 +75,9 @@ async function request(workOrderId: string, line: Partial<Item> & { description:
   });
   const item = await prisma.parts_request_items.findFirstOrThrow({ where: { parts_request_id: r.partsRequestId }, select: { id: true } });
   await assert.rejects(issueMaterials(de, { partsRequestId: r.partsRequestId, items: [{ itemId: item.id, quantity: 1 }] }), /waiting for the Manager's approval/);
-  await approvePartsRequest(manager, { partsRequestId: r.partsRequestId });
+  // Some of these materials are in stock already, so the Manager gives a reason.
+  const { updated_at } = await prisma.parts_requests.findUniqueOrThrow({ where: { id: r.partsRequestId }, select: { updated_at: true } });
+  await approvePartsRequest(manager, { partsRequestId: r.partsRequestId, expectedVersion: updated_at.toISOString(), quantities: [{ itemId: item.id, outstanding: line.quantity_requested }], comments: "Another delivery is coming." });
   return { id: r.partsRequestId, itemId: item.id, receive: (quantity: number) => issueMaterials(de, { partsRequestId: r.partsRequestId, items: [{ itemId: item.id, quantity }] }) };
 }
 

@@ -87,7 +87,9 @@ export const issueMaterialsSchema = z.object({
   reason: z.string().trim().max(1000).optional(),
   // parts_requests.updated_at the receiving screen showed (ISO). The server
   // actions always require it.
-  expectedVersion: z.string().max(40).optional()
+  expectedVersion: z.string().max(40).optional(),
+  // Confirmed: this is another delivery, not what is already in stock.
+  anotherDelivery: z.boolean().optional()
 });
 export type IssueMaterialsInput = z.infer<typeof issueMaterialsSchema>;
 
