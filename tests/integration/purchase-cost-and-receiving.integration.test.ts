@@ -103,7 +103,7 @@ async function jobCardOk(ctx: Ctx, n: string, qty: string, cost?: string) {
   return { id: r.jobCard.id, price: num(line.estimated_unit_cost) };
 }
 async function issue(n: string, qty: string, workOrderId: string) {
-  const r = await inventory.issueOfflineMaterialAction(null, fd({ movement_date: "2026-12-28", manual_material_name: n, category: "Other", quantity: qty, unit: (await item(n)).unit, counterparty: "Workshop", related_work_order_id: workOrderId }));
+  const r = await inventory.issueOfflineMaterialAction(null, fd({ submission_id: randomUUID(), movement_date: "2026-12-28", manual_material_name: n, category: "Other", quantity: qty, unit: (await item(n)).unit, counterparty: "Workshop", related_work_order_id: workOrderId }));
   assert.ok(r?.ok, JSON.stringify(r));
 }
 const cardMaterialCost = async (id: string) => (await getJobCardCostSummary(admin, id, await getMaterialFulfillmentForWorkOrder(prisma, id)))!.materialCostTotal;

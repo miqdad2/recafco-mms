@@ -3,7 +3,7 @@
 // The issue keeps the price it was made at (typed, else automatic, else
 // unknown); every Job Card cost reader uses it; old issues are never changed.
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { register } from "node:module";
 import { after, before, describe, it } from "node:test";
 
@@ -70,12 +70,14 @@ async function receive(name: string, qty: number, unitCost: number | null, daysA
 function issueForm(name: string, qty: number, workOrderId: string, price?: string) {
   const f = new FormData();
   f.set("movement_date", new Date().toISOString().slice(0, 10));
+  f.set("submission_id", randomUUID());
   f.set("part_id", "__manual__");
   f.set("manual_material_name", name);
   f.set("quantity", String(qty));
   f.set("unit", "PCS");
   f.set("counterparty", `Job Card ${RUN}`);
   f.set("related_work_order_id", workOrderId);
+  f.set("add_to_job_card", "1"); // only used for a material that is not on the list yet
   if (price !== undefined) f.set("unit_price", price);
   return f;
 }

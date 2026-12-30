@@ -5,7 +5,7 @@ import { writeAuditLog } from "@/lib/audit/log";
 import { notifyWorkflowEvent } from "@/lib/backend/notifications/safe-notifications";
 import { assertActiveUser, assertBackendPermission } from "@/lib/backend/security/guards";
 import { type BackendTransaction, withBackendTransaction } from "@/lib/backend/shared/transaction";
-import { getActiveUserIdsByRoleSlugs } from "@/lib/backend/work-orders/repository";
+import { getActiveUserIdsByRoleSlugs, lockJobCardForStock } from "@/lib/backend/work-orders/repository";
 import type {
   CeoClarificationInput,
   CeoDecisionInput,
@@ -93,6 +93,8 @@ export async function createPurchaseFromUnavailableParts(context: CurrentUserCon
   assertBackendPermission(context, "purchase_requests.manage");
 
   const result = await withBackendTransaction(context.userId, async (tx) => {
+    const target = await tx.parts_requests.findUnique({ where: { id: input.partsRequestId }, select: { work_order_id: true } });
+    if (target?.work_order_id) await lockJobCardForStock(tx, target.work_order_id);
     const request = await tx.parts_requests.findUnique({
       where: { id: input.partsRequestId },
       include: {

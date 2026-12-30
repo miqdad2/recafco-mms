@@ -23,6 +23,13 @@ export function isJobCardEditable(status: string): boolean {
   return JOB_CARD_EDITABLE_STATUSES.includes(status);
 }
 
+// A finished Job Card: no stock, receipt or Materials Request may be recorded on it.
+export const JOB_CARD_FINAL_STATUSES: readonly string[] = ["Closed", "Cancelled", "Rejected"];
+
+export function isJobCardFinal(status: string): boolean {
+  return JOB_CARD_FINAL_STATUSES.includes(status);
+}
+
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** True for a real calendar day written as YYYY-MM-DD (what <input type="date"> sends). */

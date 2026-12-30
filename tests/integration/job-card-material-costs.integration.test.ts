@@ -123,6 +123,7 @@ const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 function issueForm(n: string, qty: number, workOrderId: string, price?: string) {
   const f = new FormData();
   f.set("movement_date", new Date().toISOString().slice(0, 10));
+  f.set("submission_id", randomUUID());
   f.set("part_id", "__manual__");
   f.set("manual_material_name", n);
   f.set("quantity", String(qty));

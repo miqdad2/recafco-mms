@@ -46,7 +46,11 @@ import { pickInventoryPage, type InventoryPickerItem, type InventoryPickerPage, 
 import { emitOfflineInventoryRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { syncPartsRequestStatusAfterFullIssueInTx } from "@/lib/backend/parts-requests/service";
-import { lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
+import { lockJobCardForStock } from "@/lib/backend/work-orders/repository";
+import { addIssuedMaterialLine } from "@/lib/backend/store/job-card-added-material";
+import { lockStockSubmission, readStockSubmission, recordStockSubmission, REFRESH_FORM_MESSAGE } from "@/lib/backend/store/saved-once";
+import { CLOSURE_REQUESTED_STATUS } from "@/lib/work-orders/simplified-status-display";
+import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { assertNoReceiptAroundApproval, assertNotOverIssuing, assertReceivedOnRequest } from "@/lib/backend/store/job-card-stock-guard";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
 
@@ -64,8 +68,12 @@ export type OfflineMovementState =
   // is set only for the duplicate-material error on Add New Material / Add
   // Opening Stock, so the form can offer "View Existing" / "Receive More"
   // instead of a dead-end error message.
-  | { ok: false; error: string; existingMaterialKey?: string; existing?: ExistingMaterial & { canAddOpeningStock: boolean } }
+  // addToJobCard: Issue Material only. The material is not on the Job Card's
+  // list; sending the form again with add_to_job_card adds and issues it.
+  | { ok: false; error: string; existingMaterialKey?: string; existing?: ExistingMaterial & { canAddOpeningStock: boolean }; addToJobCard?: boolean }
   | null;
+
+class NotOnJobCardError extends Error {}
 
 function withOpeningStockRight(context: Parameters<typeof canAddOpeningStock>[0], existing: ExistingMaterial) {
   return { ...existing, canAddOpeningStock: canAddOpeningStock(context) && !existing.archived && existing.openingStock <= 0 };
@@ -134,7 +142,7 @@ export async function computeBalance(opts: {
 // Task 11 — exact-duplicate guard, only when a reference number is supplied.
 // Matches on movement type, material identity (part or manual name+part
 // number+SS Rec. Code), quantity, unit, reference number, and movement date.
-async function findDuplicateMovement(opts: {
+async function findDuplicateMovement(db: BackendTransaction, opts: {
   movementType: "RECEIVED" | "ISSUED";
   partId: string | null;
   manualName: string | null;
@@ -154,7 +162,7 @@ async function findDuplicateMovement(opts: {
         ss_rec_code: opts.ssRecCode,
       };
 
-  return prisma.offline_inventory_movements.findFirst({
+  return db.offline_inventory_movements.findFirst({
     where: {
       movement_type: opts.movementType,
       reference_number: opts.refNum,
@@ -660,6 +668,8 @@ export async function receiveOfflineMaterialAction(
 ): Promise<OfflineMovementState> {
   // requireOfflineInventoryManage may call redirect() — must be outside try/catch
   const context = await requireOfflineInventoryManage();
+  const submission = readStockSubmission(formData, "offline_inventory.receipt_saved", context.userId);
+  if (!submission) return { ok: false, error: REFRESH_FORM_MESSAGE };
   let receiptId: string | undefined;
 
   try {
@@ -692,33 +702,34 @@ export async function receiveOfflineMaterialAction(
       return { ok: false, error: "The linked Job Card was not found or has been deleted." };
     }
 
-    if (refNum) {
-      const dupe = await findDuplicateMovement({
-        movementType: "RECEIVED",
-        partId,
-        manualName,
-        manualPartNumber: isManual ? manualPartNum : null,
-        ssRecCode,
-        qty,
-        unit,
-        refNum,
-        movementDate,
-      });
-      if (dupe) {
-        return {
-          ok: false,
-          error: "This store movement already exists for the same reference number.",
-        };
-      }
-    }
-
-    const created = await withBackendTransaction(context.userId, async (tx) => {
+    const { created, replayedId } = await withBackendTransaction(context.userId, async (tx) => {
+      // Lock order everywhere: this form, Job Card, material.
+      const replayedId = await lockStockSubmission(tx, submission);
+      if (replayedId) return { created: null, replayedId };
       if (woIdRaw) {
-        await lockOpenJobCardForActivity(tx, woIdRaw);
+        await lockJobCardForStock(tx, woIdRaw);
         await assertReceivedOnRequest(tx, woIdRaw, { part_id: partId, manual_material_name: manualName, unit });
       }
       await assertNoReceiptAroundApproval(tx, context, { part_id: partId, manual_material_name: manualName, unit });
-      return tx.offline_inventory_movements.create({
+      const lockKey = buildBalanceKey({ part_id: partId, manual_material_name: manualName, unit });
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      // Under the material lock: the same delivery note entered on two forms at
+      // the same moment is still recorded once.
+      if (refNum) {
+        const dupe = await findDuplicateMovement(tx, {
+          movementType: "RECEIVED",
+          partId,
+          manualName,
+          manualPartNumber: isManual ? manualPartNum : null,
+          ssRecCode,
+          qty,
+          unit,
+          refNum,
+          movementDate,
+        });
+        if (dupe) throw new Error("This store movement already exists for the same reference number.");
+      }
+      const created = await tx.offline_inventory_movements.create({
         data: {
           movement_type:         "RECEIVED",
           movement_date:         new Date(movementDate),
@@ -736,8 +747,12 @@ export async function receiveOfflineMaterialAction(
           created_by:            context.userId,
         },
       });
+      await recordStockSubmission(tx, submission, created.id, `Received ${qty} ${unit}`);
+      return { created, replayedId: null };
     });
 
+    // This form is already saved: the same receipt is the answer.
+    if (!created) return { ok: true, receiptId: replayedId };
     receiptId = created.id;
     await Promise.all([
       emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_RECEIVED, created.id, context.userId),
@@ -803,6 +818,8 @@ export async function issueOfflineMaterialAction(
   formData: FormData
 ): Promise<OfflineMovementState> {
   const context = await requireOfflineInventoryManage();
+  const submission = readStockSubmission(formData, "offline_inventory.issue_saved", context.userId);
+  if (!submission) return { ok: false, error: REFRESH_FORM_MESSAGE };
 
   try {
     const movementDate = toNullable(String(formData.get("movement_date") ?? ""));
@@ -821,6 +838,8 @@ export async function issueOfflineMaterialAction(
     const refNum        = toNullable(String(formData.get("reference_number") ?? ""));
     const woIdRaw       = toNullable(String(formData.get("related_work_order_id") ?? ""));
     const remarks       = toNullable(String(formData.get("remarks") ?? ""));
+    // The user confirmed Add & Issue for a material that is not on the Job Card.
+    const addToJobCard  = formData.get("add_to_job_card") === "1";
     // Optional unit price (lib/store/issue-price.ts): only a user with cost
     // permission may type one; the field is not shown to anyone else, so a
     // posted value from them is refused rather than silently used.
@@ -858,10 +877,11 @@ export async function issueOfflineMaterialAction(
     const lockKey = buildBalanceKey({ part_id: partId, manual_material_name: manualName, unit });
 
     const created = await withBackendTransaction(context.userId, async (tx) => {
-      // Lock order everywhere: Job Card, price permissions, material.
-      // Job Card Deletion: activity lock + deleted Job Card refused.
+      // Lock order everywhere: this form, Job Card, price permissions, material.
+      if (await lockStockSubmission(tx, submission)) return null;
+      // Activity lock; a deleted or finished Job Card is refused.
+      const jobCard = woIdRaw ? await lockJobCardForStock(tx, woIdRaw) : null;
       if (woIdRaw) {
-        await lockOpenJobCardForActivity(tx, woIdRaw);
         await assertJobCardRequestNotReturned(tx, woIdRaw);
       }
       if (manualUnitPrice !== null) await assertMayTypeIssuePrice(tx, context, woIdRaw !== null);
@@ -886,12 +906,22 @@ export async function issueOfflineMaterialAction(
         else if (m.movement_type === "ISSUED") available -= q;
       }
 
-      if (woIdRaw) await assertNotOverIssuing(tx, woIdRaw, { part_id: partId, manual_material_name: manualName, unit }, qty);
+      const listed = woIdRaw ? await assertNotOverIssuing(tx, woIdRaw, { part_id: partId, manual_material_name: manualName, unit }, qty) : true;
+      if (!listed && jobCard?.status === CLOSURE_REQUESTED_STATUS) {
+        throw new Error("This Job Card is waiting for closure approval, so no material can be added. Ask the Manager to return it for correction first.");
+      }
+      if (!listed && qty > available) {
+        throw new Error(`Not enough stock available: ${Math.max(available, 0)} ${unit} in stock. Nothing was issued. Add the material on Edit Job Card; the missing quantity then needs the Manager's approval.`);
+      }
       if (available <= 0) {
         throw new Error("Not enough stock available. Receive material first or adjust the requested quantity.");
       }
       if (qty > available) {
         throw new Error("Not enough stock available. Receive material first or adjust the requested quantity.");
+      }
+
+      if (!listed && !addToJobCard) {
+        throw new NotOnJobCardError(`This material is not on the material list of ${jobCard?.work_order_number ?? "this Job Card"}. Nothing was issued yet. Select Add & Issue to add it to the Job Card and charge it there.`);
       }
 
       // The price this issue keeps: typed, else last known cost, else unknown.
@@ -926,6 +956,19 @@ export async function issueOfflineMaterialAction(
         },
       });
 
+      await recordStockSubmission(tx, submission, movement.id, `Issued ${qty} ${unit}`);
+      // The line, the stock issue and its charge are saved together or not at all.
+      if (woIdRaw && !listed) {
+        const part = partId ? await tx.parts.findUnique({ where: { id: partId }, select: { part_name: true, part_number: true } }) : null;
+        await addIssuedMaterialLine(
+          tx,
+          context,
+          woIdRaw,
+          { part_id: partId, manual_material_name: isManual ? manualName : null, unit, name: part?.part_name ?? manualName ?? "Material", part_number: manualPartNum ?? part?.part_number ?? null, ss_rec_code: ssRecCode, quantity: qty },
+          "add_and_issue"
+        );
+      }
+
       // Material Fulfillment Status and Inventory Reservation Clarity Fix
       // Unit 10F.3, Task 5: if this Issue just fully satisfied the linked
       // Job Card's Required Materials, sync its Materials Request off
@@ -941,6 +984,8 @@ export async function issueOfflineMaterialAction(
 
       return movement;
     });
+    // This form is already saved: nothing to announce again.
+    if (!created) return { ok: true };
 
     await Promise.all([
       emitOfflineInventoryRealtimeEvent(REALTIME_EVENTS.OFFLINE_INVENTORY_USED, created.id, context.userId),
@@ -959,7 +1004,7 @@ export async function issueOfflineMaterialAction(
         : Promise.resolve(),
     ]);
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : "Failed to save." };
+    return { ok: false, error: e instanceof Error ? e.message : "Failed to save.", ...(e instanceof NotOnJobCardError ? { addToJobCard: true } : {}) };
   }
 
   revalidatePath("/store/offline-inventory");

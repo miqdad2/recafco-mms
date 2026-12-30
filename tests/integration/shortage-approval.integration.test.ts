@@ -3,7 +3,7 @@
 // receipt. Real actions and services, REAL, DISPOSABLE PostgreSQL database only
 // (DATABASE_URL must end in "_test").
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { register } from "node:module";
 import { after, before, describe, it } from "node:test";
 
@@ -134,7 +134,7 @@ function form(fields: Fields) {
   return f;
 }
 const stockForm = (name: string, qty: number, workOrderId?: string) =>
-  form({ movement_date: "2026-12-29", part_id: "__manual__", manual_material_name: name, category: "Other", quantity: String(qty), unit: "PCS", counterparty: RUN, purpose: RUN, ...(workOrderId ? { related_work_order_id: workOrderId } : {}) });
+  form({ submission_id: randomUUID(), movement_date: "2026-12-29", part_id: "__manual__", manual_material_name: name, category: "Other", quantity: String(qty), unit: "PCS", counterparty: RUN, purpose: RUN, ...(workOrderId ? { related_work_order_id: workOrderId } : {}) });
 /** Saves the material on an open Job Card and checks that saving moved nothing. */
 async function cardNeeding(name: string, qty: number) {
   const wo = await jobCard();

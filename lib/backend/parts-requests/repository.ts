@@ -105,6 +105,7 @@ export async function findWorkOrderForPartsRequest(tx: BackendTransaction, workO
       requested_by_department_id: true,
       serial_number: true,
       work_order_number: true,
+      status: true,
       created_by: true
     }
   });

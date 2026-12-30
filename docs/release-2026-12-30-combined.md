@@ -47,13 +47,13 @@ Neither shows an amount, and neither was changed:
 
 ## Migrations
 
-78 in total, latest `20270102000000_purchase_costs_and_estimates`. This work adds none. Production is expected at 71, so 7 are pending; the preflight script checks this.
+78 in total, latest `20270102000000_purchase_costs_and_estimates`. This work adds none. The last production report shows `9783356` with all 78 applied, so none should be pending. The preflight script reports the actual state and stops on any difference.
 
 ## Read-only checks for production, before deployment
 
 Run in this order. None changes data, and none has been run on production.
 
-1. `scripts/release/combined-pricing/preflight-readonly.ps1`: live version, applied migrations, the 7 pending ones.
+1. `scripts/release/combined-pricing/preflight-readonly.ps1`: running and restart folders, live version, database, migration history, and stock issued off the Job Card list.
 2. `scripts/sql/release-permission-check.sql`: the role permissions this build relies on, and personal overrides.
 3. `scripts/sql/verify-price-manager-access.sql` and `scripts/sql/priced-requests-awaiting-receipt.sql`.
 4. `scripts/check-duplicate-material-readonly.ps1`: the REFLECTING LIGHT records. SHA-256 `424335b9f43ec9c456c90b53b24137206825533336533e6fa1350fe5854cbab6` as committed (LF line endings). A Windows checkout with CRLF gives `78e1eaa66e44743eae2a0bbf3fc4e1138446a1a861153dc81a026bbf7bbee054`.

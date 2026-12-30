@@ -76,7 +76,7 @@ async function jobCard(name: string, price: number | null, qty = 2, createdBy = 
 }
 async function issue(name: string, price: string | undefined, workOrderId?: string) {
   const f = new FormData();
-  const v = { movement_date: "2026-12-26", part_id: "__manual__", manual_material_name: name, quantity: "1", unit: "Nos", counterparty: RUN, ...(price !== undefined ? { unit_price: price } : {}), ...(workOrderId ? { related_work_order_id: workOrderId } : {}) };
+  const v = { submission_id: randomUUID(), movement_date: "2026-12-26", part_id: "__manual__", manual_material_name: name, quantity: "1", unit: "Nos", counterparty: RUN, ...(price !== undefined ? { unit_price: price } : {}), ...(workOrderId ? { related_work_order_id: workOrderId } : {}) };
   for (const [k, x] of Object.entries(v)) f.set(k, x);
   const before = await issues(name);
   const result = await issueOfflineMaterialAction(null, f);

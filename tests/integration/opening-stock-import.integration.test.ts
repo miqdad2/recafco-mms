@@ -12,7 +12,7 @@
 // disposable. Existing materials only ever receive new movements.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { register } from "node:module";
 import { after, before, describe, it } from "node:test";
 
@@ -523,6 +523,7 @@ describe("Opening Stock import — partial import with held rows (disposable DB 
     const issue = (name: string, unit: string, qty: number) => {
       const fd = new FormData();
       fd.set("movement_date", new Date().toISOString().slice(0, 10));
+      fd.set("submission_id", randomUUID());
       fd.set("part_id", "__manual__");
       fd.set("manual_material_name", name);
       fd.set("unit", unit);

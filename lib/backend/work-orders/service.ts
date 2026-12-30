@@ -31,6 +31,7 @@ import { getJobCardDates } from "@/lib/work-orders/job-card-dates-data";
 import { toIsoDateOnly } from "@/lib/work-orders/job-card-edit";
 import { checkWorkCompletedEntry, workEndProvenByWorkerTime } from "@/lib/work-orders/job-card-timing";
 import { checkWorkersReadyForClosure, countedWorkers, workerClosureInput } from "@/lib/work-orders/closure-readiness";
+import { addUnlistedIssuesToJobCard, assertAddedMaterialsPriced, assertIssuedMaterialsListed } from "@/lib/backend/store/job-card-added-material";
 import { assertClosureRequirementsMet } from "@/lib/backend/work-orders/closure-requirements";
 import { assertNoPendingTimeCorrections } from "@/lib/backend/work-orders/work-time-corrections";
 import { getWorkTimeFingerprint } from "@/lib/backend/work-orders/manager-work-hours";
@@ -81,8 +82,11 @@ async function transitionWorkOrderInTransaction(tx: BackendTransaction, context:
 // hops through "In Progress" first, in the same transaction, so completion
 // always succeeds instead of hitting a dead end at "Assigned".
 async function closeFromInFlightStatus(tx: BackendTransaction, context: CurrentUserContext, workOrderId: string) {
+  await lockJobCardActivity(tx, workOrderId);
   const existing = await findWorkflowWorkOrder(tx, workOrderId);
   if (!existing) throw new AppError("Work order was not found.", { code: "NOT_FOUND" });
+  await addUnlistedIssuesToJobCard(tx, context, workOrderId);
+  await assertAddedMaterialsPriced(tx, workOrderId);
   if (existing.status === "Assigned") {
     await transitionWorkOrderInTransaction(tx, context, workOrderId, "In Progress");
   }
@@ -1127,6 +1131,9 @@ export async function requestJobCardClosure(context: CurrentUserContext, workOrd
       throw new AppError(transitionError("work_order", existing.status, CLOSURE_REQUESTED_STATUS), { code: "WORKFLOW_ERROR" });
     }
 
+    // Stock issued earlier for a material that is not on the list joins the
+    // list here, so its charge is in the total the Manager reviews.
+    await addUnlistedIssuesToJobCard(tx, context, workOrderId);
     await assertRequiredMaterialsFulfilled(
       tx,
       workOrderId,
@@ -1270,7 +1277,9 @@ export async function approveJobCardClosure(
     // still waiting for review must be decided first.
     await assertNoPendingTimeCorrections(tx, workOrderId);
     await assertHoursUnchanged(tx, workOrderId, options.expectedTimeFingerprint);
+    await assertIssuedMaterialsListed(tx, workOrderId);
     const priceChanges = await confirmClosureMaterialPrices(tx, context, workOrderId, options.materialPrices);
+    await assertAddedMaterialsPriced(tx, workOrderId);
 
     const row = await updateWorkOrderStatus(tx, workOrderId, "Closed", context.userId);
     await tx.approvals.create({
@@ -1427,7 +1436,9 @@ export async function closeWorkOrder(context: CurrentUserContext, workOrderId: s
     await assertWorkersReadyForClosure(tx, workOrderId);
     await assertNoPendingTimeCorrections(tx, workOrderId);
     await assertHoursUnchanged(tx, workOrderId, options.expectedTimeFingerprint);
+    await assertIssuedMaterialsListed(tx, workOrderId);
     closePriceChanges = await confirmClosureMaterialPrices(tx, context, workOrderId, options.materialPrices);
+    await assertAddedMaterialsPriced(tx, workOrderId);
 
     return transitionWorkOrderInTransaction(tx, context, workOrderId, "Closed");
   });

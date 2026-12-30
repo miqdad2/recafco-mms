@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useState } from "react";
+import { startTransition, useActionState, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, Loader2, Package } from "lucide-react";
@@ -16,6 +16,8 @@ import {
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
 import { PRICE_PERMISSION_CHANGED_MESSAGE } from "@/lib/permissions/material-prices";
 import { ISSUE_UNIT_PRICE_LABEL } from "@/lib/store/issue-price";
+import { lostStockReply } from "@/lib/store/stock-form-retry";
+import { newSubmissionId } from "@/lib/work-orders/job-card-create-result";
 import { cn } from "@/lib/utils";
 
 export interface IssueMaterialFormProps {
@@ -56,11 +58,17 @@ export function IssueMaterialForm({
   const preselectedWorkOrderId = modalMode ? presetWorkOrderId : searchParams.get("workOrder");
 
   const [state, formAction, isPending] = useActionState<OfflineMovementState, FormData>(
-    issueOfflineMaterialAction,
+    (previous, data) => issueOfflineMaterialAction(previous, data).catch(lostStockReply),
     null
   );
   const [selectedKey, setSelectedKey] = useState(preselectedKey ?? "");
   const [relatedWoId, setRelatedWoId] = useState(preselectedWorkOrderId ?? "");
+  // One id for this form, kept for every retry, so it is saved only once.
+  const submission = useRef<string | null>(null);
+  // The answer "not on the list" belongs to the material and Job Card it was given for.
+  const [askedFor, setAskedFor] = useState("");
+  const choice = `${selectedKey}::${relatedWoId}`;
+  const offerAdd = state?.ok === false && state.addToJobCard === true && askedFor === choice;
 
   useEffect(() => {
     if (state?.ok) {
@@ -123,12 +131,22 @@ export function IssueMaterialForm({
         onSubmit={(e) => {
           e.preventDefault();
           const formData = new FormData(e.currentTarget);
+          submission.current ??= newSubmissionId();
+          formData.set("submission_id", submission.current);
+          if (offerAdd) formData.set("add_to_job_card", "1");
+          setAskedFor(choice);
           startTransition(() => formAction(formData));
         }}
         className="space-y-4"
       >
-        {state?.ok === false && (
-          <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+        {state?.ok === false && (!state.addToJobCard || offerAdd) && (
+          <div
+            role="alert"
+            className={cn(
+              "flex items-start gap-2 rounded-md border px-3 py-2 text-sm",
+              offerAdd ? "border-amber-300 bg-amber-50 text-amber-900" : "border-red-200 bg-red-50 text-red-700"
+            )}
+          >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             <span>{state.error}</span>
           </div>
@@ -370,7 +388,7 @@ export function IssueMaterialForm({
             className="flex flex-1 items-center justify-center gap-2 rounded-md bg-[#111827] py-2.5 text-sm font-bold text-white transition hover:bg-gray-700 disabled:opacity-60 sm:flex-none sm:px-8"
           >
             {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-            {isPending ? "Saving…" : "Issue Material"}
+            {isPending ? "Saving…" : offerAdd ? "Add & Issue" : "Issue Material"}
           </button>
           {modalMode ? (
             <button

@@ -19,7 +19,7 @@ import { assertApprovalVersion, assertRequestNotReturned, getReturnedRequests, i
 import { applyReviewedQuantities, assertQuantitiesReviewed, getReviewLines } from "@/lib/backend/parts-requests/quantity-review";
 import { alreadyInStock, coveredByStock } from "@/lib/parts-requests/quantity-review";
 import { RECEIVE_ITEM_SELECT, resolveReceiveTargets } from "@/lib/backend/parts-requests/receive-target";
-import { getActiveUserIdsByRoleSlugs, lockJobCardActivity, lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
+import { finalJobCardMessage, getActiveUserIdsByRoleSlugs, lockJobCardActivity, lockJobCardForStock } from "@/lib/backend/work-orders/repository";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
 import type {
   ApprovePartsRequestInput,
@@ -37,7 +37,8 @@ import { canTransition, transitionError } from "@/lib/workflows/status-rules";
 import { emitMaterialsRequestRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { anyMaterialsIncomplete, getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
 import { savedStockLineTotal } from "@/lib/materials/request-pricing";
-import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
+import { isJobCardEditable, isJobCardFinal } from "@/lib/work-orders/job-card-edit";
+import { CLOSURE_REQUESTED_STATUS } from "@/lib/work-orders/simplified-status-display";
 
 type PartsRequestResult = {
   partsRequestId: string;
@@ -99,6 +100,10 @@ export async function createPartsRequest(
           jobCardNumber: workOrder.work_order_number, recipients: [],
         };
       }
+    }
+    if (isJobCardFinal(workOrder.status)) throw new AppError(finalJobCardMessage(workOrder.work_order_number, workOrder.status), { code: "WORKFLOW_ERROR" });
+    if (workOrder.status === CLOSURE_REQUESTED_STATUS) {
+      throw new AppError("This Job Card is waiting for closure approval. Ask the Manager to return it for correction before requesting materials.", { code: "WORKFLOW_ERROR" });
     }
     await assertNoActiveDuplicateMaterialsRequest(tx, input.workOrderId);
     // A price typed on a Job Card's Materials Request is a Job Card price.
@@ -222,6 +227,11 @@ export async function approvePartsRequest(
     const existing = target ? await lockPartsRequestForUpdate(tx, input.partsRequestId) : null;
     if (!existing) {
       throw new AppError("Parts request not found.", { code: "NOT_FOUND" });
+    }
+    // Checked under the Job Card lock, so a closure and an approval never cross.
+    const card = existing.work_order_id ? await tx.work_orders.findUnique({ where: { id: existing.work_order_id }, select: { work_order_number: true, status: true, deleted_at: true } }) : null;
+    if (card && (card.deleted_at || isJobCardFinal(card.status))) {
+      throw new AppError(card.deleted_at ? "The Job Card of this request was deleted. The request was not approved." : `Job Card ${card.work_order_number ?? ""} is ${card.status.toLowerCase()}. The request was not approved. Reject it if it is no longer needed.`, { code: "WORKFLOW_ERROR" });
     }
     // Unified Manager Job Card + Materials Approval Flow Fix Task 8/9: a
     // friendly, explicit error instead of a silent re-notify/re-audit —
@@ -697,7 +707,7 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
     // Job Card, then the request row, then the materials (resolveReceiveTargets):
     // the order Process Materials, Issue Material and the approval use.
     const target = await findPartsRequestForWorkflow(tx, input.partsRequestId);
-    if (target?.work_order_id) await lockOpenJobCardForActivity(tx, target.work_order_id);
+    if (target?.work_order_id) await lockJobCardForStock(tx, target.work_order_id);
     const request = target ? await lockPartsRequestForUpdate(tx, input.partsRequestId) : null;
     if (!request) throw new AppError("Materials request not found.", { code: "NOT_FOUND" });
     if (!ISSUABLE_MATERIALS_REQUEST_STATUSES.includes(request.status)) {

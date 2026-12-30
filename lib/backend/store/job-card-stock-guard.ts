@@ -12,7 +12,8 @@ import { getMaterialFulfillmentForWorkOrder, getMaterialFulfillmentForWorkOrders
 
 // Inventory Control's own Issue and Receive forms can name a Job Card. These
 // checks keep them in step with that Job Card's material list. Call both under
-// the Job Card lock. A material that is not on the list is not affected.
+// the Job Card lock. A material that is not on the list is added to it by Add &
+// Issue (job-card-added-material.ts).
 
 type Identity = { part_id: string | null; manual_material_name: string | null; unit: string };
 
@@ -22,10 +23,11 @@ async function jobCardLine(tx: BackendTransaction, workOrderId: string, material
   return lines.find((l) => buildBalanceKey({ part_id: l.part_id, manual_material_name: l.part_id ? null : l.description, unit: l.unit }) === key) ?? null;
 }
 
-/** Never issue more to a Job Card than its line still needs. */
-export async function assertNotOverIssuing(tx: BackendTransaction, workOrderId: string, material: Identity, quantity: number) {
+/** Never issue more to a Job Card than its line still needs. False: the material is not on its list. */
+export async function assertNotOverIssuing(tx: BackendTransaction, workOrderId: string, material: Identity, quantity: number): Promise<boolean> {
   const line = await jobCardLine(tx, workOrderId, material);
-  if (!line || quantity <= line.remaining_qty + 1e-9) return;
+  if (!line) return false;
+  if (quantity <= line.remaining_qty + 1e-9) return true;
   throw new AppError(
     line.remaining_qty <= 1e-9
       ? `"${line.description}" is already fully issued to this Job Card. To use more, first raise its quantity on Edit Job Card.`

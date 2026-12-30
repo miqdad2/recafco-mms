@@ -2,6 +2,7 @@ import "server-only";
 
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import { AppError } from "@/lib/errors/app-error";
+import { isJobCardFinal } from "@/lib/work-orders/job-card-edit";
 
 // Job Card Deletion: a deleted (soft-deleted) Job Card is treated as not
 // found by every workflow transition.
@@ -37,6 +38,17 @@ export async function lockOpenJobCardForActivity(tx: BackendTransaction, workOrd
   });
   if (!wo) throw new AppError("Job Card was not found.", { code: "NOT_FOUND" });
   if (wo.deleted_at) throw new AppError("This Job Card has been deleted. No more work can be added to it.", { code: "WORKFLOW_ERROR" });
+  return wo;
+}
+
+/** Why a finished Job Card takes no more stock or requests. */
+export const finalJobCardMessage = (number: string | null, status: string) =>
+  `Job Card ${number ?? ""} is ${status.toLowerCase()}. Nothing was saved. No material, delivery or request can be added to it.`.replace("  ", " ");
+
+/** lockOpenJobCardForActivity for stock and requests: also refuses a finished Job Card. */
+export async function lockJobCardForStock(tx: BackendTransaction, workOrderId: string) {
+  const wo = await lockOpenJobCardForActivity(tx, workOrderId);
+  if (isJobCardFinal(wo.status)) throw new AppError(finalJobCardMessage(wo.work_order_number, wo.status), { code: "WORKFLOW_ERROR" });
   return wo;
 }
 

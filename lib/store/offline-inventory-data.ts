@@ -9,6 +9,7 @@ import { requireUser, type CurrentUserContext } from "@/lib/auth/context";
 import type { KnownUnitCost } from "@/lib/store/known-cost";
 import type { StockCostCorrection } from "@/lib/work-orders/closed-card-stock-price";
 import { normalizeMaterialKey } from "@/lib/materials/normalize-material";
+import { JOB_CARD_FINAL_STATUSES } from "@/lib/work-orders/job-card-edit";
 import {
   normalizeCategory,
   OTHER_CATEGORY,
@@ -1283,9 +1284,9 @@ export async function findExistingCategoryMatch(name: string): Promise<string | 
 
 export async function getWorkOrderOptions(): Promise<WorkOrderOption[]> {
   const workOrdersRaw = await prisma.work_orders.findMany({
-    // Deleted Job Cards are never offered for Issue / Receive Material (the
-    // server refuses them too).
-    where: { deleted_at: null },
+    // Deleted and finished Job Cards are never offered for Issue / Receive
+    // Material (the server refuses them too).
+    where: { deleted_at: null, status: { notIn: [...JOB_CARD_FINAL_STATUSES, "Closure Requested"] } },
     select: { id: true, work_order_number: true },
     orderBy: { created_at: "desc" },
     take: 100,

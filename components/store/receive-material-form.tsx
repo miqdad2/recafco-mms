@@ -2,7 +2,7 @@
 
 import { UploadQueue } from "@/components/files/upload-queue";
 import { pendingFile, type UploadBatch } from "@/lib/files/upload-client";
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertCircle, Loader2 } from "lucide-react";
@@ -20,6 +20,8 @@ import {
 } from "@/components/store/offline-inventory-types";
 import { useLargeFormModal } from "@/components/ui/large-form-modal";
 import { cn } from "@/lib/utils";
+import { lostStockReply } from "@/lib/store/stock-form-retry";
+import { newSubmissionId } from "@/lib/work-orders/job-card-create-result";
 
 export interface ReceiveMaterialFormProps {
   knownMaterials: BalanceItem[];
@@ -45,13 +47,17 @@ export function ReceiveMaterialForm({
   const preselectedKey = modalMode ? presetMaterialKey : searchParams.get("material");
 
   const [batch, setBatch] = useState<UploadBatch | null>(null);
+  // One id for this form, kept for every retry, so it is saved only once.
+  const submission = useRef<string | null>(null);
   const [state, formAction, isPending] = useActionState<OfflineMovementState, FormData>(
     async (previous, data) => {
       const file = data.get("attachment_file");
       const parent = String(data.get("related_work_order_id") ?? "");
       const item = parent && file instanceof File && file.size ? pendingFile(file, String(data.get("attachment_type"))) : null;
       data.delete("attachment_file");
-      const result = await receiveOfflineMaterialAction(previous, data);
+      submission.current ??= newSubmissionId();
+      data.set("submission_id", submission.current);
+      const result = await receiveOfflineMaterialAction(previous, data).catch(lostStockReply);
       if (result?.ok && result.receiptId && item) {
         setBatch({ kind: "receipt", parent, batch: result.receiptId, label: "Material received · Job Card attachment", files: [item] });
       }

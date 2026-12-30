@@ -11,7 +11,7 @@
 // It never decides whether two physical items are the same: the Super Admin
 // decisions here only exercise the rules.
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { register } from "node:module";
 import { after, before, describe, it } from "node:test";
 
@@ -201,6 +201,7 @@ describe("Register as Different Material — production-like batch, 13 held rows
     (globalThis as { __TEST_SESSION_TOKEN?: string }).__TEST_SESSION_TOKEN = token;
     const fd = new FormData();
     fd.set("movement_date", new Date().toISOString().slice(0, 10));
+    fd.set("submission_id", randomUUID());
     fd.set("part_id", "__manual__");
     fd.set("manual_material_name", r.final!.materialName!);
     fd.set("unit", r.final!.unit!);

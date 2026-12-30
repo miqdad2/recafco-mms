@@ -2,6 +2,17 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Release blockers: unlisted issues, finished Job Cards, repeated forms (2026-12-30, branch `fix/release-blockers-20261230` on 19e78e3; no migration, no permission change; local only, not merged, pushed or deployed)
+
+- **Add & Issue:** Issue Material for a material that is not on the Job Card first asks, then saves the line, the issue and its charge in one transaction (`lib/backend/store/job-card-added-material.ts`). Never more than the stock on hand: a shortage still goes through Edit Job Card and the Manager's approval. Refused while the Job Card waits for closure approval.
+- **Earlier unlisted issues:** they join the list when closure is requested. Approval is refused while an issue is still off the list. A closed Job Card is never changed; `scripts/sql/unlisted-issues-readonly.sql` lists what its total is missing.
+- **Missing price:** a material added this way must have a price before closure (0 counts). Listed materials keep the 2026-12-24 rule: a missing price only warns.
+- **Finished Job Cards (Closed, Cancelled, Rejected):** `lockJobCardForStock` refuses issue, receipt and purchase from missing parts; `createPartsRequest` and `approvePartsRequest` refuse too. All check under the Job Card lock. An outstanding request can still be rejected.
+- **Same form twice:** the direct Issue and Receive forms send a `submission_id`, which becomes the id of an audit row in the saving transaction (`lib/backend/store/saved-once.ts`, as in Correct Inventory). A retry gets the first answer; a new form is a new transaction; a page without the id must be refreshed. The delivery-note check now runs under the material lock.
+- **Lock order:** submission, Job Card, request, price permission, material.
+- **Tests:** `tests/integration/release-blockers.integration.test.ts`, `tests/e2e/release-blockers.spec.ts`. Disposable `recafco_relblock_*_test` databases.
+- **Production check:** `scripts/release/combined-pricing/preflight-readonly.ps1` reports PM2 (running and saved), version, database and migration history, and stops on a mismatch. `known-versions.txt` is made by `make-known-versions.mjs`.
+
 ## One shortage rule for every Job Card request (2026-12-30, branch feature/shortage-approval-all on 6a8353e; no migration, no permission change; one commit on 6a8353e; not merged, pushed or deployed)
 
 - **Rule:** materials added on the New Job Card or later request only what stock does not cover (4 needed, 1 in stock: request 3; all in stock: no request). The Manager approves before anything is received. Replaces "New Job Card rules are unchanged" and `CHANGED_JOB_CARD_REQUEST_REMARKS` in the sections below.
