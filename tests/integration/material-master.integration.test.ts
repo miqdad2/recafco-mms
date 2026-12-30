@@ -113,10 +113,21 @@ const HEADERLESS_ROWS = [
   [13, "ITST0013", "IT DOUBLE DELETE", "PCS"],
 ];
 
+const RUN = Date.now();
+const STOCKED = `MM IN STOCK ${RUN}`;
+const USED_UP = `MM USED UP ${RUN}`;
+
 describe("Material Master import, Item Code and Super Admin removal (disposable DB)", () => {
   before(async () => {
     admin = await contextFor("super_admin");
     dataEntry = await contextFor("maintenance_data_entry");
+    // The materials these tests need: one already in Inventory, one in stock, one used up.
+    const move = (manual_material_name: string, movement_type: string, quantity: number) =>
+      prisma.offline_inventory_movements.create({ data: { movement_type, movement_date: new Date(), manual_material_name, quantity, unit: "PCS", created_by: admin.userId } });
+    await move("Filter 5", "RECEIVED", 5);
+    await move(STOCKED, "RECEIVED", 3);
+    await move(USED_UP, "RECEIVED", 2);
+    await move(USED_UP, "ISSUED", 2);
     before0 = await snapshot();
   });
 
@@ -253,17 +264,12 @@ describe("Material Master import, Item Code and Super Admin removal (disposable 
   });
 
   it("23/24/25/26/31/32. bulk removal: delete unused, archive history, block stock — per-item, partial success", async () => {
-    // Needs one active zero-balance material with history: bring an archived one back if none is active.
-    const seeded = await data.getOfflineInventoryBalance();
-    if (!seeded.balanceItems.some((b) => b.balance === 0 && b.total_received > 0 && !b.item_code) && seeded.archivedItems[0]) {
-      await svc.restoreArchivedMaterial(admin, seeded.archivedItems[0].key);
-    }
     const { balanceItems } = await data.getOfflineInventoryBalance();
     const del1 = balanceItems.find((b) => b.item_code === "ITST0010")!;
     const del2 = balanceItems.find((b) => b.item_code === "ITST0011")!;
-    const withStock = balanceItems.find((b) => b.balance > 0 && !b.item_code?.startsWith("ITST"))!;
-    const historyZero = balanceItems.find((b) => b.balance === 0 && b.total_received > 0 && !b.item_code)!;
-    assert.ok(withStock && historyZero, "test database needs one stocked and one zero-balance material with history");
+    const withStock = balanceItems.find((b) => b.display_name === STOCKED)!;
+    const historyZero = balanceItems.find((b) => b.display_name === USED_UP)!;
+    assert.deepEqual([withStock?.balance, historyZero?.balance], [3, 0]);
 
     const preview = await svc.previewMaterialRemoval(admin, [del1.key, del2.key, withStock.key, historyZero.key]);
     const outcome = new Map(preview.map((p) => [p.key, p.outcome]));
