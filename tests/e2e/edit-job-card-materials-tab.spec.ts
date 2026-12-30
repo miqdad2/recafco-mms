@@ -310,7 +310,9 @@ test("without cost access a line looks the same whether a Manager's price is sav
     await open(page, DATA_ENTRY, await card([{ type: "manual", name: "Rewinding", confirmed }, { type: "manual", name: "Grease", price: 2 }]));
     await expect(materials(page).getByText("Priced items: 2.000 KWD · 1 item not shown")).toBeVisible();
     await expect(materials(page).getByText(/Not priced yet|missing a price|Manager's price/)).toHaveCount(0);
-    shown.push(await materials(page).innerHTML().then((html) => html.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "<id>").replace(/_r_\w+_/g, "<uid>")));
+    shown.push(await materials(page).innerHTML().then((html) => html.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "<id>").replace(/_r_\w+_/g, "<uid>")
+        // React writes a tag's attributes in another order when it renders in the browser instead of on the server.
+        .replace(/<(\w+)((?: [\w:-]+="[^"]*")+)/g, (_, tag: string, attributes: string) => `<${tag}${attributes.match(/ [\w:-]+="[^"]*"/g)!.sort().join("")}`)));
   }
   expect(shown[1]).toBe(shown[0]);
 });

@@ -4,14 +4,16 @@ import type { CurrentUserContext } from "@/lib/auth/context";
 import { saveDefaultsFromJobCard } from "@/lib/backend/material-prices/default-prices";
 import { decideLinePrices, defaultRequests } from "@/lib/backend/material-prices/job-card-prices";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
-import { getActiveRequest, getReturnedRequests } from "@/lib/backend/parts-requests/correction";
+import type { MaterialListChange } from "@/lib/backend/parts-requests/correction";
+import { getMaterialsLock } from "@/lib/backend/parts-requests/correction-state";
+import { getActiveRequest } from "@/lib/backend/parts-requests/correction";
 import { lockPartsRequestForUpdate } from "@/lib/backend/parts-requests/repository";
-import { askManagerToReturn } from "@/lib/parts-requests/request-correction";
 import { parseExpectedDefault } from "@/lib/store/default-price";
 import { getMaterialUnitSetupByKey, getOfflineInventoryMaterialByKey, resolveMaterialMatchByKey } from "@/lib/store/offline-inventory-data";
 import { RequiredPartRowError } from "@/lib/work-orders/job-card-form";
 import {
   MAX_INVENTORY_EDIT_ROWS,
+  listChanged,
   planInventoryLineEdits,
   type ExistingInventoryLine,
   type PostedInventoryLine,
@@ -87,7 +89,8 @@ async function availabilityFor(key: string | null, stockQty: number): Promise<st
 }
 
 export type AppliedInventoryEdits =
-  | { ok: true; changed: boolean; audit: { added: string[]; updated: Array<{ id: string; description: string; quantity?: [number, number]; price?: [number | null, number | null]; notes?: boolean }>; removed: string[] } }
+  /** list: what the open request has to follow, null when no line was added, removed or changed in quantity. */
+  | { ok: true; changed: boolean; list: MaterialListChange | null; audit: { added: string[]; updated: Array<{ id: string; description: string; quantity?: [number, number]; price?: [number | null, number | null]; notes?: boolean }>; removed: string[] } }
   | { ok: false; problem: string; stale?: boolean };
 
 /** Applies posted Inventory line edits inside the caller's transaction (Job Card already locked). */
@@ -97,19 +100,20 @@ export async function applyInventoryLineEdits(
   workOrderId: string,
   parsed: ParsedInventoryEdits
 ): Promise<AppliedInventoryEdits> {
-  const none = { ok: true as const, changed: false, audit: { added: [], updated: [], removed: [] } };
+  const none = { ok: true as const, changed: false, list: null, audit: { added: [], updated: [], removed: [] } };
   if (!parsed.posted) return none;
 
   // The request row is locked before the Job Card row is written (receiving
   // takes them in the same order).
   const openRequest = await getActiveRequest(tx, workOrderId);
   if (openRequest) await lockPartsRequestForUpdate(tx, openRequest.id);
-  const requestReturned = openRequest !== null && (await getReturnedRequests(tx, [openRequest.id])).has(openRequest.id);
+  // Decided here, under the locks: a request approved or received since the page was opened locks the list.
+  const requestLock = await getMaterialsLock(tx, workOrderId);
   const [lines, fulfillment] = await Promise.all([
     tx.workOrderRequiredPart.findMany({
       where: { work_order_id: workOrderId, entry_type: { not: MANUAL_ENTRY_TYPE } },
       orderBy: [{ created_at: "asc" }, { id: "asc" }],
-      select: { id: true, description: true, unit_of_measure: true, quantity_required: true, notes: true, estimated_unit_cost: true, inventory_material_key: true },
+      select: { id: true, description: true, unit_of_measure: true, quantity_required: true, notes: true, estimated_unit_cost: true, inventory_material_key: true, part_id: true },
     }),
     getMaterialFulfillmentForWorkOrder(tx, workOrderId),
   ]);
@@ -134,10 +138,7 @@ export async function applyInventoryLineEdits(
     parsed.rows.map((r) => ({ materialKey: r.id ? savedLine.get(r.id)?.materialKey ?? null : r.materialKey, saved: r.id ? savedLine.get(r.id)?.estimatedUnitCost ?? null : undefined, posted: r.price }))
   );
   const rows = parsed.rows.map((r, i) => ({ ...r, price: r.id && r.price === undefined ? undefined : prices[i] }));
-  const result = planInventoryLineEdits(existing, rows, {
-    openRequestNumber: openRequest && !requestReturned ? openRequest.parts_request_number ?? "" : null,
-    openRequestHelp: openRequest ? askManagerToReturn(openRequest.parts_request_number, openRequest.status) : undefined,
-  });
+  const result = planInventoryLineEdits(existing, rows, requestLock);
   if (!result.ok) return result;
   const { plan } = result;
   const materialKeyOf = new Map(existing.map((e) => [e.id, e.materialKey]));
@@ -178,10 +179,12 @@ export async function applyInventoryLineEdits(
     });
   }
   let order = 0;
+  const addedIds: string[] = [];
   for (const a of plan.add) {
     const material = parsed.newMaterials.get(a.materialKey!)!;
     const setup = await getMaterialUnitSetupByKey(material.key);
-    await tx.workOrderRequiredPart.create({
+    const created = await tx.workOrderRequiredPart.create({
+      select: { id: true },
       data: {
         // After the existing lines, in the order entered.
         created_at: new Date(now.getTime() + order++),
@@ -204,10 +207,18 @@ export async function applyInventoryLineEdits(
         created_by: context.userId,
       },
     });
+    addedIds.push(created.id);
   }
+  const partIdOf = new Map(lines.map((l) => [l.id, l.part_id]));
   return {
     ok: true,
     changed: true,
+    list: listChanged(plan)
+      ? {
+          touchedLineIds: [...plan.update.filter((u) => u.quantityChanged).map((u) => u.id), ...addedIds],
+          removed: plan.remove.map((r) => ({ description: r.description, unit: r.unit, part_id: partIdOf.get(r.id) ?? null, materialKey: r.materialKey })),
+        }
+      : null,
     audit: {
       added: plan.add.map((a) => `${a.description} × ${a.quantity}`),
       updated: plan.update.map((u) => ({

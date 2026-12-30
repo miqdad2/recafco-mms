@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { askManagerToReturn, checkReturnReason, openRequestMessage, openRequestStep, returnBlockedReason, sameRequestLines, shortRequestNumber } from "@/lib/parts-requests/request-correction";
+import { askManagerToReturn, checkReturnReason, editMaterialsNextStep, materialsLockFor, openRequestStatusLabel, openRequestMessage, openRequestStep, returnBlockedReason, sameRequestLines, shortRequestNumber } from "@/lib/parts-requests/request-correction";
 import { awaitsApproval, NEW_JOB_CARD_REQUEST_REMARKS } from "@/lib/parts-requests/approval-rule";
 import { stockNeedText } from "@/lib/work-orders/stock-need";
 import { canTransition } from "@/lib/workflows/status-rules";
@@ -71,5 +71,28 @@ describe("Return Request for Correction", () => {
     assert.equal(stockNeedText({ available_now: 1, shortage_qty: 3 }), "1 in stock · 3 needed");
     assert.equal(stockNeedText({ available_now: 0, shortage_qty: 4 }), "0 in stock · 4 needed");
     assert.equal(stockNeedText({ available_now: 9, shortage_qty: 0 }), null);
+  });
+
+  it("what an open request allows on the Edit Materials list", () => {
+    const none = { received: 0, movements: 0, purchaseNumber: null };
+    assert.equal(materialsLockFor("Requested", false, none), "none");
+    assert.equal(materialsLockFor("Requested", false, { ...none, movements: 2 }), "none", "issued from the shelf; the request itself did not move");
+    assert.equal(materialsLockFor("Requested", true, none), "none");
+    assert.equal(materialsLockFor("Requested", false, { ...none, purchaseNumber: "P1" }), "requested");
+    assert.equal(materialsLockFor("Approved", false, none), "list");
+    assert.equal(materialsLockFor("Waiting Stock", false, none), "list");
+    assert.equal(materialsLockFor("Approved", false, { ...none, movements: 1 }), "requested");
+    assert.equal(materialsLockFor("Partially Issued", false, { ...none, received: 1, movements: 1 }), "requested");
+  });
+
+  it("the exact status, and one next step", () => {
+    const base = { status: "Requested", returned: false, needsApproval: false };
+    assert.equal(openRequestStatusLabel({ ...base, needsApproval: true }), "Waiting for Manager approval");
+    assert.equal(openRequestStatusLabel(base), "Requested, nothing received yet");
+    assert.equal(openRequestStatusLabel({ ...base, status: "Approved" }), "Approved");
+    assert.equal(openRequestStatusLabel({ ...base, returned: true }), "Returned for correction");
+    const help = askManagerToReturn(N, "Approved");
+    assert.match(editMaterialsNextStep({ lock: "list", returned: false, needsApproval: false, help, canReturn: false }), /^Ask your Manager to return it for correction\./);
+    assert.match(editMaterialsNextStep({ lock: "list", returned: false, needsApproval: false, help, canReturn: true }), /return this request for correction/);
   });
 });

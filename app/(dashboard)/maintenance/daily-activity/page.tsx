@@ -19,7 +19,7 @@ import { prisma } from "@/lib/db/prisma";
 import { canViewCosts as canViewCostsForContext, hasPermission } from "@/lib/security/permissions";
 import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
-import { openRequestMessage, openRequestStep } from "@/lib/parts-requests/request-correction";
+import { openRequestMessage, openRequestStatusLabel, openRequestStep } from "@/lib/parts-requests/request-correction";
 import { formatJobCardDate, isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 import { editFromDailyActivityHref, readDailyActivityFilters } from "@/lib/work-orders/daily-activity-return";
 import { REQUEST_FOR_JOB_LABEL, requestForJobHref } from "@/lib/work-orders/stock-need";
@@ -657,6 +657,8 @@ export default async function DailyActivityPage({
     // remaining line already in stock (issuable), none in stock (shortage),
     // or a genuine mix of both (partial) — Task 10's exact completed wording
     // once nothing is left to do.
+    // Nothing on the shelf: what the open request waits for, with its number.
+    const arrivingMessage = requestFacts ? openRequestMessage(requestFacts.needsApproval ? "await_approval" : "receive", requestFacts.number, requestFacts.status, canApproveRequests) : null;
     const materialAlert =
       requestNote ??
       (      materialsChip.label === "Materials Completed" && fulfillment.length > 0
@@ -665,7 +667,7 @@ export default async function DailyActivityPage({
           ? "All materials are available. Review and issue materials."
           : materialsAvailability === "shortage"
             ? activeMaterialsRequest
-              ? "Materials are not in stock yet. Issue them after the delivery is received."
+              ? arrivingMessage ?? "Materials are not in stock yet. Issue them after the delivery is received."
               : "Materials are not in stock. Request the missing quantity."
             : materialsAvailability === "partial"
               ? activeMaterialsRequest
@@ -816,13 +818,15 @@ export default async function DailyActivityPage({
         activeMaterialsRequest && !isClosed
           ? {
               number: requestFacts?.number ?? null,
-              statusLabel: displayPartsRequestStatus(activeMaterialsRequest.status),
+              statusLabel: requestFacts ? openRequestStatusLabel({ ...requestFacts, returned: requestFacts.returned !== null }) : displayPartsRequestStatus(activeMaterialsRequest.status),
               href: `/store/parts-requests/${activeMaterialsRequest.id}`,
               next: isClosureRequested
                 ? "Waiting for the Manager's closure decision."
                 : requestFacts && requestStep
                   ? // Stock on hand has its own line above; here only what the request waits for.
-                    openRequestMessage(requestStep === "process" || requestStep === "receive" ? (requestFacts.status === "Requested" ? "await_approval" : "receive") : requestStep, requestFacts.number, requestFacts.status, canApproveRequests)
+                    requestStep === "process" || requestStep === "receive" || requestStep === "await_approval"
+                    ? arrivingMessage
+                    : openRequestMessage(requestStep, requestFacts.number, requestFacts.status, canApproveRequests)
                   : null,
             }
           : null,

@@ -10,14 +10,14 @@ import { InventoryPickerModal } from "@/components/store/inventory-picker-modal"
 import { InventorySearchField } from "@/components/work-orders/edit/inventory-search-field";
 import type { OfflineInventorySearchMatch } from "@/lib/store/offline-inventory-data";
 import { stockNeedText } from "@/lib/work-orders/stock-need";
-import { shortRequestNumber } from "@/lib/parts-requests/request-correction";
-import { displayPartsRequestStatus } from "@/lib/display/parts-request-labels-display";
+import { ReturnRequestButton } from "@/components/work-orders/return-request-button";
+import { shortRequestNumber, type MaterialsLock } from "@/lib/parts-requests/request-correction";
 import { NO_DEFAULT_CHOICE, UseAsDefaultPrice, type DefaultChoice } from "@/components/work-orders/use-as-default-price";
 import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
 import { priceInputText as priceText, samePrice, type DefaultPriceConflict } from "@/lib/store/default-price";
 import { knownCostLabel, type KnownUnitCost } from "@/lib/store/known-cost";
 import { formatUnitCost } from "@/lib/store/unit-cost-correction";
-import { MAX_INVENTORY_EDIT_ROWS } from "@/lib/work-orders/job-card-edit-materials";
+import { belowIssuedProblem, ISSUED_STOCK_NEXT_STEP, MAX_INVENTORY_EDIT_ROWS } from "@/lib/work-orders/job-card-edit-materials";
 import { MANUAL_DESCRIPTION_MAX, MANUAL_NOTES_MAX, MANUAL_REQUIREMENT_UNITS } from "@/lib/work-orders/manual-requirements";
 import { estimatedMaterialCostText, NOT_PRICED_YET, NOT_SHOWN, type LineEstimate } from "@/lib/work-orders/material-cost-display";
 import { materialLineTotal, parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
@@ -60,6 +60,22 @@ export type EditManualLine = {
   confirmedPrice?: number | null;
 };
 
+export type EditOpenRequest = {
+  id: string;
+  number: string | null;
+  /** The exact state, in words. */
+  statusLabel: string;
+  href: string;
+  lock: MaterialsLock;
+  lockedLineIds: string[];
+  /** Why the locked lines wait. */
+  help: string;
+  /** The one message shown for the request. */
+  nextStep: string;
+  /** Set for a Manager who may return it for correction from here. */
+  returnRequest: { jobCardNumber: string | null; items: Array<{ description: string; quantity: number; unit: string; stockNote: string | null }> } | null;
+};
+
 type InvRow = { kind: "inventory"; uid: string; id: string | null; key: string | null; description: string; partNumber: string | null; quantity: string; unit: string; available: number | null; issued: number; notes: string; price: string; actualIssuePrice: number | null; materialKey: string | null; knownCost: KnownUnitCost | null; defaultChoice: DefaultChoice };
 type ManRow = { kind: "manual"; uid: string; id: string | null; description: string; quantity: string; unit: string; notes: string; price: string; confirmedPrice: number | null };
 type Row = InvRow | ManRow;
@@ -92,8 +108,7 @@ export function JobCardMaterialsEditor({
   initialPriceFlags: MaterialPriceFlags;
   /** The last refused save (a new object each time). */
   saveProblem: { error: string; pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[] } | null;
-  /** returned: the Manager sent it back, so the list is open again. help: the exact next step while it is locked. */
-  openRequest: { number: string | null; status: string; href: string; returned: boolean; help: string } | null;
+  openRequest: EditOpenRequest | null;
   detailHref: string;
   canRequestMaterials: boolean;
   onDirty: () => void;
@@ -112,7 +127,9 @@ export function JobCardMaterialsEditor({
       price: priceText(l.price), confirmedPrice: l.confirmedPrice ?? null,
     })),
   ]);
-  const listLocked = openRequest !== null && !openRequest.returned;
+  const listLocked = openRequest?.lock === "list";
+  const lockedLines = useMemo(() => new Set(openRequest?.lockedLineIds ?? []), [openRequest]);
+  const requestName = shortRequestNumber(openRequest?.number) || "the open request";
   const [picking, setPicking] = useState(false);
   const [pickNote, setPickNote] = useState<string | null>(null);
   const closePicker = useCallback(() => setPicking(false), []);
@@ -271,21 +288,19 @@ export function JobCardMaterialsEditor({
       ) : null}
 
       {openRequest ? (
-        <div id="open-request-notice" className={`rounded-md border px-3 py-2 text-sm ${listLocked ? "border-amber-200 bg-amber-50 text-amber-900" : "border-blue-200 bg-blue-50 text-blue-900"}`}>
-          <p className="font-bold">
-            Materials Request <Link href={openRequest.href} className="underline">{shortRequestNumber(openRequest.number) || "open"}</Link> · {displayPartsRequestStatus(openRequest.status)}
-            {openRequest.returned ? " · Returned for correction" : null}
-          </p>
-          {listLocked ? (
-            <>
-              <p className="mt-0.5"><span className="font-semibold">Next:</span> <span>{openRequest.help}</span></p>
-              <p className="mt-0.5">Until then, Inventory materials cannot be added, removed or changed in quantity here. Prices, notes, manual materials and outside services can still be changed.</p>
-            </>
-          ) : (
-            <p className="mt-0.5">
-              <span className="font-semibold">Next:</span> correct the Inventory materials here, then Save Changes. The returned request is corrected with these materials and goes to the Manager for approval. Do not make a new request.
+        <div id="open-request-notice" className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md border px-3 py-2 text-sm ${openRequest.lock === "none" ? "border-blue-200 bg-blue-50 text-blue-900" : "border-amber-200 bg-amber-50 text-amber-900"}`}>
+          <div className="min-w-0 flex-1 basis-72">
+            <p className="font-bold">
+              Materials Request <Link href={openRequest.href} className="underline">{shortRequestNumber(openRequest.number) || "open"}</Link> · {openRequest.statusLabel}
             </p>
-          )}
+            <p className="mt-0.5"><span className="font-semibold">Next:</span> {openRequest.nextStep}</p>
+          </div>
+          {openRequest.returnRequest ? (
+            // The dialog is a portal, but React still passes its events to this form.
+            <div onSubmit={(e) => e.stopPropagation()} onChange={(e) => e.stopPropagation()}>
+              <ReturnRequestButton requestId={openRequest.id} requestNumber={openRequest.number} jobCardNumber={openRequest.returnRequest.jobCardNumber} items={openRequest.returnRequest.items} />
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -367,8 +382,10 @@ export function JobCardMaterialsEditor({
             const mayTypePrice = canEditPrices && (!known || flags.canReplaceKnownCost);
             const offeredDefault = r.kind === "inventory" && mayTypePrice && !known && r.price.trim() === "" ? r.defaultChoice.seen : null;
             const issuedLocked = r.kind === "inventory" && r.issued > 1e-9;
-            const qtyLocked = r.kind === "inventory" && (listLocked && r.id !== null);
-            const removeLocked = r.kind === "inventory" && r.id !== null && (issuedLocked || listLocked);
+            const requestLocked = r.kind === "inventory" && r.id !== null && lockedLines.has(r.id);
+            const removeLocked = issuedLocked || requestLocked;
+            // Below what was issued: said on the line before the save is refused.
+            const belowIssued = r.kind === "inventory" && issuedLocked && r.quantity.trim() !== "" && Number.isFinite(qty) && qty < r.issued - 1e-9;
             const invIndex = r.kind === "inventory" ? inventory.indexOf(r) : -1;
             const manIndex = r.kind === "manual" ? manual.indexOf(r) : -1;
             // A note that is too long cannot be saved: never hide it.
@@ -447,6 +464,17 @@ export function JobCardMaterialsEditor({
                   <p className="break-words text-sm text-[#4B5563] xl:pt-3">{r.kind === "manual" ? <NotApplicable /> : r.partNumber ?? <span className="text-[#6B7280]">Not entered</span>}</p>
                 </div>
 
+                {requestLocked ? (
+                  <div className="min-w-0">
+                    <span className={cellLabel}>Quantity</span>
+                    <input type="hidden" name={n("qty")} value={r.quantity} />
+                    <p data-locked-quantity className="flex items-center gap-1.5 text-sm tabular-nums text-[#111827] xl:justify-end xl:pt-3">
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" aria-hidden="true" />
+                      <span>{r.quantity}</span>
+                      <span className="sr-only">, locked by {requestName}</span>
+                    </p>
+                  </div>
+                ) : (
                 <label className="min-w-0">
                   <span className={cellLabel}>Quantity</span>
                   <input
@@ -456,11 +484,13 @@ export function JobCardMaterialsEditor({
                     data-first-field={r.kind === "inventory" ? true : undefined}
                     inputMode="decimal"
                     autoComplete="off"
-                    readOnly={qtyLocked}
                     aria-label={`Quantity for ${r.description || `line ${i + 1}`}`}
-                    className={`${ctrl} scroll-mb-32 px-2 text-right tabular-nums ${qtyLocked ? "bg-[#F3F4F6] text-[#6B7280]" : ""}`}
+                    aria-invalid={belowIssued || undefined}
+                    aria-describedby={issuedLocked ? `issued-${r.uid}` : undefined}
+                    className={`${ctrl} scroll-mb-32 px-2 text-right tabular-nums ${belowIssued ? "border-red-400" : ""}`}
                   />
                 </label>
+                )}
 
                 <label className="min-w-0 xl:pl-2">
                   <span className={cellLabel}>Unit</span>
@@ -537,9 +567,9 @@ export function JobCardMaterialsEditor({
 
                 <div className="col-span-2 xl:col-span-1">
                   {removeLocked ? (
-                    <span className="flex min-h-11 items-center justify-center text-[#9CA3AF]" title={issuedLocked ? "Issued from stock — cannot be removed here" : openRequest?.help}>
+                    <span className="flex min-h-11 items-center justify-center text-[#9CA3AF]" title={issuedLocked ? "Issued from stock: cannot be removed here" : openRequest?.help}>
                       <Lock className="h-4 w-4" aria-hidden="true" />
-                      <span className="ml-1 text-xs xl:sr-only">{issuedLocked ? "Issued — cannot be removed" : "Locked by the open request"}</span>
+                      <span className="ml-1 text-xs xl:sr-only">{issuedLocked ? "Issued, cannot be removed" : `Locked by ${requestName}`}</span>
                     </span>
                   ) : (
                     <button
@@ -584,12 +614,18 @@ export function JobCardMaterialsEditor({
                 ) : null}
                 {r.kind === "inventory" && r.available !== null && qty - r.issued > r.available + 1e-9 ? (
                   <p role="status" className={`${wide} text-xs font-semibold text-amber-800`}>
-                    {stockNeedText({ available_now: r.available, shortage_qty: qty - r.issued - Math.max(r.available, 0) })}. Save the full quantity; saving does not order the missing part.{!openRequest && canRequestMaterials ? " To order it, use Request Materials for This Job after saving." : null}
+                    {stockNeedText({ available_now: r.available, shortage_qty: qty - r.issued - Math.max(r.available, 0) })}.{openRequest ? null : ` Saving does not order the missing part.${canRequestMaterials ? " To order it, use Request Materials for This Job after saving." : ""}`}
                   </p>
                 ) : null}
-                {issuedLocked ? (
-                  <p className={`${wide} text-xs text-[#4B5563]`}>
-                    Already issued from stock: the quantity can be raised but not lowered below {fmtQty(r.issued)} {r.unit}, and the line cannot be removed. To return or replace issued material, use Inventory Control.
+                {/* On an approved request the message above says it for every line. */}
+                {requestLocked && !listLocked ? (
+                  <p className={`${wide} text-xs font-semibold text-amber-900`}>Locked. {openRequest?.help}</p>
+                ) : null}
+                {belowIssued && r.kind === "inventory" ? (
+                  <p id={`issued-${r.uid}`} role="alert" className={`${wide} text-xs font-semibold text-red-700`}>{belowIssuedProblem(r, qty)}</p>
+                ) : issuedLocked && r.kind === "inventory" ? (
+                  <p id={`issued-${r.uid}`} className={`${wide} text-xs text-[#4B5563]`}>
+                    {fmtQty(r.issued)} {r.unit} issued{Number.isFinite(qty) && qty > r.issued ? `, ${fmtQty(qty - r.issued)} ${r.unit} remaining` : ""}. The quantity cannot go below {fmtQty(r.issued)} {r.unit}, and the line cannot be removed. {ISSUED_STOCK_NEXT_STEP}
                   </p>
                 ) : null}
               </li>

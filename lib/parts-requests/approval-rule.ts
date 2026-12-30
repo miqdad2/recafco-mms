@@ -9,6 +9,9 @@
 
 export const NEW_JOB_CARD_REQUEST_REMARKS = "Auto-created from the Job Card's Required Parts list at creation.";
 
+/** Written instead once more material was asked for on the open Job Card: from then on it is a later request. */
+export const CHANGED_JOB_CARD_REQUEST_REMARKS = "Created with the Job Card. More material was added later on Edit Job Card, so it needs the Manager's approval.";
+
 export const isNewJobCardRequest = (remarks: string | null | undefined): boolean => (remarks ?? "").trim() === NEW_JOB_CARD_REQUEST_REMARKS;
 
 /** Nothing may be received for this request until the Manager approves it. */

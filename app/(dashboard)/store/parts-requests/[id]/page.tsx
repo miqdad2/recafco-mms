@@ -37,7 +37,7 @@ import {
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
 import { getRequestFacts, getReturnBlockedReason } from "@/lib/backend/parts-requests/correction-state";
 import { AWAITING_APPROVAL_LABEL } from "@/lib/parts-requests/approval-rule";
-import { openRequestMessage, openRequestStep, REQUEST_CORRECTED_ACTION, REQUEST_RETURNED_ACTION } from "@/lib/parts-requests/request-correction";
+import { openRequestMessage, openRequestStep, REQUEST_CHANGED_ACTION, REQUEST_CORRECTED_ACTION, REQUEST_RETURNED_ACTION } from "@/lib/parts-requests/request-correction";
 import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
 import { ReturnRequestButton } from "@/components/work-orders/return-request-button";
@@ -114,8 +114,9 @@ function materialsRequestAuditEntry(
         actor, tone: "red", label: "Materials",
       };
     case REQUEST_CORRECTED_ACTION:
+    case REQUEST_CHANGED_ACTION:
       return {
-        id: `audit-${log.id}`, at: log.created_at, title: "Request corrected from the Job Card",
+        id: `audit-${log.id}`, at: log.created_at, title: log.action === REQUEST_CHANGED_ACTION ? "Request changed with the Job Card" : "Request corrected from the Job Card",
         detail: `${itemsText(log.metadata, "before")} → ${itemsText(log.metadata, "after")}`,
         actor, tone: "blue", label: "Materials",
       };
@@ -595,7 +596,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               still appears is materials requested/added AFTER the Job Card
               was already Open (Case C — a second Materials Request on an
               already-open Job Card). */}
-          {canApprove && request.status === "Requested" && jobCard && step !== "correct" ? (
+          {canApprove && request.status === "Requested" && jobCard && (step !== "correct" || facts?.approvableAsIs) ? (
             jobCard.status === "Created" ? (
               <section className="rounded-md border border-amber-200 bg-amber-50 p-5 shadow-sm">
                 <h2 className="text-lg font-bold text-amber-900">Waiting for Job Card to be opened</h2>
@@ -630,7 +631,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               <section className="rounded-md border border-[#E5E7EB] bg-white p-5 shadow-sm">
                 <h2 className="text-lg font-bold">Approve Materials Request</h2>
                 <p className="mt-1 text-sm text-[#4B5563]">
-                  {jobCard.work_order_number ?? "This Job Card"} is already open. {returned ? "Check the corrected materials below, then approve the request again." : "Approve these additional materials to make them ready to receive."}
+                  {jobCard.work_order_number ?? "This Job Card"} is already open. {facts?.approvableAsIs ? "Data Entry has not corrected this request yet. Approve it again only if nothing has to change." : returned ? "Check the corrected materials below, then approve the request again." : "Approve these additional materials to make them ready to receive."}
                 </p>
                 <div className="mt-4 grid gap-3">
                   <AttachmentDecision parent={request.id}>

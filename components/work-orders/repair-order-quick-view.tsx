@@ -101,6 +101,8 @@ export type QuickViewData = {
     id: string;
     parts_request_number: string | null;
     status: string;
+    /** Sent back with Approve: a later change of the quantities is then never approved unseen. */
+    version: string;
     items: {
       id: string;
       description: string;
@@ -1737,6 +1739,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
                   {reviewPanelMode === "approve" && showApproveBtn && (
                     <form action={approveJobCardAndMaterialsAction} className="space-y-2 rounded-md border border-[#E5E7EB] p-3">
                       <input type="hidden" name="work_order_id" value={data.id} />
+                      <input type="hidden" name="expected_version" value={requestedMaterialsRequests[0]?.version ?? ""} />
                       <p className="text-xs font-black uppercase tracking-wide text-[#4B5563]">
                         Approval
                       </p>
@@ -1766,6 +1769,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
                   {reviewPanelMode === "approveMaterials" && showApproveMaterialsBtn && activePartsRequest && (
                     <form action={approvePartsRequestAction} className="space-y-2 rounded-md border border-[#E5E7EB] p-3">
                       <input type="hidden" name="parts_request_id" value={activePartsRequest.id} />
+                      <input type="hidden" name="expected_version" value={activePartsRequest.version} />
                       <p className="text-xs font-black uppercase tracking-wide text-[#4B5563]">
                         Approve {activePartsRequest.parts_request_number ?? "Materials Request"}
                       </p>

@@ -2,7 +2,7 @@ import "server-only";
 
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import type { prisma } from "@/lib/db/prisma";
-import { REQUEST_CORRECTED_ACTION, REQUEST_RETURNED_ACTION, shortRequestNumber } from "@/lib/parts-requests/request-correction";
+import { REQUEST_CHANGED_ACTION, REQUEST_CORRECTED_ACTION, REQUEST_RETURNED_ACTION, shortRequestNumber } from "@/lib/parts-requests/request-correction";
 import { readJobCardEditChanges } from "@/lib/work-orders/job-card-edit";
 
 // Closure Review of a corrected Job Card: the Manager's previous return
@@ -78,7 +78,7 @@ export async function getClosureResubmission(db: DbClient, workOrderId: string, 
         OR: [
           { entity_type: "work_order", entity_id: workOrderId, action: { in: ["work_order.update", "file.deleted", ...TIME_ACTIONS] } },
           ...(requestIds.length
-            ? [{ entity_type: "parts_request", entity_id: { in: requestIds }, action: { in: [REQUEST_RETURNED_ACTION, REQUEST_CORRECTED_ACTION, "parts_request.approve"] } }]
+            ? [{ entity_type: "parts_request", entity_id: { in: requestIds }, action: { in: [REQUEST_RETURNED_ACTION, REQUEST_CORRECTED_ACTION, REQUEST_CHANGED_ACTION, "parts_request.approve"] } }]
             : []),
         ],
       },
@@ -124,6 +124,7 @@ export async function getClosureResubmission(db: DbClient, workOrderId: string, 
     else if (log.action === "file.deleted") push("Attachments", `Removed file ${text(obj(log.metadata).fileName ?? obj(log.metadata).file_name)}`.trim(), log.actor_id, log.created_at);
     else if (log.action === REQUEST_RETURNED_ACTION) push("Request", `${request} returned for correction: ${text(obj(log.metadata).reason)}`, log.actor_id, log.created_at);
     else if (log.action === REQUEST_CORRECTED_ACTION) push("Request", `${request} corrected`, log.actor_id, log.created_at);
+    else if (log.action === REQUEST_CHANGED_ACTION) push("Request", `${request} changed with the Job Card`, log.actor_id, log.created_at);
     else if (log.action === "parts_request.approve") push("Request", `${request} approved`, log.actor_id, log.created_at);
     else push("Workers and time", log.summary ?? "Worker details changed", log.actor_id, log.created_at);
   }

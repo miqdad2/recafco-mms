@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { FormSection } from "@/components/ui/form-section";
 import { CancelEditButton } from "@/components/work-orders/cancel-edit-button";
-import { JobCardMaterialsEditor, type EditInventoryLine, type EditManualLine } from "@/components/work-orders/edit/job-card-materials-editor";
+import { JobCardMaterialsEditor, type EditInventoryLine, type EditManualLine, type EditOpenRequest } from "@/components/work-orders/edit/job-card-materials-editor";
 import { DEFAULT_MAINTENANCE_TYPE, MAINTENANCE_TYPES } from "@/lib/work-orders/maintenance-types";
 import { formatKuwaitDateTime } from "@/lib/format/kuwait-time";
 import type { EditTab } from "@/lib/work-orders/job-card-edit-tabs";
@@ -34,8 +34,8 @@ type AssetOption = { id: string; asset_code: string; asset_name: string };
 export type JobCardEditRelated = {
   detailHref: string;
   timing: { completed: string; duration: string; approved: string | null };
-  /** returned: sent back for correction, so the Inventory list is open again. help: the exact next step. */
-  materialsRequest: { number: string | null; status: string; href: string; returned: boolean; help: string } | null;
+  /** The open Materials Request and what it allows here (getMaterialsLock). */
+  materialsRequest: EditOpenRequest | null;
   /** The Manager's return remarks while the correction is open. */
   closureReturn: { remarks: string | null; byName: string | null; at: string } | null;
   attachmentsCount: number;
@@ -374,7 +374,7 @@ export function JobCardEditForm({
               manualLines={related.manualLines}
               initialPriceFlags={related.priceFlags}
               saveProblem={state}
-              openRequest={related.materialsRequest && related.materialsRequest.status !== "Issued" ? related.materialsRequest : null}
+              openRequest={related.materialsRequest}
               detailHref={related.detailHref}
               canRequestMaterials={canRequestMaterials}
               onDirty={markDirty}

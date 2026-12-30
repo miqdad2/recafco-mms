@@ -155,7 +155,7 @@ describe("Edit Job Card tabs — save (disposable DB)", () => {
     const removed = await save(wo.id, { inv_req_present: "1" });
     assert.match(String((removed as { error?: string }).error), /issued from stock, so it cannot be removed/);
     const lowered = await save(wo.id, { inv_req_present: "1", inv_req_id_0: l.id, inv_req_qty_0: "2" });
-    assert.match(String((lowered as { error?: string }).error), /cannot be less than 3/);
+    assert.match(String((lowered as { error?: string }).error), /already has 3 .* issued, so the quantity cannot be/);
     assert.equal(Number((await prisma.workOrderRequiredPart.findUniqueOrThrow({ where: { id: l.id } })).quantity_required), 4, "refused edit changed nothing");
     const priced = await save(wo.id, { inv_req_present: "1", inv_req_price_present: "1", inv_req_id_0: l.id, inv_req_qty_0: "5", inv_req_price_0: "2.500" });
     assert.deepEqual(priced, { redirected: true });
@@ -185,14 +185,14 @@ describe("Edit Job Card tabs — save (disposable DB)", () => {
     assert.equal(m2.confirmed_unit_cost, null, "the Manager's confirmed cost is never written here");
   });
 
-  it("an open Materials Request locks adding / removing / quantity, but prices still save", async () => {
+  it("an approved Materials Request locks adding / removing / quantity, but prices still save", async () => {
     await signInAs("maintenance_data_entry");
     const wo = await jobCard();
     await receive(mat("Gasket"), 10);
     const l = await line(wo.id, mat("Gasket"), 2, null);
-    await prisma.parts_requests.create({ data: { work_order_id: wo.id, status: "Requested", requested_by: creatorId, created_by: creatorId, updated_by: creatorId } });
+    await prisma.parts_requests.create({ data: { work_order_id: wo.id, status: "Approved", requested_by: creatorId, created_by: creatorId, updated_by: creatorId } });
     const qty = await save(wo.id, { inv_req_present: "1", inv_req_id_0: l.id, inv_req_qty_0: "3" });
-    assert.match(String((qty as { error?: string }).error), /is open for this Job Card/);
+    assert.match(String((qty as { error?: string }).error), /is approved\. Ask your Manager to return it/);
     const price = await save(wo.id, { inv_req_present: "1", inv_req_price_present: "1", inv_req_id_0: l.id, inv_req_qty_0: "2", inv_req_price_0: "4.000" });
     assert.deepEqual(price, { redirected: true });
     assert.equal(Number((await prisma.workOrderRequiredPart.findUniqueOrThrow({ where: { id: l.id } })).estimated_unit_cost), 4);

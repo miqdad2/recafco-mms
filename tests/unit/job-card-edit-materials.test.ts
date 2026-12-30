@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { planInventoryLineEdits, type ExistingInventoryLine, type PostedInventoryLine } from "@/lib/work-orders/job-card-edit-materials";
+import { planInventoryLineEdits, type ExistingInventoryLine, type PostedInventoryLine, type RequestLock } from "@/lib/work-orders/job-card-edit-materials";
 
 const line = (over: Partial<ExistingInventoryLine> = {}): ExistingInventoryLine => ({
   id: "11111111-1111-4111-8111-111111111111",
@@ -18,7 +18,7 @@ const line = (over: Partial<ExistingInventoryLine> = {}): ExistingInventoryLine 
 const keep = (e: ExistingInventoryLine, over: Partial<PostedInventoryLine> = {}): PostedInventoryLine => ({
   id: e.id, materialKey: null, description: e.description, unit: e.unit, quantity: e.quantity, notes: e.notes, price: undefined, ...over,
 });
-const open = { openRequestNumber: null };
+const open = null;
 
 describe("Edit Job Card — Inventory material lines", () => {
   it("nothing changed → no plan", () => {
@@ -49,7 +49,7 @@ describe("Edit Job Card — Inventory material lines", () => {
     assert.match((removed as { problem: string }).problem, /issued from stock, so it cannot be removed/);
     const lower = planInventoryLineEdits([e], [keep(e, { quantity: 2 })], open);
     assert.equal(lower.ok, false);
-    assert.match((lower as { problem: string }).problem, /cannot be less than 3/);
+    assert.match((lower as { problem: string }).problem, /already has 3 PCS issued, so the quantity cannot be/);
     const raised = planInventoryLineEdits([e], [keep(e, { quantity: 5, price: 3.125, notes: "x" })], open);
     assert.ok(raised.ok);
     assert.equal(raised.plan.update[0].quantity, 5);
@@ -79,15 +79,46 @@ describe("Edit Job Card — Inventory material lines", () => {
     assert.ok(planInventoryLineEdits([half], [keep(half, { notes: "x" })], open).ok);
   });
 
-  it("an open Materials Request locks add / remove / quantity, but not price or notes", () => {
+  it("an approved Materials Request locks add / remove / quantity, but not price or notes", () => {
     const e = line();
-    const locked = { openRequestNumber: "MR-0007" };
-    assert.match((planInventoryLineEdits([e], [], locked) as { problem: string }).problem, /Materials Request MR-0007 is open/);
+    const locked: RequestLock = { number: "REC/STORE/PR/0039", lock: "list", help: "Request PR/0039 is approved. Ask your Manager to return it for correction." };
+    assert.match((planInventoryLineEdits([e], [], locked) as { problem: string }).problem, /Removing "Oil Filter" is not possible yet\. Request PR\/0039 is approved/i);
     assert.equal(planInventoryLineEdits([e], [keep(e, { quantity: 5 })], locked).ok, false);
     assert.equal(planInventoryLineEdits([e], [keep(e), { id: null, materialKey: "part:x", description: "X", unit: "PCS", quantity: 1, notes: null, price: undefined }], locked).ok, false);
     const priceOnly = planInventoryLineEdits([e], [keep(e, { price: 9, notes: "checked" })], locked);
     assert.ok(priceOnly.ok);
     assert.equal(priceOnly.plan.update[0].quantityChanged, false);
+  });
+
+  it("a request that waits for approval leaves the list open, but never with nothing to ask for", () => {
+    const e = line({ quantity: 1, issued: 0 });
+    const pending: RequestLock = { number: "REC/STORE/PR/0039", lock: "none", help: "" };
+    const other: PostedInventoryLine = { id: null, materialKey: "part:x", description: "Right radiator", unit: "SET", quantity: 1, notes: null, price: undefined };
+    assert.ok(planInventoryLineEdits([e], [keep(e, { quantity: 4 })], pending).ok);
+    assert.ok(planInventoryLineEdits([e], [other], pending).ok, "replaced in one save");
+    assert.match((planInventoryLineEdits([e], [], pending) as { problem: string }).problem, /PR\/0039 would have nothing left to ask for\. An open request cannot be cancelled/);
+    const partly = line({ quantity: 5, issued: 3 });
+    assert.ok(planInventoryLineEdits([partly], [keep(partly, { quantity: 4 })], pending).ok);
+    assert.match((planInventoryLineEdits([partly], [keep(partly, { quantity: 3 })], pending) as { problem: string }).problem, /nothing left/, "nothing remains: the request would be stranded");
+    assert.ok(planInventoryLineEdits([partly], [keep(partly, { quantity: 3 })], null).ok, "no request: allowed");
+    // A returned request on a card with no materials: other fields still save.
+    assert.ok(planInventoryLineEdits([], [], pending).ok);
+  });
+
+  it("a request already received locks only its own lines", () => {
+    const [mine, other] = [line(), line({ id: "33333333-3333-4333-8333-333333333333", description: "Belt", materialKey: "part:belt", issued: 0 })];
+    const lock: RequestLock = { number: "REC/STORE/PR/0039", lock: "requested", help: "Request PR/0039 is partly received.", lineIds: new Set([mine.id]) };
+    assert.match((planInventoryLineEdits([mine, other], [keep(mine, { quantity: 9 }), keep(other)], lock) as { problem: string }).problem, /partly received/);
+    const ok = planInventoryLineEdits([mine, other], [keep(mine)], lock);
+    assert.ok(ok.ok);
+    assert.equal(ok.plan.remove[0].description, "Belt");
+  });
+
+  it("5 required, 3 issued: 4 is allowed, 2 says that 1 issued piece must be accounted for", () => {
+    const e = line({ quantity: 5, issued: 3 });
+    assert.ok(planInventoryLineEdits([e], [keep(e, { quantity: 4 })], open).ok);
+    const problem = (planInventoryLineEdits([e], [keep(e, { quantity: 2 })], open) as { problem: string }).problem;
+    assert.match(problem, /already has 3 PCS issued, so the quantity cannot be 2 PCS\. 1 issued PCS must be accounted for first\..*Manager or Super Admin/);
   });
 
   it("an unknown or repeated line id means the page is out of date", () => {

@@ -19,7 +19,7 @@ import { logSystemError } from "@/lib/errors/logging";
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { notifyWorkflowEvent } from "@/lib/backend/notifications/safe-notifications";
 import { emitRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
-import { notifyRequestCorrected, syncReturnedRequestInTx, type SyncedRequest } from "@/lib/backend/parts-requests/correction";
+import { notifyRequestCorrected, syncRequestWithJobCardInTx, type SyncedRequest } from "@/lib/backend/parts-requests/correction";
 import { prisma } from "@/lib/db/prisma";
 import { parsePendingAttachments, saveAttachmentBatch } from "@/lib/files/attachment-form";
 import { MAX_ATTACHMENT_ROWS } from "@/lib/files/attachment-constants";
@@ -905,9 +905,9 @@ async function saveJobCardEdit(
       if ((replaceRequired && requiredPartRows.length) || (replaceMaterials && materialRows.length) || (manualPlan?.add.length ?? 0) > 0 || inventoryEdits.rows.some((r) => r.id === null)) {
         await supersedeRequirementConfirmation(tx, id, "materials", context.userId, "Materials added on Edit Job Card");
       }
-      // A request returned for correction follows the corrected Job Card and
-      // then needs the Manager's approval again.
-      if (inventoryEdits.posted) correctedRequest = await syncReturnedRequestInTx(tx, context, id);
+      // A request that is returned, or not approved yet, follows the Job Card
+      // in the same save; the Manager then approves the latest quantities.
+      if (inventoryEdits.posted) correctedRequest = await syncRequestWithJobCardInTx(tx, context, id, inventoryApplied.list);
 
       return { id: wo.id, work_order_number: wo.work_order_number };
     });

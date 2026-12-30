@@ -15,7 +15,7 @@ import {
   lockPartsRequestForUpdate,
   updatePartsRequestStatus
 } from "@/lib/backend/parts-requests/repository";
-import { assertRequestNotReturned, getReturnedRequests, isRequestCorrected } from "@/lib/backend/parts-requests/correction";
+import { assertApprovalVersion, assertRequestNotReturned, getReturnedRequests, isRequestCorrected } from "@/lib/backend/parts-requests/correction";
 import { RECEIVE_ITEM_SELECT, resolveReceiveTargets } from "@/lib/backend/parts-requests/receive-target";
 import { getActiveUserIdsByRoleSlugs, lockJobCardActivity, lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
@@ -238,15 +238,13 @@ export async function approvePartsRequest(
     }
     // Returned for correction: approve only the corrected items, and only the
     // version this approver has seen.
-    if ((await getReturnedRequests(tx, [existing.id])).has(existing.id)) {
-      if (!(await isRequestCorrected(tx, existing.id, existing.work_order_id))) {
-        throw new AppError("This request is not corrected yet. Data Entry must first add the materials to the Job Card.", { code: "WORKFLOW_ERROR" });
-      }
-      const { updated_at } = await tx.parts_requests.findUniqueOrThrow({ where: { id: existing.id }, select: { updated_at: true } });
-      if (input.expectedVersion !== updated_at.toISOString()) {
-        throw new AppError("This request was corrected. Open it, check the materials, then approve it.", { code: "CONFLICT" });
-      }
+    const returned = (await getReturnedRequests(tx, [existing.id])).has(existing.id);
+    if (returned && !(await isRequestCorrected(tx, existing.id, existing.work_order_id))) {
+      throw new AppError("This request is not corrected yet. Data Entry must first add the materials to the Job Card.", { code: "WORKFLOW_ERROR" });
     }
+    // Data Entry can change a waiting request with its Job Card: only the
+    // quantities this approver has seen are approved.
+    await assertApprovalVersion(tx, existing.id, input.expectedVersion, returned);
 
     const updated = await updatePartsRequestStatus(
       tx,

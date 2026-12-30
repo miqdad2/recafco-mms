@@ -20,6 +20,7 @@ import { writeAuditLog } from "@/lib/audit/log";
 import { AppError } from "@/lib/errors/app-error";
 import { canTransition, closureReturnTarget, transitionError } from "@/lib/workflows/status-rules";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
+import { assertApprovalVersion, getReturnedRequests } from "@/lib/backend/parts-requests/correction";
 import { approvePartsRequest } from "@/lib/backend/parts-requests/service";
 import { CLOSURE_REQUESTED_STATUS } from "@/lib/work-orders/simplified-status-display";
 import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete } from "@/lib/work-orders/material-fulfillment";
@@ -295,7 +296,13 @@ export async function approveWorkOrder(context: CurrentUserContext, workOrderId:
  * partial-success outcome — an acceptable, low-risk tradeoff over
  * reimplementing both functions' logic inline for strict atomicity.
  */
-export async function approveJobCardAndMaterials(context: CurrentUserContext, workOrderId: string, comments?: string) {
+export async function approveJobCardAndMaterials(
+  context: CurrentUserContext,
+  workOrderId: string,
+  comments?: string,
+  // The waiting request as the approver's screen showed it (its updated_at).
+  expectedRequestVersion?: string
+) {
   assertBackendPermission(context, "work_orders.approve");
 
   const { workOrderNumber, jobCardNeedsApproval, requestedMaterialsRequestIds } = await withBackendTransaction(context.userId, async (tx) => {
@@ -305,6 +312,10 @@ export async function approveJobCardAndMaterials(context: CurrentUserContext, wo
       where: { work_order_id: workOrderId, status: "Requested" },
       select: { id: true }
     });
+    // Before anything is approved: never quantities the approver has not seen
+    // (checked again under the request lock in approvePartsRequest).
+    const returned = await getReturnedRequests(tx, linkedRequested.map((r) => r.id));
+    for (const r of linkedRequested) await assertApprovalVersion(tx, r.id, expectedRequestVersion, returned.has(r.id));
     return {
       workOrderNumber: wo.work_order_number,
       jobCardNeedsApproval: wo.status === "Under Review",
@@ -322,7 +333,7 @@ export async function approveJobCardAndMaterials(context: CurrentUserContext, wo
 
   const approvedMaterialsRequestIds: string[] = [];
   for (const id of requestedMaterialsRequestIds) {
-    await approvePartsRequest(context, { partsRequestId: id, comments });
+    await approvePartsRequest(context, { partsRequestId: id, comments, expectedVersion: expectedRequestVersion });
     approvedMaterialsRequestIds.push(id);
   }
 

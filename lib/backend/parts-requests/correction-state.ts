@@ -1,11 +1,12 @@
 import "server-only";
 
-import { getActiveRequest, getRequestActivity, getReturnedRequests, isRequestCorrected } from "@/lib/backend/parts-requests/correction";
+import { getActiveRequest, getCorrectedSinceReturn, getRequestActivity, getReturnedRequests, isRequestCorrected, sameRequestMaterial } from "@/lib/backend/parts-requests/correction";
 import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import type { prisma } from "@/lib/db/prisma";
 import { awaitsApproval } from "@/lib/parts-requests/approval-rule";
-import { returnBlockedReason } from "@/lib/parts-requests/request-correction";
+import { askManagerToReturn, materialsLockFor, requestedLinesHelp, returnBlockedReason } from "@/lib/parts-requests/request-correction";
+import type { RequestLock } from "@/lib/work-orders/job-card-edit-materials";
 import { getMaterialFulfillmentForWorkOrders } from "@/lib/work-orders/material-fulfillment";
 
 // Read-only facts for the correction screens (Job Card, Edit Job Card,
@@ -31,7 +32,10 @@ export type RequestFacts = {
   /** Sent back with Approve, so a screen opened before a later change cannot approve it. */
   version: string;
   returned: { reason: string | null; byName: string | null; at: string } | null;
+  /** Data Entry corrected it after the return and it asks for what the Job Card needs. */
   corrected: boolean;
+  /** Returned, not corrected, but already equal to the Job Card: the Manager may still approve it as it is. */
+  approvableAsIs: boolean;
   items: RequestItemFact[];
   coveredByStock: boolean;
   /** Made for an open Job Card and not approved yet: nothing may be received. */
@@ -76,6 +80,7 @@ export async function getRequestFacts(db: DbClient, requestIds: string[]): Promi
       : Promise.resolve([]),
     db.profiles.findMany({ where: { id: { in: [...returned.values()].flatMap((r) => (r.byId ? [r.byId] : [])) } }, select: { id: true, full_name: true } }),
   ]);
+  const correctedSince = await getCorrectedSinceReturn(db, returned);
   const nameOf = new Map(people.map((p) => [p.id, p.full_name]));
   // material -> unit -> on hand
   const stock = new Map<string, Map<string, { unit: string; quantity: number }>>();
@@ -104,6 +109,7 @@ export async function getRequestFacts(db: DbClient, requestIds: string[]): Promi
         };
       });
       const back = returned.get(r.id) ?? null;
+      const matchesJobCard = back ? await isRequestCorrected(db, r.id, r.work_order_id) : false;
       const nothingReceived = r.parts_request_items.every((i) => Number(i.issued_quantity) === 0);
       result.set(r.id, {
         id: r.id,
@@ -111,7 +117,8 @@ export async function getRequestFacts(db: DbClient, requestIds: string[]): Promi
         status: r.status,
         version: r.updated_at.toISOString(),
         returned: back ? { reason: back.reason, byName: back.byId ? nameOf.get(back.byId) ?? null : null, at: back.at.toISOString() } : null,
-        corrected: back ? await isRequestCorrected(db, r.id, r.work_order_id) : false,
+        corrected: matchesJobCard && correctedSince.has(r.id),
+        approvableAsIs: matchesJobCard && !correctedSince.has(r.id),
         items: facts,
         // A shortage request asks for less than the Job Card needs: stock on
         // hand covers it only when it covers everything still to be issued.
@@ -133,6 +140,45 @@ export async function getReturnBlockedReason(db: DbClient, requestId: string): P
   });
   if (!request) return "Materials Request not found.";
   return returnBlockedReason(request.parts_request_number, request.status, await getRequestActivity(db, request));
+}
+
+/**
+ * What the open request allows on the Job Card's Inventory list. The Edit
+ * Materials page shows it and the save checks it again under its locks.
+ */
+export async function getMaterialsLock(db: DbClient, workOrderId: string): Promise<(RequestLock & { requestId: string; lineIds: ReadonlySet<string> }) | null> {
+  const active = await getActiveRequest(db, workOrderId);
+  if (!active) return null;
+  const [request, returned, lines] = await Promise.all([
+    db.parts_requests.findUniqueOrThrow({
+      where: { id: active.id },
+      select: { created_at: true, parts_request_items: { select: { description: true, unit: true, part_id: true, inventory_material_key: true, quantity_requested: true, issued_quantity: true } } },
+    }),
+    getReturnedRequests(db, [active.id]),
+    db.workOrderRequiredPart.findMany({
+      where: { work_order_id: workOrderId, entry_type: "inventory" },
+      select: { id: true, description: true, unit_of_measure: true, part_id: true, inventory_material_key: true },
+    }),
+  ]);
+  const activity = await getRequestActivity(db, { id: active.id, work_order_id: workOrderId, created_at: request.created_at });
+  const lock = materialsLockFor(active.status, returned.has(active.id), activity);
+  const number = active.parts_request_number;
+  const items = request.parts_request_items;
+  const received = items
+    .filter((i) => Number(i.issued_quantity) > 0)
+    .map((i) => `${i.description}: ${Number(i.issued_quantity)} of ${Number(i.quantity_requested)} ${i.unit ?? ""}`.trim())
+    .join(", ");
+  return {
+    requestId: active.id,
+    number,
+    lock,
+    help: lock === "requested" ? requestedLinesHelp(number, activity, received) : askManagerToReturn(number, active.status),
+    lineIds: new Set(
+      lock === "requested"
+        ? lines.filter((l) => items.some((i) => sameRequestMaterial(i, { ...l, unit: l.unit_of_measure }))).map((l) => l.id)
+        : lock === "list" ? lines.map((l) => l.id) : []
+    ),
+  };
 }
 
 export async function getActiveRequestFacts(db: DbClient, workOrderId: string): Promise<RequestFacts | null> {

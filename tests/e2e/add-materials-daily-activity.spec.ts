@@ -161,7 +161,7 @@ test("3. Inventory + manual saved with a double click; back on the same card and
 
   await page.reload();
   await expect(row(page, cardNumber)).toHaveAttribute("aria-pressed", "true");
-  await panel(page).getByRole("link", { name: "Add or Change Materials" }).click();
+  await panel(page).getByRole("link", { name: "Edit Materials" }).click();
   await expect(page.getByLabel(`Quantity for ${BELT}`)).toHaveValue("2");
   await expect(page.getByLabel("Quantity for Hose clamp")).toHaveValue("3");
 });
@@ -195,17 +195,17 @@ test("4. Not Required by mistake, work running, open and returned requests, wait
   await expect(panel(page).getByRole("link", { name: "Request Materials for This Job" })).toHaveCount(0);
   await panel(page).getByRole("link", { name: number }).scrollIntoViewIfNeeded();
   await shot(page, "6-open-request");
-  await panel(page).getByRole("link", { name: "Add or Change Materials" }).click();
+  await panel(page).getByRole("link", { name: "Edit Materials" }).click();
   await expect(inventorySearch(page)).toBeDisabled();
   await expect(button(page, "Browse Inventory")).toBeDisabled();
-  await expect(page.getByText(/is approved\. Ask your Manager to return it for correction/).first()).toBeVisible();
+  await expect(page.getByText(/Ask your Manager to return it for correction/).first()).toBeVisible();
   await shot(page, "7-open-request-editor");
   // Returned by the Manager: the list opens again, on the same request.
   await prisma.parts_requests.update({ where: { id: request.id }, data: { status: "Requested" } });
   await prisma.audit_logs.create({ data: { actor_id: de, action: "parts_request.returned_for_correction", entity_type: "parts_request", entity_id: request.id, summary: "test", metadata: { reason: "Wrong material" } } });
   await page.reload();
   await expect(inventorySearch(page)).toBeEnabled();
-  await expect(page.getByText(/The returned request is corrected with these materials/)).toBeVisible();
+  await expect(page.getByText(/This same request is corrected with them/)).toBeVisible();
 
   for (const status of ["Closure Requested", "Closed"]) {
     const c = await card(status);
@@ -220,8 +220,8 @@ test("4. Not Required by mistake, work running, open and returned requests, wait
 test("5. phone: the editor and Daily Activity fit; the general Materials Request is unchanged", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, `${PAGE}?status=all&card=${cardId}`);
-  await expect(panel(page).getByRole("link", { name: "Add or Change Materials" })).toBeVisible();
-  await panel(page).getByRole("link", { name: "Add or Change Materials" }).click();
+  await expect(panel(page).getByRole("link", { name: "Edit Materials" })).toBeVisible();
+  await panel(page).getByRole("link", { name: "Edit Materials" }).click();
   await expect(inventorySearch(page)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   await shot(page, "8-phone-editor");

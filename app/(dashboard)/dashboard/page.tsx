@@ -2057,6 +2057,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
             id: true,
             parts_request_number: true,
             status: true,
+            updated_at: true,
             parts_request_items: { select: { id: true, description: true, quantity_requested: true, issued_quantity: true } },
           },
           orderBy: { created_at: "desc" },
@@ -2208,6 +2209,7 @@ export default async function DashboardPage({ searchParams }: PageProps) {
           id: pr.id,
           parts_request_number: pr.parts_request_number,
           status: pr.status,
+          version: pr.updated_at.toISOString(),
           items: pr.parts_request_items.map((item) => ({
             id: item.id,
             description: item.description,

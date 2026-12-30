@@ -2,6 +2,16 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Edit Materials while a Materials Request is open (2026-12-30, branch feature/edit-materials, one commit on 6ea72a6; not merged, pushed or deployed; no migration, no permission change)
+
+- **Rule (`materialsLockFor`, checked again under the locks by `getMaterialsLock`):** request not approved or returned: list open, the same request follows in the same save (`syncRequestWithJobCardInTx`); approved with nothing moved: list locked until the Manager returns it; received, issued or purchased: only the lines on the request are locked.
+- **Approval preserved:** a request made with the New Job Card that gets more material or a larger short quantity becomes a later request (`CHANGED_JOB_CARD_REQUEST_REMARKS`) and needs the Manager's approval before receiving. A smaller one does not.
+- **Version:** every approval form sends the request's `updated_at`; `assertApprovalVersion` refuses quantities the approver has not seen.
+- **Request items are matched by material, never by position,** so an older receiving screen cannot record another material.
+- **"Corrected" needs a recorded correction after the return.** Equal to the Job Card alone is not a correction (`approvableAsIs`).
+- **Not built, needs a decision:** cancel a request (so the last requested item cannot be removed), return unused issued stock, undo a mistaken issue, reduce or close a partly received request.
+- **Tests:** `tests/integration/edit-materials-open-request.integration.test.ts`, `tests/e2e/edit-materials-open-request.spec.ts` (disposable *_test databases).
+
 ## Combined release branch (2026-12-30, branch `release/mms-final-20261230` from 7f3e6ea, with 328eda20 merged; no migration; local only, not pushed or deployed)
 
 - **Contents:** 7f3e6ea (receiving, Job Card correction, Add Materials routing, shortage approval, Materials tab) plus Correct Inventory (below). Excluded: `feature/asset-form` (awaiting review) and the Inter preview. Details, checks and the Adjust Stock / Correct Issue assessment: `docs/release-2026-12-30-combined.md`; training: `docs/training-checklist-2026-12-30.md`.

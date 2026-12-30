@@ -644,6 +644,13 @@ export function DailyActivitySelectedPanel({
   const workersSummary = summarizeWorkers(card);
   const closureSummary = summarizeClosure(card);
   const guidance = computeGuidance(card, materialsSummary, workersSummary);
+  // Edit Materials: this Job Card's Materials tab. One button, beside Process
+  // Materials wherever that is; an empty card has Add Materials instead, and a
+  // returned request's Correct Job Card already opens the same tab.
+  const editMaterialsHref = isOpen && !missingMaterials && card.materialsActionHref !== card.requirements.addMaterialsHref ? card.requirements.addMaterialsHref : null;
+  const editMaterialsInNextAction = editMaterialsHref !== null && guidance.button === "materials";
+  // Each message about the materials is said once: not again when Next Action has it.
+  const saidInNextAction = (text: string | null | undefined) => text === guidance.message;
   const guidanceBtnClass = `inline-flex min-h-8 items-center justify-center gap-1 rounded-md px-3.5 py-1.5 text-xs font-bold text-white transition ${
     guidance.urgent ? "bg-[#ED1C24] hover:bg-[#c8181e]" : "bg-[#2563EB] hover:bg-blue-700"
   }`;
@@ -796,6 +803,14 @@ export function DailyActivitySelectedPanel({
                 <PackageSearch className="h-3.5 w-3.5" aria-hidden="true" /> {card.materialsActionLabel}
               </Link>
             )
+          ) : null}
+          {editMaterialsInNextAction ? (
+            <Link
+              href={editMaterialsHref}
+              className="inline-flex min-h-8 items-center justify-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-bold text-[#111827] transition hover:bg-gray-50"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Edit Materials
+            </Link>
           ) : null}
           {guidance.button === "workers" ? (
             // Task 6 — a plain scroll link to the existing Workers section
@@ -1014,20 +1029,20 @@ export function DailyActivitySelectedPanel({
             ))}
           </ul>
         ) : null}
-        {card.materialAlert ? <p className="mt-0.5 text-xs font-semibold text-[#B45309]">{card.materialAlert}</p> : null}
+        {card.materialAlert && !saidInNextAction(card.materialAlert) ? <p className="mt-0.5 text-xs font-semibold text-[#B45309]">{card.materialAlert}</p> : null}
         {card.openRequest ? (
           <p className="mt-1 text-xs text-[#111827]">
             Materials Request{" "}
             <Link href={card.openRequest.href} className="font-bold underline hover:text-[#ED1C24]">{card.openRequest.number ?? "open"}</Link>
             {" · "}{card.openRequest.statusLabel}
-            {card.openRequest.next && card.openRequest.next !== card.materialAlert ? <span className="block text-[#4B5563]">Next: {card.openRequest.next}</span> : null}
+            {card.openRequest.next && !saidInNextAction(card.openRequest.next) && card.openRequest.next !== card.materialAlert ? <span className="block text-[#4B5563]">Next: {card.openRequest.next}</span> : null}
           </p>
         ) : null}
         {/* While materials are missing, Add Materials is in the Next Action box. */}
-        {isOpen && !missingMaterials && card.requirements.addMaterialsHref ? (
+        {editMaterialsHref && !editMaterialsInNextAction ? (
           <div className="mt-1.5">
-            <Link href={card.requirements.addMaterialsHref} className="inline-flex min-h-7 items-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#111827] transition hover:bg-gray-50">
-              <PackageSearch className="h-3.5 w-3.5" aria-hidden="true" /> {card.requirements.materialsConfirmation ? "Add Materials" : "Add or Change Materials"}
+            <Link href={editMaterialsHref} className="inline-flex min-h-7 items-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#111827] transition hover:bg-gray-50">
+              <PackageSearch className="h-3.5 w-3.5" aria-hidden="true" /> {card.requirements.materialsConfirmation ? "Add Materials" : "Edit Materials"}
             </Link>
           </div>
         ) : null}

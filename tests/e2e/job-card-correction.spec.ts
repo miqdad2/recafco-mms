@@ -105,7 +105,7 @@ test("2. Data Entry sees the remark, the exact next step and all three add butto
   await expect(button(page, "Browse Inventory")).toBeDisabled();
   await expect(button(page, "Add Manual Material")).toBeEnabled();
   await expect(button(page, "Add Outside Service")).toBeEnabled();
-  await expect(page.getByText(`Request ${requestShort} is approved. Ask your Manager to return it for correction.`).first()).toBeVisible();
+  await expect(page.locator("#open-request-notice")).toContainText(/Approved.*Ask your Manager to return it for correction/);
   await shot(page, "2-data-entry-materials-locked");
 });
 

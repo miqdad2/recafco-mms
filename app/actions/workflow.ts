@@ -237,7 +237,7 @@ export async function approveJobCardAndMaterialsAction(formData: FormData) {
   const previewParam = safeReturnToParam(formData);
 
   try {
-    const result = await approveJobCardAndMaterials(context, id, comments);
+    const result = await approveJobCardAndMaterials(context, id, comments, String(formData.get("expected_version") ?? "") || undefined);
     revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
     revalidatePath("/maintenance/work-orders");
     revalidatePath("/store/parts-requests");

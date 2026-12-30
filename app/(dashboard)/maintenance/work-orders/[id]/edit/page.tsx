@@ -12,8 +12,9 @@ import { WorkTimeTracking } from "@/components/work-orders/work-time-tracking";
 import { requirePermission } from "@/lib/auth/context";
 import { canRequestTimeCorrection, canReviewTimeCorrection, getTimeCorrectionsForWorkOrder } from "@/lib/backend/work-orders/work-time-corrections";
 import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
-import { getActiveRequestFacts, getOpenClosureReturn, getReturnBlockedReason } from "@/lib/backend/parts-requests/correction-state";
-import { askManagerToReturn } from "@/lib/parts-requests/request-correction";
+import { getActiveRequestFacts, getMaterialsLock, getOpenClosureReturn } from "@/lib/backend/parts-requests/correction-state";
+import { requestStockNote } from "@/components/work-orders/request-stock-note";
+import { editMaterialsNextStep, openRequestStatusLabel } from "@/lib/parts-requests/request-correction";
 import { ON_TEAM_ASSIGNMENT_STATUSES } from "@/lib/backend/workers/constants";
 import { prisma } from "@/lib/db/prisma";
 import { JOB_CARD_ATTACHMENT_CATEGORIES } from "@/lib/files/attachment-constants";
@@ -166,13 +167,13 @@ export default async function EditWorkOrderPage({
         : externalAssignment.profiles?.full_name ?? externalAssignment.external_name ?? null
     : null;
   const openRequest = partsRequests.find((r) => (ACTIVE_MATERIALS_REQUEST_STATUSES as readonly string[]).includes(r.status)) ?? null;
-  const [closureReturn, requestFacts, returnBlocked] = await Promise.all([
+  const [closureReturn, requestFacts, requestLock] = await Promise.all([
     getOpenClosureReturn(prisma, id, rawWorkOrder.status),
     openRequest ? getActiveRequestFacts(prisma, id) : Promise.resolve(null),
-    openRequest ? getReturnBlockedReason(prisma, openRequest.id) : Promise.resolve(null),
+    openRequest ? getMaterialsLock(prisma, id) : Promise.resolve(null),
   ]);
-  // The exact next step while the open request locks the Inventory list.
-  const requestHelp = openRequest ? returnBlocked ?? askManagerToReturn(openRequest.parts_request_number, openRequest.status) : "";
+  // The Manager can send an approved request back from here (nothing received or issued).
+  const canReturnRequest = requestLock?.lock === "list" && hasPermission(context, "parts_requests.approve");
   const gates = assignmentGates(context, rawWorkOrder.status, {
     hasPendingCorrection: pendingClarification !== null,
     hasActiveMaterialsRequest: openRequest !== null,
@@ -227,15 +228,32 @@ export default async function EditWorkOrderPage({
   const related: JobCardEditRelated = {
     detailHref: `/maintenance/work-orders/${id}`,
     timing: { completed: timing.completedText, duration: timing.durationText, approved: timing.managerApprovedText },
-    materialsRequest: openRequest
-      ? {
-          number: openRequest.parts_request_number,
-          status: openRequest.status,
-          href: `/store/parts-requests/${openRequest.id}`,
-          returned: requestFacts?.returned != null,
-          help: requestHelp,
-        }
-      : null,
+    materialsRequest:
+      requestFacts && requestLock
+        ? {
+            id: requestFacts.id,
+            number: requestFacts.number,
+            statusLabel: openRequestStatusLabel({ ...requestFacts, returned: requestFacts.returned !== null }),
+            href: `/store/parts-requests/${requestFacts.id}`,
+            lock: requestLock.lock,
+            lockedLineIds: [...requestLock.lineIds],
+            help: requestLock.help,
+            nextStep: editMaterialsNextStep({
+              lock: requestLock.lock,
+              returned: requestFacts.returned !== null,
+              corrected: requestFacts.corrected,
+              needsApproval: requestFacts.needsApproval || rawWorkOrder.status === "Under Review",
+              help: requestLock.help,
+              canReturn: canReturnRequest,
+            }),
+            returnRequest: canReturnRequest
+              ? {
+                  jobCardNumber: rawWorkOrder.work_order_number,
+                  items: requestFacts.items.map((i) => ({ description: i.description, quantity: i.quantity, unit: i.unit, stockNote: requestStockNote(i) })),
+                }
+              : null,
+          }
+        : null,
     closureReturn,
     attachmentsCount: attachments.length,
     teamCount: team.length + (external ? 1 : 0),

@@ -1133,7 +1133,7 @@ export default async function WorkOrderDetailPage({
               currentAssignment={currentAssignment}
               activeMaterialsRequest={
                 activeMaterialsRequest
-                  ? { id: activeMaterialsRequest.id, number: activeMaterialsRequest.parts_request_number, status: activeMaterialsRequest.status }
+                  ? { id: activeMaterialsRequest.id, number: activeMaterialsRequest.parts_request_number, status: activeMaterialsRequest.status, version: requestFacts?.version }
                   : null
               }
               hasPendingCorrection={hasPendingCorrection}
@@ -1686,7 +1686,7 @@ export default async function WorkOrderDetailPage({
                     href={`/maintenance/work-orders/${wo.id}/edit?tab=materials`}
                     className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-bold text-[#111827] transition hover:bg-gray-50"
                   >
-                    Add or Change Materials
+                    Edit Materials
                   </Link>
                 ) : null}
                 {/* Premium Job Card Detail Page Redesign Unit 8C.2, Task
@@ -1955,7 +1955,7 @@ export default async function WorkOrderDetailPage({
                   <div className="flex flex-col items-center gap-3 py-6 text-center">
                     <p className="text-sm font-semibold text-[#111827]">No materials requested yet.</p>
                     <p className="text-xs text-[#4B5563]">
-                      {jobCardEditable ? "Material already in stock? Use Add or Change Materials above. Request materials only when they still have to be received." : "Request materials for this job card."}
+                      {jobCardEditable ? "Material already in stock? Use Edit Materials above. Request materials only when they still have to be received." : "Request materials for this job card."}
                     </p>
                     {canCreatePartsRequest && !["Closed", "Cancelled", "Rejected"].includes(wo.status) ? (
                       <Link
@@ -2178,7 +2178,7 @@ export default async function WorkOrderDetailPage({
                       currentAssignment={currentAssignment}
                       activeMaterialsRequest={
                         activeMaterialsRequest
-                          ? { id: activeMaterialsRequest.id, number: activeMaterialsRequest.parts_request_number, status: activeMaterialsRequest.status }
+                          ? { id: activeMaterialsRequest.id, number: activeMaterialsRequest.parts_request_number, status: activeMaterialsRequest.status, version: requestFacts?.version }
                           : null
                       }
                       hasPendingCorrection={hasPendingCorrection}

@@ -248,7 +248,7 @@ describe("Correction of a returned Job Card (disposable DB)", () => {
     await assert.rejects(approvePartsRequest(await manager(), { partsRequestId: request.id }), /was corrected/);
     await approvePartsRequest(await manager(), { partsRequestId: request.id, expectedVersion: await version(request.id) });
     assert.equal(await prisma.approvals.count({ where: { parts_request_id: request.id, status: "Approved" } }), 2);
-    assert.match(errorOf(await save(wo.id, pick(oil, "LITER", 9))), /open for this Job Card/, "approved quantities cannot be changed silently");
+    assert.match(errorOf(await save(wo.id, pick(oil, "LITER", 9))), /is approved\. Ask your Manager to return it/, "approved quantities cannot be changed silently");
 
     const de = await dataEntry();
     await Promise.allSettled([processJobCardMaterials(de, wo.id), processJobCardMaterials(de, wo.id)]);

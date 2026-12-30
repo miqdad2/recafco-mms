@@ -21,7 +21,7 @@ type CurrentAssignment = Pick<NonNullable<EditAssignmentCurrent>, "type" | "exte
 // offering Request Materials.
 import type { OpenRequestStep } from "@/lib/parts-requests/request-correction";
 
-type ActiveMaterialsRequest = { id: string; number: string | null; status: string } | null;
+type ActiveMaterialsRequest = { id: string; number: string | null; status: string; version?: string } | null;
 
 type WorkflowActionsProps = {
   workOrderId: string;
@@ -417,6 +417,7 @@ export function WorkflowActions({
       {canApprove ? (
         <form action={approveJobCardAndMaterialsAction} className="space-y-2">
           <input type="hidden" name="work_order_id" value={workOrderId} />
+          <input type="hidden" name="expected_version" value={activeMaterialsRequest?.version ?? ""} />
           <p className="text-xs text-[#6B7280]">
             {activeMaterialsRequest?.status === "Requested"
               ? "This will approve the Job Card and requested materials. Materials will be marked as Pending."
