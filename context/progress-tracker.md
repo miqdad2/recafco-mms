@@ -2,7 +2,14 @@
 
 Update this file after every meaningful implementation or database-state change.
 
-## Correct Inventory for the Super Admin (2026-12-29, branch `feature/inventory-correction` from 9783356, no migration, uncommitted, not pushed or deployed)
+## Combined release branch (2026-12-30, branch `release/mms-final-20261230` from 7f3e6ea; no migration; local only, not pushed or deployed)
+
+- **Contents:** 7f3e6ea (receiving, Job Card correction, Add Materials routing, shortage approval, Materials tab) plus Correct Inventory (below). Excluded: `feature/asset-form` (awaiting review) and the Inter preview. Details, checks and the Adjust Stock / Correct Issue assessment: `docs/release-2026-12-30-combined.md`; training: `docs/training-checklist-2026-12-30.md`.
+- **Delete / archive now needs a reason** (at least 3 characters), and its audit row is written in the same transaction (`executeMaterialRemoval`). A stocked material shows Correct first and the Correct Inventory link.
+- **Missing, not built:** physical-count adjustment and undoing a mistaken issue. The Correct Inventory page says so and tells staff not to enter a false receipt or issue.
+- **Tests:** `tests/integration/super-admin-inventory-control.integration.test.ts`, `tests/e2e/super-admin-inventory-control.spec.ts` (disposable *_test database only; it renames earlier copies of the case).
+
+## Correct Inventory for the Super Admin (2026-12-29, committed in `release/mms-final-20261230` as 6513cdc, no migration, not pushed or deployed)
 - **Where:** `/store/offline-inventory/correct?material=<key>`, opened by Correct Inventory in Material Details (beside a stock or unit warning and beside Delete) and in the Delete dialog, where "Blocked" is now "Correct first" with advice. Super Admin only, no Manager approval, no other role widened.
 - **Undo Mistaken Receipt:** soft delete, allowed after issues when the other stock still covers them. A request's received quantity drops only when it counted the receipt.
 - **Correct Unit / Combine Duplicate Materials:** existing rows move in place; the quantities' meaning must be chosen (already in the new unit, or a factor). Combine needs a same-item confirmation and keeps the record with the Item Code.

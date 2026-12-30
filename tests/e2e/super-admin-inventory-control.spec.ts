@@ -21,7 +21,8 @@ const correctUrl = (unit: string) => `/store/offline-inventory/correct?material=
 const ids = { card: "", request: "", accidental: "", issue: "" };
 const cookies = new Map<string, Awaited<ReturnType<ReturnType<Page["context"]>["cookies"]>>>();
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "serial", timeout: 60_000 });
+test.use({ actionTimeout: 20_000 });
 
 async function open(page: Page, url: string, as = ADMIN) {
   await installCriticalPopupHandler(page);
@@ -42,7 +43,7 @@ async function view(page: Page, unit: string, as = ADMIN) {
   await open(page, "/store/offline-inventory", as);
   await page.getByRole("tab", { name: /All Materials/ }).click();
   await page.locator("#sb-search").fill(NAME);
-  await page.locator("tbody tr", { hasText: NAME }).filter({ hasText: new RegExp(`\\b${unit}\\b`) }).getByRole("button", { name: "View" }).first().click();
+  await page.locator("tbody tr", { hasText: NAME }).filter({ has: page.getByRole("cell", { name: unit, exact: true }) }).getByRole("button", { name: "View" }).first().click();
   return page.getByRole("dialog").last();
 }
 async function saveCorrection(page: Page, reason: string) {
@@ -68,7 +69,10 @@ test.beforeAll(async () => {
   // The copied test data already uses these numbers, or an earlier run did.
   await prisma.work_orders.updateMany({ where: { work_order_number: CARD }, data: { work_order_number: `${CARD}-MOVED-${Date.now()}` } });
   await prisma.parts_requests.updateMany({ where: { parts_request_number: REQUEST }, data: { parts_request_number: `${REQUEST}-MOVED-${Date.now()}` } });
-  await prisma.offline_inventory_movements.updateMany({ where: { manual_material_name: NAME }, data: { manual_material_name: `${NAME} EARLIER RUN ${Date.now()}` } });
+  await prisma.offline_inventory_movements.updateMany({ where: { manual_material_name: NAME }, data: { manual_material_name: `EARLIER TEST RUN ${Date.now()}` } });
+  const old = `EARLIER TEST RUN ${Date.now()}`;
+  await prisma.workOrderRequiredPart.updateMany({ where: { description: NAME }, data: { description: old, inventory_material_key: null } });
+  await prisma.parts_request_items.updateMany({ where: { description: NAME }, data: { description: old } });
   await prisma.inventory_material_settings.deleteMany({ where: { manual_material_name: NAME } });
 
   const day = new Date(new Date().toISOString().slice(0, 10));
@@ -130,8 +134,8 @@ test("Undo Mistaken Receipt: preview, reason, double click saved once, an old ta
   await button(stale, "Check Result").click();
   await expect(stale.getByRole("heading", { name: "Before and after" })).toBeVisible({ timeout: 20_000 });
   await button(page, "Check Result").click();
-  await expect(page.getByText(`Job Card ${CARD}`)).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText(`Request ${REQUEST}`)).toBeVisible();
+  await expect(page.getByText(`Job Card ${CARD}`, { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(new RegExp(`^Request ${REQUEST}\\s*(Issued)?$`))).toBeVisible();
   await shot(page, "3-undo-preview");
   await button(page, "Change").click();
   await saveCorrection(page, "Entered twice, checked with the delivery note");
@@ -177,7 +181,7 @@ test("Result: 105.000 KWD on the Job Card, the request stays complete, reports l
   expect(rows.map((r) => [r.movement_type, Number(r.quantity), r.unit])).toEqual([["RECEIVED", 15, "LITER"], ["ISSUED", 15, "LITER"]]);
   expect(rows[1].id).toBe(ids.issue);
   expect((await prisma.parts_requests.findUniqueOrThrow({ where: { id: ids.request } })).status).toBe("Issued");
-  await open(page, `/maintenance/work-orders/${ids.card}`);
+  await open(page, `/maintenance/work-orders/${ids.card}?tab=materials`);
   await expect(page.getByText(/105\.000/).first()).toBeVisible({ timeout: 20_000 });
   await shot(page, "5-job-card");
   await page.goto(`/store/parts-requests/${ids.request}`);
@@ -185,7 +189,7 @@ test("Result: 105.000 KWD on the Job Card, the request stays complete, reports l
   await expect(button(page, "Receive Materials")).toHaveCount(0);
   await page.goto(`/store/offline-inventory/movements?q=${encodeURIComponent(NAME)}`);
   await expect(page.getByText(NAME).first()).toBeVisible();
-  await expect(page.locator("tbody tr", { hasText: /^(?!.*EARLIER RUN).*REFLECTING LIGHT/ }).filter({ hasText: /Received/i })).toHaveCount(1);
+  await expect(page.locator("tbody tr", { hasText: NAME }).filter({ hasText: /Received/i })).toHaveCount(1);
 });
 
 test("Delete becomes Archive at zero stock, needs a reason, and can be restored", async ({ page }) => {

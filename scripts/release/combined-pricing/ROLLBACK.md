@@ -27,6 +27,7 @@ This release with `fallback-corrections-off.patch`.
 - Nobody can correct or add a unit cost or an estimate, Super Admin included. Add New Material shows no Unit price and Total amount; registering at zero and Save & Receive with a quantity still work.
 - Inventory Control still shows Inventory Unit Cost, Stock Value and estimates already entered, without Add Cost.
 - A form that is already open cannot save (see the staff instruction below).
+- Correct Inventory (Super Admin) stays available. Its Correct Opening Stock can still change an opening unit cost: tell the Super Admin not to use that field while this build runs.
 - Everything else stays: price switches, Default Job Card Price, Verify Price, and corrections already made.
 - Material Details does not show the Inventory Unit Cost card, so the cost history is temporarily hidden, not deleted. Every correction stays in the database and in effect, and the history shows again when the release is back.
 - Admin Settings still shows the "Correct inventory unit costs" switch, but it has no effect.
@@ -55,6 +56,8 @@ Do not tell staff that nothing was saved unless the current cost and history con
 - **Correct Unit Cost and Add Missing Cost.** Corrections already made stay in effect.
 - **The simplified Add New Material form, estimates and Inventory Unit Cost for Data Entry.** Estimates are kept for the return.
 - **The once-per-material check for typed opening stock.** Only a Super Admin can add opening stock here too (typed, Excel import and Needs Verification), but this version does not stop them from adding it twice for the same material.
+- **Correct Inventory.** Corrections already made stay in effect. A blocked Delete says again to issue the stock first: do not do that.
+- **The shortage approval and exact-item receiving safeguards.** Process Materials can again record a shortage as received.
 - **Order totals and the rest of a partial delivery.** The previous version uses quantity × unit price, not the confirmed printed total, and closes the request without a new one for the rest.
 - **Prices with more than 3 decimals on open Job Cards.** An estimate such as 1.153846 shows as 1.154, and saving a price change in Edit Job Card can store 1.154. Closed cards are not affected.
 
