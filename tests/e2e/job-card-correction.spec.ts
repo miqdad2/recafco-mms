@@ -101,7 +101,8 @@ test("2. Data Entry sees the remark, the exact next step and all three add butto
 
   await panel.getByRole("link", { name: "Correct Job Card" }).click();
   await expect(page).toHaveURL(/\/edit\?tab=materials/);
-  await expect(button(page, "Add from Inventory")).toBeDisabled();
+  await expect(page.getByRole("combobox", { name: "Add from Inventory" })).toBeDisabled();
+  await expect(button(page, "Browse Inventory")).toBeDisabled();
   await expect(button(page, "Add Manual Material")).toBeEnabled();
   await expect(button(page, "Add Outside Service")).toBeEnabled();
   await expect(page.getByText(`Request ${requestShort} is approved. Ask your Manager to return it for correction.`).first()).toBeVisible();
@@ -129,7 +130,7 @@ test("4. Data Entry adds Inventory + manual + outside service on the same Job Ca
     await page.getByRole("link", { name: "Correct Job Card" }).first().click();
     await expect(page).toHaveURL(/\/edit\?tab=materials/, { timeout: 5_000 });
   }).toPass({ timeout: 30_000 });
-  await button(page, "Add from Inventory").click();
+  await button(page, "Browse Inventory").click();
   const picker = page.getByRole("dialog", { name: "Select Material from Inventory" });
   await picker.getByRole("searchbox").fill(OIL);
   await expect(picker.getByText("20 LITER")).toBeVisible();

@@ -71,7 +71,7 @@ test.afterAll(() => prisma.$disconnect());
 
 test("1. Saving 4 records the full need, says 1 in stock · 3 needed, and moves no stock", async ({ page }) => {
   await open(page, `/maintenance/work-orders/${cardId}/edit?tab=materials&from=daily-activity`);
-  await button(page, "Add from Inventory").click();
+  await button(page, "Browse Inventory").click();
   const picker = page.getByRole("dialog", { name: "Select Material from Inventory" });
   await picker.getByRole("searchbox").fill(HOSE);
   await picker.getByRole("button", { name: `Select ${HOSE}, PCS` }).click();
