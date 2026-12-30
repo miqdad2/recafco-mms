@@ -2,6 +2,16 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Edit Job Card > Materials tab layout (2026-12-30, UI only, branch feature/materials-tab-ui from 36a0f94, uncommitted, awaiting visual approval; no migration)
+
+- **Adding:** the controls are above the table. "Add from Inventory" is a search field again (`components/work-orders/edit/inventory-search-field.tsx`, same server search as the picker); **Browse** opens the picker with its filters. Searching is not a change to the Job Card.
+- **Table:** 14 px headings, one row per item from 1280 px, stacked below that. N/A = does not apply (manual lines), Not entered / Not priced yet = missing, Not shown = no price access.
+- **Cost line:** wording in `lib/work-orders/material-cost-display.ts`; a missing price is never shown as 0.000, an entered 0 is. A line that keeps a saved issue / Manager price is counted apart, not as missing.
+- **Notes** are under More details, always in the form, and open by themselves when a note is too long.
+- **Saved prices (cost viewers only):** a price saved at issue or by the Manager is named beside the amount ("Issue price" / "Manager's price", used at closure). It is shown, never submitted; the estimate still uses only the Job Card price or the inventory cost. Staff without cost access are not sent it, so that line reads Not priced yet for them.
+- **Combined build checked** with release tip `ee724ed` + `93cc810` (contains `36a0f94`), with and without the uncommitted Inter work. Merging with `93cc810` gives two small conflicts in `job-card-materials-editor.tsx`, and `tests/e2e/shortage-approval.spec.ts` must open the picker with "Browse Inventory".
+- Submitted fields and saved records identical to the old screen in 4 scenarios. Tests: `tests/e2e/edit-job-card-materials-tab.spec.ts`, `tests/unit/material-cost-display.test.ts`; the two older specs open the picker with Browse.
+
 ## Add Materials opens the Job Card's Materials editor (2026-12-29, branch feature/add-materials-routing from af92ded; no migration, no permission change; not pushed or deployed)
 
 - **Fault (REC/MD/MECH/JOB/0036, an ordinary open card):** Add Materials on Daily Activity opened the request wizard (`/store/parts-requests/new?repair_order_id=`) for every card. af92ded had already changed that link, but the correction banner on the Job Card page and the Job Card quick view still opened the wizard, and Save / Cancel lost the filter and the selected card.

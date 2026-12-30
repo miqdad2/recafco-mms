@@ -34,6 +34,7 @@ const shot = async (page: Page, name: string, fullPage = false) => {
   await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage });
 };
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const inventorySearch = (page: Page) => page.getByRole("combobox", { name: "Add from Inventory" });
 const row = (page: Page, number: string) => page.locator("button[aria-pressed]").filter({ hasText: number });
 const panel = (page: Page) => page.locator("#daily-activity-panel");
 const lines = async (id: string) =>
@@ -109,8 +110,9 @@ test("2. Needs My Action > Add Materials opens this card's Materials editor; Can
   await panel(page).getByRole("link", { name: "Add Materials" }).click();
   await expect(page).toHaveURL(new RegExp(`/maintenance/work-orders/${cardId}/edit\\?tab=materials`));
   await expect(page.getByText(cardNumber, { exact: true })).toBeVisible();
-  for (const name of ["Add from Inventory", "Add Manual Material", "Add Outside Service"]) await expect(button(page, name)).toBeEnabled();
-  await expect(page.getByText("No new Materials Request is made.")).toBeVisible();
+  await expect(inventorySearch(page)).toBeEnabled();
+  for (const name of ["Browse Inventory", "Add Manual Material", "Add Outside Service"]) await expect(button(page, name)).toBeEnabled();
+  await expect(page.getByText("Save Changes updates the Job Card. To issue or receive stock, use Process Materials.")).toBeVisible();
   await shot(page, "2-materials-editor");
 
   await button(page, "Add Manual Material").click();
@@ -127,7 +129,7 @@ test("3. Inventory + manual saved with a double click; back on the same card and
   await open(page, `${PAGE}?status=needs-action&team=Mechanical&card=${cardId}`);
   const before = await untouched(cardId);
   await panel(page).getByRole("link", { name: "Add Materials" }).click();
-  await button(page, "Add from Inventory").click();
+  await button(page, "Browse Inventory").click();
   const picker = page.getByRole("dialog", { name: "Select Material from Inventory" });
   await picker.getByRole("searchbox").fill(BELT);
   await expect(picker.getByText("5 PCS")).toBeVisible();
@@ -194,14 +196,15 @@ test("4. Not Required by mistake, work running, open and returned requests, wait
   await panel(page).getByRole("link", { name: number }).scrollIntoViewIfNeeded();
   await shot(page, "6-open-request");
   await panel(page).getByRole("link", { name: "Add or Change Materials" }).click();
-  await expect(button(page, "Add from Inventory")).toBeDisabled();
+  await expect(inventorySearch(page)).toBeDisabled();
+  await expect(button(page, "Browse Inventory")).toBeDisabled();
   await expect(page.getByText(/is approved\. Ask your Manager to return it for correction/).first()).toBeVisible();
   await shot(page, "7-open-request-editor");
   // Returned by the Manager: the list opens again, on the same request.
   await prisma.parts_requests.update({ where: { id: request.id }, data: { status: "Requested" } });
   await prisma.audit_logs.create({ data: { actor_id: de, action: "parts_request.returned_for_correction", entity_type: "parts_request", entity_id: request.id, summary: "test", metadata: { reason: "Wrong material" } } });
   await page.reload();
-  await expect(button(page, "Add from Inventory")).toBeEnabled();
+  await expect(inventorySearch(page)).toBeEnabled();
   await expect(page.getByText(/The returned request is corrected with these materials/)).toBeVisible();
 
   for (const status of ["Closure Requested", "Closed"]) {
@@ -219,7 +222,7 @@ test("5. phone: the editor and Daily Activity fit; the general Materials Request
   await open(page, `${PAGE}?status=all&card=${cardId}`);
   await expect(panel(page).getByRole("link", { name: "Add or Change Materials" })).toBeVisible();
   await panel(page).getByRole("link", { name: "Add or Change Materials" }).click();
-  await expect(button(page, "Add from Inventory")).toBeVisible();
+  await expect(inventorySearch(page)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   await shot(page, "8-phone-editor");
   // The general request for store stock is still its own form.

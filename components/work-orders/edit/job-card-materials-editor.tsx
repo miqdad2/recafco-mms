@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
-import { Lock, Plus, Search, X } from "lucide-react";
+import { ChevronRight, Lock, Plus, Trash2 } from "lucide-react";
 
 import { getJobCardPriceInfoAction, getMaterialPriceFlagsAction, browseInventoryForJobCardAction, type JobCardPriceInfo } from "@/app/actions/offline-inventory";
 import { InventoryPickerModal } from "@/components/store/inventory-picker-modal";
+import { InventorySearchField } from "@/components/work-orders/edit/inventory-search-field";
 import type { OfflineInventorySearchMatch } from "@/lib/store/offline-inventory-data";
 import { shortRequestNumber } from "@/lib/parts-requests/request-correction";
 import { displayPartsRequestStatus } from "@/lib/display/parts-request-labels-display";
@@ -17,6 +18,7 @@ import { knownCostLabel, type KnownUnitCost } from "@/lib/store/known-cost";
 import { formatUnitCost } from "@/lib/store/unit-cost-correction";
 import { MAX_INVENTORY_EDIT_ROWS } from "@/lib/work-orders/job-card-edit-materials";
 import { MANUAL_DESCRIPTION_MAX, MANUAL_NOTES_MAX, MANUAL_REQUIREMENT_UNITS } from "@/lib/work-orders/manual-requirements";
+import { estimatedMaterialCostText, NOT_PRICED_YET, type LineEstimate } from "@/lib/work-orders/material-cost-display";
 import { materialLineTotal, parseMaterialUnitCost } from "@/lib/work-orders/material-cost-rules";
 
 // Edit Job Card — Materials tab. One list for Inventory materials, manual
@@ -65,9 +67,14 @@ type SearchMatch = OfflineInventorySearchMatch;
 
 const MAX_MANUAL_ROWS = 8; // MAX_MANUAL_EDIT_ROWS in lib/work-orders/job-card-form.ts
 const fmtQty = (n: number) => String(Math.round(n * 1000) / 1000);
-const kwd = (n: number) => `${n.toFixed(3)} KWD`;
 const ctrl = "focus-ring min-h-11 w-full rounded-md border border-[#D1D5DB] bg-white px-3 py-2 text-base text-[#111827] disabled:bg-[#F3F4F6] disabled:text-[#6B7280] sm:text-sm";
-const cellLabel = "mb-1 block text-xs font-semibold text-[#4B5563] lg:sr-only";
+const cellLabel = "mb-1 block text-xs font-semibold text-[#4B5563] xl:sr-only";
+// One table row from 1280 px (beside the sidebar there is no room for nine
+// columns below that); stacked, labelled fields on smaller screens.
+const columns = "xl:grid-cols-[1.75rem_minmax(0,2.5fr)_minmax(0,1.15fr)_minmax(6.5rem,0.7fr)_minmax(8rem,0.85fr)_minmax(4.5rem,0.7fr)_minmax(7.75rem,0.9fr)_minmax(6rem,0.8fr)_3.25rem]";
+const wide = "col-span-2 xl:col-span-7 xl:col-start-2";
+// Does not apply to this row (N/A), as opposed to a value nobody entered yet.
+const NotApplicable = () => <span className="text-[#6B7280]" title="Not applicable: this item is not from stock">N/A</span>;
 
 export function JobCardMaterialsEditor({
   inventoryLines,
@@ -83,7 +90,7 @@ export function JobCardMaterialsEditor({
   manualLines: EditManualLine[];
   initialPriceFlags: MaterialPriceFlags;
   /** The last refused save (a new object each time). */
-  saveProblem: { pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[] } | null;
+  saveProblem: { error: string; pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[] } | null;
   /** returned: the Manager sent it back, so the list is open again. help: the exact next step while it is locked. */
   openRequest: { number: string | null; status: string; href: string; returned: boolean; help: string } | null;
   detailHref: string;
@@ -108,6 +115,22 @@ export function JobCardMaterialsEditor({
   const [picking, setPicking] = useState(false);
   const [pickNote, setPickNote] = useState<string | null>(null);
   const closePicker = useCallback(() => setPicking(false), []);
+  // Rows whose More details (notes) are open. Only what is shown: the note
+  // stays in the form, and is submitted, either way.
+  const [openDetails, setOpenDetails] = useState<ReadonlySet<string>>(new Set());
+  const showDetails = (uid: string, show: boolean) =>
+    setOpenDetails((prev) => {
+      const next = new Set(prev);
+      if (show) next.add(uid);
+      else next.delete(uid);
+      return next;
+    });
+  // A row just added: move to its first field, the add controls are above the table.
+  const listRef = useRef<HTMLOListElement>(null);
+  const [addedUid, setAddedUid] = useState<string | null>(null);
+  useEffect(() => {
+    if (addedUid) listRef.current?.querySelector<HTMLElement>(`[data-row="${addedUid}"] [data-first-field]`)?.focus();
+  }, [addedUid]);
   const [flags, setFlags] = useState(initialPriceFlags);
   const showPrices = flags.canView;
   const canEditPrices = flags.canEditJobCard;
@@ -116,6 +139,12 @@ export function JobCardMaterialsEditor({
   const [seenProblem, setSeenProblem] = useState(saveProblem);
   if (seenProblem !== saveProblem) {
     setSeenProblem(saveProblem);
+    // A refused note: open that row's details so the problem can be seen.
+    if (saveProblem && saveProblem.error.includes("Keep the notes for ")) {
+      const named = rows.filter((r) => r.notes && r.description.trim() && saveProblem.error.includes(r.description.trim()));
+      const refused = named.length > 0 ? named : rows.filter((r) => r.notes);
+      setOpenDetails((prev) => new Set([...prev, ...refused.map((r) => r.uid)]));
+    }
     const conflicts = new Map((saveProblem?.defaultPriceConflicts ?? []).map((c) => [c.key, c.latest]));
     if (conflicts.size > 0) {
       setRows((prev) =>
@@ -169,13 +198,17 @@ export function JobCardMaterialsEditor({
     onDirty();
   };
   const addManual = (unit: string) => {
-    setRows((prev) => [...prev, { kind: "manual", uid: nextUid(), id: null, description: "", quantity: "1", unit, notes: "", price: "", confirmedPrice: null }]);
+    const uid = nextUid();
+    setAddedUid(uid);
+    setRows((prev) => [...prev, { kind: "manual", uid, id: null, description: "", quantity: "1", unit, notes: "", price: "", confirmedPrice: null }]);
     onDirty();
   };
   const addInventory = (m: SearchMatch) => {
+    const uid = nextUid();
+    setAddedUid(uid);
     setRows((prev) => [
       ...prev,
-      { kind: "inventory", uid: nextUid(), id: null, key: m.key, description: m.display_name, partNumber: m.part_number, quantity: "1", unit: m.unit, available: m.balance, issued: 0, notes: "", price: "", actualIssuePrice: null,
+      { kind: "inventory", uid, id: null, key: m.key, description: m.display_name, partNumber: m.part_number, quantity: "1", unit: m.unit, available: m.balance, issued: 0, notes: "", price: "", actualIssuePrice: null,
         materialKey: m.key, knownCost: m.known_cost ?? null, defaultChoice: { ...NO_DEFAULT_CHOICE, seen: m.default_job_card_price ?? null } },
     ]);
     onDirty();
@@ -185,6 +218,17 @@ export function JobCardMaterialsEditor({
   const manual = rows.filter((r): r is ManRow => r.kind === "manual");
   const onCardKeys = new Set(inventory.map((r) => r.key).filter(Boolean));
   const onCardNames = new Set(inventory.map((r) => `${r.description.toLowerCase()}|${r.unit.toLowerCase()}`));
+  const isOnCard = (m: SearchMatch) => onCardKeys.has(m.key) || onCardNames.has(`${m.display_name.toLowerCase()}|${m.unit.toLowerCase()}`);
+  const pickInventory = (m: SearchMatch) => {
+    if (isOnCard(m)) {
+      setPickNote(`${m.display_name} (${m.unit}) is already on this Job Card. Change its quantity instead.`);
+      return;
+    }
+    addInventory(m);
+    setPickNote(`${m.display_name} was added. Enter the quantity used in ${m.unit}, then Save Changes.`);
+  };
+  const inventoryFull = inventory.length >= MAX_INVENTORY_EDIT_ROWS;
+  const manualFull = manual.length >= MAX_MANUAL_ROWS;
 
   // The exact price in use: the saved one keeps its decimals while its text is unchanged.
   const savedExact = useMemo(() => new Map([...inventoryLines, ...manualLines].map((l) => [l.id, l.price ?? null])), [inventoryLines, manualLines]);
@@ -199,17 +243,14 @@ export function JobCardMaterialsEditor({
     [savedExact]
   );
 
-  const totals = useMemo(() => {
-    let sum = 0;
-    let missing = 0;
-    for (const r of rows) {
-      const qty = Number(r.quantity);
-      const total = materialLineTotal(qty, unitPriceOf(r));
-      if (total === null) missing += 1;
-      else sum += total;
-    }
-    return { sum: Math.round(sum * 1000) / 1000, missing };
-  }, [rows, unitPriceOf]);
+  const estimateOf = (r: Row): LineEstimate => {
+    const unitPrice = unitPriceOf(r);
+    if (unitPrice === null) return (r.kind === "inventory" ? r.actualIssuePrice : r.confirmedPrice) !== null && r.price.trim() === "" ? { kind: "saved_elsewhere" } : { kind: "missing" };
+    const total = materialLineTotal(Number(r.quantity), unitPrice);
+    return total === null ? { kind: "bad_quantity" } : { kind: "priced", total };
+  };
+  // Only for users who may see prices: no amount, and no hint that one is missing, for others.
+  const cost = showPrices ? estimatedMaterialCostText(rows.map(estimateOf)) : null;
 
   return (
     <div className="space-y-4">
@@ -224,41 +265,98 @@ export function JobCardMaterialsEditor({
       ) : null}
 
       {openRequest ? (
-        <p className="text-sm text-[#111827]">
-          Materials Request <Link href={openRequest.href} className="font-bold underline">{shortRequestNumber(openRequest.number) || "open"}</Link> · {displayPartsRequestStatus(openRequest.status)}
-        </p>
-      ) : null}
-      {listLocked ? (
-        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          <strong>{openRequest.help}</strong> Until then, Inventory materials cannot be added, removed or changed in quantity here. Prices, notes, manual materials and outside services can still be changed.{" "}
-          <Link href={openRequest.href} className="font-bold underline">View the request</Link>
-        </p>
-      ) : openRequest ? (
-        <p className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">
-          Request <strong>{openRequest.number}</strong> was returned for correction. Add the correct Inventory material below and Save Changes. The same request is corrected with it and goes to the Manager for approval — do not make a new request.
-        </p>
+        <div id="open-request-notice" className={`rounded-md border px-3 py-2 text-sm ${listLocked ? "border-amber-200 bg-amber-50 text-amber-900" : "border-blue-200 bg-blue-50 text-blue-900"}`}>
+          <p className="font-bold">
+            Materials Request <Link href={openRequest.href} className="underline">{shortRequestNumber(openRequest.number) || "open"}</Link> · {displayPartsRequestStatus(openRequest.status)}
+            {openRequest.returned ? " · Returned for correction" : null}
+          </p>
+          {listLocked ? (
+            <>
+              <p className="mt-0.5"><span className="font-semibold">Next:</span> <span>{openRequest.help}</span></p>
+              <p className="mt-0.5">Until then, Inventory materials cannot be added, removed or changed in quantity here. Prices, notes, manual materials and outside services can still be changed.</p>
+            </>
+          ) : (
+            <p className="mt-0.5">
+              <span className="font-semibold">Next:</span> correct the Inventory materials here, then Save Changes. The returned request is corrected with these materials and goes to the Manager for approval. Do not make a new request.
+            </p>
+          )}
+        </div>
       ) : null}
 
+      {/* Always shown: a locked list says why instead of hiding the controls.
+          The picker is a portal, but React still passes its change events to
+          this form: searching must not mark the Job Card as changed. */}
+      <div onChange={(e) => e.stopPropagation()}>
+        <div className="flex flex-wrap items-end gap-2">
+          <InventorySearchField
+            disabled={listLocked || inventoryFull}
+            describedBy={listLocked ? "open-request-notice" : "add-material-help"}
+            isOnCard={isOnCard}
+            onPick={pickInventory}
+            onBrowse={() => {
+              setPickNote(null);
+              setPicking(true);
+            }}
+          />
+          {([["PCS", "Add Manual Material"], ["SERVICE", "Add Outside Service"]] as const).map(([unit, label]) => (
+            <button
+              key={unit}
+              type="button"
+              onClick={() => addManual(unit)}
+              disabled={manualFull}
+              aria-describedby="add-material-help"
+              className="focus-ring inline-flex h-11 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50 disabled:cursor-not-allowed disabled:bg-[#F3F4F6] disabled:text-[#6B7280] sm:flex-none"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" /> {label}
+            </button>
+          ))}
+        </div>
+        <p id="add-material-help" className="mt-1.5 text-sm text-[#4B5563]" aria-live="polite">
+          {pickNote ?? "Use Add Manual Material only for items that are not in Inventory."}
+          {inventoryFull ? ` Up to ${MAX_INVENTORY_EDIT_ROWS} Inventory materials.` : null}
+          {manualFull ? ` Up to ${MAX_MANUAL_ROWS} manual materials / outside services.` : null}
+        </p>
+        {picking
+          ? createPortal(
+              <InventoryPickerModal
+                loadPage={browseInventoryForJobCardAction}
+                onClose={closePicker}
+                onSelect={(m) => {
+                  setPicking(false);
+                  pickInventory(m);
+                }}
+              />,
+              document.body
+            )
+          : null}
+      </div>
+
       <div className="rounded-md border border-[#E5E7EB]">
-        <div className="hidden gap-2 bg-[#F9FAFB] px-3 py-2 text-xs font-bold uppercase tracking-wide text-[#6B7280] lg:grid lg:grid-cols-[2rem_minmax(0,2.6fr)_minmax(0,1fr)_5.5rem_7.5rem_6rem_7.5rem_6.5rem_2.75rem]">
+        <div className={`hidden items-end gap-3 rounded-t-md bg-[#F3F4F6] px-3 py-2.5 text-[14px] font-bold leading-[18px] tracking-tight text-[#1F2937] xl:grid ${columns}`}>
           <span>No.</span>
           <span>Material Name</span>
           <span>Part No. / Code</span>
           <span className="text-right">Quantity</span>
-          <span>Unit</span>
+          <span className="pl-2">Unit</span>
           <span className="text-right">In Stock</span>
           <span className="text-right">Unit Price (KWD)</span>
           <span className="text-right">Total (KWD)</span>
-          <span className="sr-only">Remove</span>
+          <span className="text-center">Action</span>
         </div>
-        {rows.length === 0 ? <p className="px-3 py-4 text-sm text-[#6B7280]">No materials on this Job Card yet. Add them with the buttons below.</p> : null}
-        <ol className="divide-y divide-[#F3F4F6]">
+        {rows.length === 0 ? <p className="px-3 py-6 text-center text-sm text-[#4B5563]">No materials on this Job Card yet. Add them with the controls above.</p> : null}
+        <ol ref={listRef} className="divide-y divide-[#E5E7EB]">
           {rows.map((r, i) => {
             const qty = Number(r.quantity);
             const parsedPrice = parseMaterialUnitCost(r.price);
             const unitPrice = unitPriceOf(r);
-            const lineTotal = materialLineTotal(qty, unitPrice);
+            const estimate = estimateOf(r);
             const known = r.kind === "inventory" ? r.knownCost : null;
+            // A price saved at issue or by the Manager wins at closure. Shown with
+            // where it comes from; the estimate itself is calculated as before.
+            const savedPrice = r.kind === "inventory" ? r.actualIssuePrice : r.confirmedPrice;
+            const savedName = r.kind === "inventory" ? "Issue price" : "Manager's price";
+            const priceBlank = r.price.trim() === "";
+            const shownForBlank = known?.unitCost ?? savedPrice;
             // A known cost is read-only for Data Entry.
             const mayTypePrice = canEditPrices && (!known || flags.canReplaceKnownCost);
             const offeredDefault = r.kind === "inventory" && mayTypePrice && !known && r.price.trim() === "" ? r.defaultChoice.seen : null;
@@ -267,9 +365,26 @@ export function JobCardMaterialsEditor({
             const removeLocked = r.kind === "inventory" && r.id !== null && (issuedLocked || listLocked);
             const invIndex = r.kind === "inventory" ? inventory.indexOf(r) : -1;
             const manIndex = r.kind === "manual" ? manual.indexOf(r) : -1;
+            // A note that is too long cannot be saved: never hide it.
+            const noteTooLong = r.notes.length > MANUAL_NOTES_MAX;
+            const detailsOpen = noteTooLong || openDetails.has(r.uid);
+            const itemName = r.description || `line ${i + 1}`;
+            const moreDetails = (
+              <button
+                type="button"
+                onClick={() => showDetails(r.uid, !detailsOpen)}
+                aria-expanded={detailsOpen}
+                aria-controls={`material-details-${r.uid}`}
+                className="focus-ring -ml-1 inline-flex min-h-11 items-center gap-1 rounded-md px-1 text-xs font-semibold text-[#111827] hover:bg-[#F3F4F6] xl:min-h-7"
+              >
+                <ChevronRight className={`h-4 w-4 shrink-0 transition-transform motion-reduce:transition-none ${detailsOpen ? "rotate-90" : ""}`} aria-hidden="true" />
+                More details{r.notes.trim() ? " · Note added" : ""}
+                <span className="sr-only"> for {itemName}</span>
+              </button>
+            );
             const n = (name: string) => (r.kind === "inventory" ? `inv_req_${name}_${invIndex}` : `manual_req_${name}_${manIndex}`);
             return (
-              <li key={r.uid} className="grid grid-cols-2 gap-x-3 gap-y-2 px-3 py-3 lg:grid-cols-[2rem_minmax(0,2.6fr)_minmax(0,1fr)_5.5rem_7.5rem_6rem_7.5rem_6.5rem_2.75rem] lg:items-start lg:gap-2">
+              <li key={r.uid} data-row={r.uid} className={`grid grid-cols-2 gap-x-3 gap-y-2 px-3 py-3 xl:items-start xl:gap-y-1 ${columns}`}>
                 {r.kind === "inventory" ? (
                   <>
                     <input type="hidden" name={n("id")} value={r.id ?? ""} />
@@ -280,12 +395,12 @@ export function JobCardMaterialsEditor({
                 ) : (
                   <input type="hidden" name={n("id")} value={r.id ?? ""} />
                 )}
-                <span className="col-span-2 text-sm font-bold text-[#6B7280] lg:col-span-1 lg:pt-3">{i + 1}.</span>
+                <span className="col-span-2 text-sm font-bold text-[#6B7280] xl:col-span-1 xl:pt-3">{i + 1}.</span>
 
-                <div className="col-span-2 min-w-0 lg:col-span-1">
+                <div className="col-span-2 min-w-0 xl:col-span-1">
                   <span className={cellLabel}>Material Name</span>
                   {r.kind === "inventory" ? (
-                    <div className="lg:pt-2">
+                    <div className="xl:pt-2">
                       <p className="break-words text-sm font-semibold text-[#111827]">{r.description}</p>
                       <p className="mt-0.5 flex flex-wrap gap-1.5 text-xs">
                         <span className="rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-700">Inventory</span>
@@ -296,28 +411,34 @@ export function JobCardMaterialsEditor({
                         ) : null}
                         {r.id === null ? <span className="rounded bg-green-50 px-1.5 py-0.5 font-semibold text-green-700">New</span> : null}
                       </p>
+                      {moreDetails}
                     </div>
                   ) : (
                     <>
-                      <input
+                      {/* Grows with a long name. One line of text, as saved: no line breaks. */}
+                      <textarea
                         name={n("description")}
                         value={r.description}
-                        onChange={(e) => update(r.uid, { description: e.target.value })}
+                        onChange={(e) => update(r.uid, { description: e.target.value.replace(/[\r\n]+/g, " ") })}
+                        onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
+                        rows={1}
+                        data-first-field
                         maxLength={MANUAL_DESCRIPTION_MAX}
                         placeholder="e.g. Starter Motor Repairing"
                         aria-label={`Material or service ${i + 1}`}
-                        className={ctrl}
+                        className={`${ctrl} block scroll-mb-32 resize-none [field-sizing:content]`}
                       />
                       <span className="mt-1 inline-block rounded bg-gray-100 px-1.5 py-0.5 text-xs font-semibold text-[#4B5563]">
-                        {r.unit === "JOB" || r.unit === "SERVICE" ? "Outside service" : "Manual material"} · not from stock
+                        {r.unit === "JOB" || r.unit === "SERVICE" ? "Outside service" : "Manual material"} · Not from stock
                       </span>
+                      <div>{moreDetails}</div>
                     </>
                   )}
                 </div>
 
                 <div className="min-w-0">
                   <span className={cellLabel}>Part No. / Code</span>
-                  <p className="break-words text-sm text-[#4B5563] lg:pt-3">{r.kind === "inventory" ? r.partNumber ?? "—" : "—"}</p>
+                  <p className="break-words text-sm text-[#4B5563] xl:pt-3">{r.kind === "manual" ? <NotApplicable /> : r.partNumber ?? <span className="text-[#6B7280]">Not entered</span>}</p>
                 </div>
 
                 <label className="min-w-0">
@@ -326,20 +447,21 @@ export function JobCardMaterialsEditor({
                     name={r.kind === "inventory" ? n("qty") : n("quantity")}
                     value={r.quantity}
                     onChange={(e) => update(r.uid, { quantity: e.target.value })}
+                    data-first-field={r.kind === "inventory" ? true : undefined}
                     inputMode="decimal"
                     autoComplete="off"
                     readOnly={qtyLocked}
                     aria-label={`Quantity for ${r.description || `line ${i + 1}`}`}
-                    className={`${ctrl} text-right ${qtyLocked ? "bg-[#F3F4F6] text-[#6B7280]" : ""}`}
+                    className={`${ctrl} scroll-mb-32 px-2 text-right tabular-nums ${qtyLocked ? "bg-[#F3F4F6] text-[#6B7280]" : ""}`}
                   />
                 </label>
 
-                <label className="min-w-0">
+                <label className="min-w-0 xl:pl-2">
                   <span className={cellLabel}>Unit</span>
                   {r.kind === "inventory" ? (
-                    <p className="text-sm text-[#4B5563] lg:pt-3" title="Inventory materials use their Stock Unit">{r.unit}</p>
+                    <p className="text-sm text-[#4B5563] xl:pt-3" title="Inventory materials use their Stock Unit">{r.unit}</p>
                   ) : (
-                    <select name={n("unit")} value={r.unit} onChange={(e) => update(r.uid, { unit: e.target.value })} aria-label={`Unit for ${r.description || `line ${i + 1}`}`} className={ctrl}>
+                    <select name={n("unit")} value={r.unit} onChange={(e) => update(r.uid, { unit: e.target.value })} aria-label={`Unit for ${r.description || `line ${i + 1}`}`} className={`${ctrl} pr-1`}>
                       <option value="">Unit…</option>
                       {MANUAL_REQUIREMENT_UNITS.map((u) => (
                         <option key={u} value={u}>{u}</option>
@@ -350,7 +472,7 @@ export function JobCardMaterialsEditor({
 
                 <div className="min-w-0">
                   <span className={cellLabel}>In Stock</span>
-                  <p className="text-right text-sm text-[#4B5563] lg:pt-3">{r.kind === "inventory" && r.available !== null ? `${fmtQty(r.available)} ${r.unit}` : "—"}</p>
+                  <p className="text-sm tabular-nums text-[#4B5563] xl:pt-3 xl:text-right">{r.kind === "manual" ? <NotApplicable /> : r.available !== null ? `${fmtQty(r.available)} ${r.unit}` : "Not known"}</p>
                 </div>
 
                 <label className="min-w-0">
@@ -362,72 +484,88 @@ export function JobCardMaterialsEditor({
                       onChange={(e) => update(r.uid, { price: e.target.value })}
                       inputMode="decimal"
                       autoComplete="off"
-                      placeholder={known ? formatUnitCost(known.unitCost) : "—"}
+                      placeholder={shownForBlank !== null ? formatUnitCost(shownForBlank) : "Enter price"}
                       aria-invalid={parsedPrice.ok ? undefined : true}
                       aria-label={`Unit price for ${r.description || `line ${i + 1}`}`}
-                      className={`${ctrl} text-right ${known ? "placeholder:text-[#111827]" : ""} ${parsedPrice.ok ? "" : "border-red-400"}`}
+                      className={`${ctrl} text-right tabular-nums ${shownForBlank !== null ? "placeholder:text-[#111827]" : "placeholder:text-[#6B7280]"} ${parsedPrice.ok ? "" : "border-red-400"}`}
                     />
                   ) : (
                     <>
                       {/* Sent back unchanged: the prices of this list are posted together. */}
                       {canEditPrices ? <input type="hidden" name={n("price")} value={r.price} /> : null}
-                      <p data-readonly-price className="text-right text-sm tabular-nums text-[#111827] lg:pt-3">{showPrices && unitPrice !== null ? formatUnitCost(unitPrice) : <span className="text-[#6B7280]">—</span>}</p>
+                      <p data-readonly-price className="text-sm tabular-nums text-[#111827] xl:pt-3 xl:text-right">{!showPrices ? <span className="text-[#6B7280]" title="You do not have access to prices">Not shown</span> : unitPrice !== null || savedPrice !== null ? formatUnitCost((unitPrice ?? savedPrice)!) : <span className="text-[#6B7280]">Not entered</span>}</p>
                     </>
                   )}
                   {showPrices && known && r.price.trim() === "" ? <span className="mt-1 block text-right text-xs text-[#4B5563]">{knownCostLabel(known)}</span> : null}
                   {offeredDefault !== null && offeredDefault > 0 ? (
-                    <button type="button" onClick={() => update(r.uid, { price: priceText(offeredDefault) })} className="focus-ring mt-1 inline-flex min-h-11 items-center rounded text-left text-xs font-semibold text-[#ED1C24] hover:underline lg:min-h-0">
+                    <button type="button" onClick={() => update(r.uid, { price: priceText(offeredDefault) })} className="focus-ring mt-1 inline-flex min-h-11 items-center rounded text-left text-xs font-semibold text-[#ED1C24] hover:underline xl:min-h-0">
                       Use default {priceText(offeredDefault)}
                     </button>
                   ) : null}
                   {!parsedPrice.ok ? <span className="mt-1 block text-xs text-red-700">{parsedPrice.error.replace(/^Unit cost/, "Unit price")}</span> : null}
-                  {r.kind === "inventory" && r.actualIssuePrice !== null ? (
-                    <span className="mt-1 block text-xs text-[#6B7280]">Issue price {r.actualIssuePrice.toFixed(3)} is kept</span>
-                  ) : null}
-                  {r.kind === "manual" && r.confirmedPrice !== null ? (
-                    <span className="mt-1 block text-xs text-[#6B7280]">Manager&apos;s price {r.confirmedPrice.toFixed(3)} is kept</span>
+                  {savedPrice !== null ? (
+                    <span className="mt-1 block text-xs text-[#4B5563] xl:text-right">
+                      {priceBlank && !known ? `${savedName}, used at closure` : `${savedName} ${formatUnitCost(savedPrice)} is used at closure`}
+                    </span>
                   ) : null}
                 </label>
 
                 <div className="min-w-0">
                   <span className={cellLabel}>Total (KWD)</span>
-                  <p className="text-right text-sm font-semibold text-[#111827] lg:pt-3">{showPrices ? (lineTotal !== null ? lineTotal.toFixed(3) : "—") : "—"}</p>
+                  <p className="text-sm font-semibold tabular-nums text-[#111827] xl:pt-3 xl:text-right">
+                    {!showPrices ? (
+                      <span className="font-normal text-[#6B7280]" title="You do not have access to prices">Not shown</span>
+                    ) : estimate.kind === "priced" ? (
+                      estimate.total.toFixed(3)
+                    ) : (
+                      <span className="font-normal text-[#6B7280]">
+                        {estimate.kind === "bad_quantity" ? "Check quantity" : estimate.kind === "saved_elsewhere" ? "Not in estimate" : !parsedPrice.ok ? "Check price" : NOT_PRICED_YET}
+                      </span>
+                    )}
+                  </p>
+                  {/* Two prices on the row: say which one this amount uses. */}
+                  {savedPrice !== null && estimate.kind === "priced" ? (
+                    <span className="mt-1 block text-xs text-[#4B5563] xl:text-right">{priceBlank ? "At inventory cost" : "At Job Card price"}</span>
+                  ) : null}
                 </div>
 
-
-                <div className="col-span-2 lg:col-span-1">
+                <div className="col-span-2 xl:col-span-1">
                   {removeLocked ? (
                     <span className="flex min-h-11 items-center justify-center text-[#9CA3AF]" title={issuedLocked ? "Issued from stock — cannot be removed here" : openRequest?.help}>
                       <Lock className="h-4 w-4" aria-hidden="true" />
-                      <span className="ml-1 text-xs lg:sr-only">{issuedLocked ? "Issued — cannot be removed" : "Locked by the open request"}</span>
+                      <span className="ml-1 text-xs xl:sr-only">{issuedLocked ? "Issued — cannot be removed" : "Locked by the open request"}</span>
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={() => remove(r.uid)}
-                      className="focus-ring inline-flex h-11 w-full items-center justify-center gap-1 rounded-md text-sm font-semibold text-[#6B7280] hover:bg-red-50 hover:text-[#DC2626] lg:w-11"
-                      aria-label={`Remove ${r.description || `line ${i + 1}`}`}
-                      title="Remove this line"
+                      className="focus-ring inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-md border border-[#E5E7EB] text-sm font-semibold text-[#B91C1C] hover:border-red-200 hover:bg-red-50 xl:mx-auto xl:flex xl:w-11"
+                      aria-label={`Remove ${itemName}`}
+                      title={`Remove ${itemName}`}
                     >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                      <span className="lg:sr-only">Remove</span>
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      <span className="xl:sr-only">Remove</span>
                     </button>
                   )}
                 </div>
-                <label className="col-span-2 flex min-w-0 items-center gap-2 lg:col-span-7 lg:col-start-2">
-                  <span className="shrink-0 text-xs font-semibold text-[#4B5563]">Notes</span>
-                  <input
-                    name={n("notes")}
-                    value={r.notes}
-                    onChange={(e) => update(r.uid, { notes: e.target.value })}
-                    maxLength={MANUAL_NOTES_MAX}
-                    placeholder="Optional"
-                    aria-label={`Notes for ${r.description || `line ${i + 1}`}`}
-                    className={ctrl}
-                  />
-                </label>
+                <div id={`material-details-${r.uid}`} hidden={!detailsOpen} className={`${wide} min-w-0`}>
+                  <label className="block">
+                    <span className="mb-1 block text-xs font-semibold text-[#4B5563]">Notes (optional)</span>
+                    <input
+                      name={n("notes")}
+                      value={r.notes}
+                      onChange={(e) => update(r.uid, { notes: e.target.value })}
+                      maxLength={MANUAL_NOTES_MAX}
+                      placeholder="Add a note"
+                      aria-label={`Notes for ${itemName}`}
+                      aria-invalid={noteTooLong || undefined}
+                      className={`${ctrl} ${noteTooLong ? "border-red-400" : ""}`}
+                    />
+                  </label>
+                  {noteTooLong ? <p className="mt-1 text-xs text-red-700">Keep the note under {MANUAL_NOTES_MAX} characters.</p> : null}
+                </div>
                 {r.kind === "inventory" && r.materialKey && mayTypePrice && flags.canEditDefault && parsedPrice.ok && parsedPrice.value !== null && !samePrice(parsedPrice.value, r.defaultChoice.seen) ? (
-                  <div className="col-span-2 lg:col-span-7 lg:col-start-2">
+                  <div className={wide}>
                     <UseAsDefaultPrice
                       names={{ use: n("use_default"), seen: n("default_seen") }}
                       choice={r.defaultChoice}
@@ -439,12 +577,12 @@ export function JobCardMaterialsEditor({
                   </div>
                 ) : null}
                 {r.kind === "inventory" && r.available !== null && qty - r.issued > r.available + 1e-9 ? (
-                  <p role="status" className="col-span-2 text-xs font-semibold text-amber-800 lg:col-span-7 lg:col-start-2">
-                    Not enough in stock: {fmtQty(Math.max(r.available, 0))} {r.unit} available, {fmtQty(qty - r.issued)} {r.unit} needed. The line can be saved, but nothing is ordered by saving.
+                  <p role="status" className={`${wide} text-xs font-semibold text-amber-800`}>
+                    Not enough in stock: {fmtQty(Math.max(r.available, 0))} {r.unit} available, {fmtQty(qty - r.issued)} {r.unit} needed. The line can be saved, but nothing is ordered by saving.{!openRequest && canRequestMaterials ? " To order it, use Request Materials for This Job after saving." : null}
                   </p>
                 ) : null}
                 {issuedLocked ? (
-                  <p className="col-span-2 text-xs text-[#6B7280] lg:col-span-7 lg:col-start-2">
+                  <p className={`${wide} text-xs text-[#4B5563]`}>
                     Already issued from stock: the quantity can be raised but not lowered below {fmtQty(r.issued)} {r.unit}, and the line cannot be removed. To return or replace issued material, use Inventory Control.
                   </p>
                 ) : null}
@@ -454,81 +592,17 @@ export function JobCardMaterialsEditor({
         </ol>
       </div>
 
-      {showPrices ? (
-        <p className="text-sm text-[#111827]">
-          Estimated Material Cost: <strong>{kwd(totals.sum)}</strong>
-          {totals.missing > 0 ? <span className="text-[#6B7280]"> — {totals.missing} line{totals.missing === 1 ? " has" : "s have"} no price yet (blank means not known).</span> : null}
+      <div className="flex flex-col gap-2 text-sm sm:flex-row sm:flex-wrap sm:items-baseline sm:justify-between sm:gap-x-6">
+        <p className="text-[#4B5563]">
+          Save Changes updates the Job Card. To issue or receive stock, use Process Materials.{" "}
+          <Link href={`${detailHref}?tab=materials`} className="font-semibold text-[#111827] underline">Open the Job Card</Link>
         </p>
-      ) : null}
-
-      {/* Always shown: a locked list says why instead of hiding the button. */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-start">
-        <button
-          type="button"
-          onClick={() => {
-            setPickNote(null);
-            setPicking(true);
-          }}
-          disabled={listLocked || inventory.length >= MAX_INVENTORY_EDIT_ROWS}
-          aria-describedby="add-inventory-help"
-          className="focus-ring inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md bg-[#ED1C24] px-4 text-sm font-bold text-white hover:bg-[#c8181e] disabled:cursor-not-allowed disabled:bg-[#D1D5DB] disabled:text-[#4B5563]"
-        >
-          <Search className="h-4 w-4" aria-hidden="true" /> Add from Inventory
-        </button>
-        {manual.length < MAX_MANUAL_ROWS ? (
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => addManual("PCS")} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50">
-              <Plus className="h-4 w-4" aria-hidden="true" /> Add Manual Material
-            </button>
-            <button type="button" onClick={() => addManual("SERVICE")} className="focus-ring inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#D1D5DB] bg-white px-3 text-sm font-bold text-[#111827] hover:bg-gray-50">
-              <Plus className="h-4 w-4" aria-hidden="true" /> Add Outside Service
-            </button>
-          </div>
-        ) : (
-          <p className="text-sm text-[#6B7280]">Up to {MAX_MANUAL_ROWS} manual materials / outside services.</p>
-        )}
-      </div>
-      <p id="add-inventory-help" className="text-sm text-[#4B5563]" aria-live="polite">
-        {pickNote
-          ?? (listLocked
-            ? openRequest.help
-            : inventory.length >= MAX_INVENTORY_EDIT_ROWS
-              ? `Up to ${MAX_INVENTORY_EDIT_ROWS} Inventory materials.`
-              : "Material kept in the store: use Add from Inventory. Manual Material is only for items that are not in Inventory.")}
-      </p>
-      {picking
-        ? createPortal(
-            <InventoryPickerModal
-              loadPage={browseInventoryForJobCardAction}
-              onClose={closePicker}
-              onSelect={(m) => {
-                setPicking(false);
-                if (onCardKeys.has(m.key) || onCardNames.has(`${m.display_name.toLowerCase()}|${m.unit.toLowerCase()}`)) {
-                  setPickNote(`${m.display_name} (${m.unit}) is already on this Job Card. Change its quantity instead.`);
-                  return;
-                }
-                addInventory(m);
-                setPickNote(`${m.display_name} was added. Enter the quantity used in ${m.unit}, then Save Changes.`);
-              }}
-            />,
-            document.body
-          )
-        : null}
-      <div className="rounded-md bg-[#F9FAFB] px-3 py-2 text-sm text-[#4B5563]">
-        <p className="font-semibold text-[#111827]">What happens after Save Changes</p>
-        <ul className="mt-1 list-disc space-y-0.5 pl-5">
-          <li>The materials are added to this Job Card only. No stock moves and the Job Card is not sent for closure.</li>
-          <li>
-            {openRequest?.returned
-              ? "The returned request is corrected with these materials and goes to the Manager for approval."
-              : "No new Materials Request is made."}
-          </li>
-          <li>
-            Material in stock: issue it with Process Materials on Daily Activity or{" "}
-            <Link href={`${detailHref}?tab=materials`} className="font-semibold underline">the Job Card</Link>.
-          </li>
-          {!openRequest && canRequestMaterials ? <li>Not enough in stock: after saving, use Request Materials for This Job. The Manager approves it.</li> : null}
-        </ul>
+        {cost ? (
+          <p className="tabular-nums text-[#111827] sm:ml-auto sm:text-right">
+            {cost.label}: <strong>{cost.value}</strong>
+            {cost.notes.map((note) => ` · ${note}`).join("")}
+          </p>
+        ) : null}
       </div>
     </div>
   );
