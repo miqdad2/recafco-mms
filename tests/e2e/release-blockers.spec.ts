@@ -33,8 +33,8 @@ async function loseNextAnswer(page: Page) {
   await page.route(ACTION, async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
     await route.fetch();
-    await page.unroute(ACTION);
     await route.abort("connectionreset");
+    await page.unroute(ACTION);
   });
 }
 

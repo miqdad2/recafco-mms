@@ -10,6 +10,8 @@
 
 Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-28 on `1a16ff4` with all seven migrations, upgraded from the `0618d53` database; both patches were updated for this release). Tested again on 2026-12-30 with release `19e78e3`: the printed figures of 21 closed Job Cards were the same on the release and both builds, and stayed the same after work was saved on build 2 and the release was started again.
 
+Tested on 2026-12-30 with the release blocker fixes (`bec7faf`), on a database copy with 78 migrations: the printed figures of 40 closed Job Cards (417 figures) were the same on the release, on build 1, on plain `9783356` and on the release again. Build 1 refuses cost corrections and keeps the three fixes (Add & Issue for unlisted materials, no stock on finished Job Cards, one record per form) and the shortage approval. Plain `9783356` starts and works on the same data, but it has none of the three fixes. While it runs, tell staff not to submit a stock form twice, not to issue a material that is not on the Job Card, and not to use a finished Job Card.
+
 ## Prepare before the release
 
 Prepare builds 1 and 2, each in its own folder with its own `.env`:

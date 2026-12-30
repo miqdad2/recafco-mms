@@ -12,6 +12,7 @@ Update this file after every meaningful implementation or database-state change.
 - **Lock order:** submission, Job Card, request, price permission, material.
 - **Tests:** `tests/integration/release-blockers.integration.test.ts`, `tests/e2e/release-blockers.spec.ts`. Disposable `recafco_relblock_*_test` databases.
 - **Production check:** `scripts/release/combined-pricing/preflight-readonly.ps1` reports PM2 (running and saved), version, database and migration history, and stops on a mismatch. `known-versions.txt` is made by `make-known-versions.mjs`.
+- **Rehearsed on database copies:** rollback (corrected build, corrections-off, plain 9783356, corrected build again) with the figures of 40 closed Job Cards identical; restore of a database with its uploads, attachments open; the production check passes on a matching setup and stops on another saved PM2 folder or database. Details: `scripts/release/combined-pricing/ROLLBACK.md`.
 
 ## Release candidate (2026-12-30, branch `release/mms-candidate-20261230`; 78 migrations, none added; local only, not pushed or deployed)
 
