@@ -29,7 +29,8 @@ Local branch only. Not pushed, not deployed, no production data changed.
 | Typecheck, lint, database connection check, production build | Clean |
 | Server tests, 43 files | All pass, 2 skipped (they need outside workbooks). Three groups first failed on missing test data, the wrong database or a slow computer, and passed when rerun |
 | Super Admin walkthrough and the REFLECTING LIGHT case | 8 of 8 |
-| Other browser suites | All pass except 3 upload tests that need their own runner and were not run |
+| Other browser suites | Every test that was run passes on the final build or, for inventory import, units, editing and request rows, on 6513cdc. 3 upload tests need their own runner and were not run |
+| Occasional test failure | `receive-delivery-once`, "a page kept from before the receipt": failed once in 5 runs because the test could not read the request it was watching. The screen refused the old form and stock had one receipt. Passed 3 of 3 afterwards |
 
 The full server tests ran on 6513cdc. The merge after it changed only the Materials tab screen, its wording and tests, so only the inventory and shortage server tests were repeated (43 of 43).
 
