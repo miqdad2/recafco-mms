@@ -78,6 +78,8 @@ export function ReportPrintShell({
             padding: 0 !important;
             max-width: 100% !important;
           }
+          /* The page layout keeps room for the phone menu below; in print that can add an empty page. */
+          div:has(.print-sheet) { padding-bottom: 0 !important; min-height: 0 !important; }
           .print-signatures { break-inside: avoid; page-break-inside: avoid; }
           .print-closing { break-inside: avoid; break-before: avoid; }
           .avoid-break { page-break-inside: avoid; break-inside: avoid; }
@@ -146,7 +148,7 @@ export function ReportPrintShell({
 
         {/* Footer (Task 1/11): Prepared by / Checked by / Maintenance
             Manager signature boxes, plus the exact required footer note. */}
-        <section className="print-signatures mt-6 avoid-break">
+        <section className={`print-signatures ${closing ? "mt-3" : "mt-6"} avoid-break`}>
           <h3 className="border-b border-[#E5E7EB] pb-1 text-[10px] font-black uppercase tracking-wide">Signatures</h3>
           <div className="signature-grid mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
             <SignatureBox label="Prepared By" />
@@ -155,7 +157,7 @@ export function ReportPrintShell({
           </div>
         </section>
 
-        <p className="mt-4 border-t border-[#E5E7EB] pt-2 text-center text-[8.5px] text-[#9CA3AF]">
+        <p className={`${closing ? "mt-2" : "mt-4"} border-t border-[#E5E7EB] pt-2 text-center text-[8.5px] text-[#9CA3AF]`}>
           Generated from RECAFCO Maintenance Management System
         </p>
         </div>

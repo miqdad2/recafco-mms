@@ -199,7 +199,7 @@ export default async function AssetRepairHistoryPrintPage({
             <h3 className="print-table-heading border-b border-[#E5E7EB] pb-1 text-[10px] font-black uppercase tracking-wide text-[#B45309]">
               Incomplete Charges ({checked.length})
             </h3>
-            <p className="mt-1 text-[10px]">The totals above may not be the full cost until these Job Cards are checked.</p>
+            <p className="print-table-heading mt-1 text-[10px]">The totals above may not be the full cost until these Job Cards are checked.</p>
             <table className="print-table mt-1.5 w-full border-collapse text-left text-[9.5px] [&_:is(td,th)]:[overflow-wrap:break-word]!">
               <thead>
                 <tr>
