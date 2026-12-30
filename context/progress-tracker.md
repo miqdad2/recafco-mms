@@ -2,6 +2,17 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Correct Inventory for the Super Admin (2026-12-29, branch `feature/inventory-correction` from 9783356, no migration, uncommitted, not pushed or deployed)
+- **Where:** `/store/offline-inventory/correct?material=<key>`, opened by Correct Inventory in Material Details (beside a stock or unit warning and beside Delete) and in the Delete dialog, where "Blocked" is now "Correct first" with advice. Super Admin only, no Manager approval, no other role widened.
+- **Undo Mistaken Receipt:** soft delete, allowed after issues when the other stock still covers them. A request's received quantity drops only when it counted the receipt.
+- **Correct Unit / Combine Duplicate Materials:** existing rows move in place; the quantities' meaning must be chosen (already in the new unit, or a factor). Combine needs a same-item confirmation and keeps the record with the Item Code.
+- **Correct Opening Stock:** changes the one record; 0 reverses it. A cost change also writes `inventory_unit_cost_corrections`.
+- **Saving:** the check runs the real transaction and rolls it back; a save needs the token of the figures shown, a reason, and a tick for listed differences. A change to a closed Job Card's material cost is refused.
+- **History:** `audit_logs` action `offline_inventory.corrected`, row id = form submission id (one save per form), with before / after and every original row. The audit table has no database protection against edits; a dedicated append-only table would need a migration.
+- **Limits:** parts-catalogue materials: undo receipt and opening stock only. A wrong issue is not corrected here.
+- **Tests (disposable databases):** new integration suite 23/23 including the 30 received / 15 issued case, rules 6/6, unit 481/481, all existing integration suites (two needed their own test data / database), browser walkthrough of the case on desktop and phone width.
+- **Known, existing:** Delete Material cannot find a material whose name contains a backslash (`material-master.ts` compares names without escaping).
+
 ## Shortage on an open Job Card needs approval (2026-12-30, branch feature/shortage-approval on 36a0f94; no migration, no permission change; not pushed or deployed)
 
 - **Fault (confirmed on the combined build):** with 1 PCS in stock and 4 needed, Process Materials recorded RECEIVED 3 and ISSUED 4 with no approved request and no delivery, from the screen and from the server action. An unapproved request was even marked Issued.

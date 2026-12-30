@@ -200,6 +200,10 @@ Two mechanisms coexist:
 
 Do not replace either system without an explicit architecture decision.
 
+## Inventory Corrections
+
+`lib/backend/store/inventory-corrections.ts` (rules `lib/store/inventory-correction-rules.ts`) is the only way to undo a receipt, change the unit of existing stock, correct opening stock or combine materials. Super Admin only, role re-read in the transaction. Never fix stock with a fake issue, a negative receipt or an untraced delete. An undone receipt keeps its row (`deleted_at`). Originals are in `audit_logs` (`offline_inventory.corrected`, id = submission id). A closed Job Card's material cost must not change. No migration.
+
 ## Inventory Check
 
 - Route: `/store/inventory-check`

@@ -331,11 +331,11 @@ type MaterialIdentity = { part_id: string | null; manual_material_name: string |
  * closure record has no reliable closure time: its stock fallback is unknown.
  * Fixed number of queries whatever the number of Job Cards.
  */
-export async function getStockPriceMapsForWorkOrders(identitiesByWorkOrder: Map<string, MaterialIdentity[]>): Promise<Map<string, Map<string, number | null>>> {
+export async function getStockPriceMapsForWorkOrders(identitiesByWorkOrder: Map<string, MaterialIdentity[]>, db: typeof prisma | BackendTransaction = prisma): Promise<Map<string, Map<string, number | null>>> {
   const result = new Map<string, Map<string, number | null>>();
   const ids = [...identitiesByWorkOrder.keys()].filter((id) => (identitiesByWorkOrder.get(id) ?? []).length > 0);
   if (ids.length === 0) return result;
-  const closed = await prisma.work_orders.findMany({
+  const closed = await db.work_orders.findMany({
     where: { id: { in: ids }, status: "Closed" },
     select: { id: true, approvals: { where: { status: "Closed" }, orderBy: { decided_at: "desc" }, take: 1, select: { decided_at: true } } },
   });
@@ -349,14 +349,15 @@ export async function getStockPriceMapsForWorkOrders(identitiesByWorkOrder: Map<
     }
   }
   const openIds = ids.filter((id) => !closedAt.has(id));
-  const latest = openIds.length > 0 ? await getLastUnitCostsForIdentities([...all.values()]) : new Map<string, number | null>();
+  const latest = openIds.length > 0 ? await getLastUnitCostsForIdentities([...all.values()], db) : new Map<string, number | null>();
   const cutoffs = [...closedAt.values()].filter((d): d is Date => d !== null);
   const history =
     cutoffs.length > 0
       ? await getPricedStockHistoryForIdentities(
           [...closedIdentities.values()],
           new Date(Math.min(...cutoffs.map((d) => d.getTime()))),
-          new Date(Math.max(...cutoffs.map((d) => d.getTime())))
+          new Date(Math.max(...cutoffs.map((d) => d.getTime()))),
+          db
         )
       : [];
   for (const id of ids) {

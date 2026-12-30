@@ -329,7 +329,7 @@ describe("Material Master import, Item Code and Super Admin removal (disposable 
     const base = { movement_date: new Date(), part_id: null, manual_material_name: target.manual_material_name, unit: target.unit, category: "Other", created_by: admin.userId };
     await prisma.offline_inventory_movements.create({ data: { ...base, movement_type: "RECEIVED", quantity: 2 } });
     await prisma.offline_inventory_movements.create({ data: { ...base, movement_type: "ISSUED", quantity: 2 } });
-    const [r] = await svc.executeMaterialRemoval(admin, [{ key: target.key, expectedOutcome: "archive" }], null);
+    const [r] = await svc.executeMaterialRemoval(admin, [{ key: target.key, expectedOutcome: "archive" }], "Test removal");
     assert.equal(r.status, "archived");
     await prisma.offline_inventory_movements.create({ data: { ...base, movement_type: "RECEIVED", quantity: 3 } });
     const after = await data.getOfflineInventoryBalance();
@@ -347,7 +347,7 @@ describe("Material Master import, Item Code and Super Admin removal (disposable 
     const base = { movement_date: new Date(), part_id: null, manual_material_name: target.manual_material_name, unit: target.unit, category: "Other", created_by: admin.userId };
     await prisma.offline_inventory_movements.create({ data: { ...base, movement_type: "RECEIVED", quantity: 1 } });
     await prisma.offline_inventory_movements.create({ data: { ...base, movement_type: "ISSUED", quantity: 1 } });
-    const [r] = await svc.executeMaterialRemoval(admin, [{ key: target.key, expectedOutcome: "delete" }], null);
+    const [r] = await svc.executeMaterialRemoval(admin, [{ key: target.key, expectedOutcome: "delete" }], "Test removal");
     assert.equal(r.status, "changed");
     assert.ok((await data.getOfflineInventoryBalance()).balanceItems.some((b) => b.key === target.key));
   });
@@ -356,7 +356,7 @@ describe("Material Master import, Item Code and Super Admin removal (disposable 
     const { balanceItems } = await data.getOfflineInventoryBalance();
     const target = balanceItems.find((b) => b.item_code === "ITST0013")!;
     const req = [{ key: target.key, expectedOutcome: "delete" as const }];
-    const [a, b] = await Promise.all([svc.executeMaterialRemoval(admin, req, null), svc.executeMaterialRemoval(admin, req, null)]);
+    const [a, b] = await Promise.all([svc.executeMaterialRemoval(admin, req, "Test removal"), svc.executeMaterialRemoval(admin, req, "Test removal")]);
     const statuses = [a[0].status, b[0].status].sort();
     assert.deepEqual(statuses, ["deleted", "not_found"]);
   });
@@ -364,7 +364,7 @@ describe("Material Master import, Item Code and Super Admin removal (disposable 
   it("33. a non-Super-Admin cannot preview or execute removal; batch size is bounded", async () => {
     const { balanceItems } = await data.getOfflineInventoryBalance();
     await assert.rejects(svc.previewMaterialRemoval(dataEntry, [balanceItems[0].key]), /System Administrator/);
-    await assert.rejects(svc.executeMaterialRemoval(dataEntry, [{ key: balanceItems[0].key, expectedOutcome: "delete" }], null), /System Administrator/);
+    await assert.rejects(svc.executeMaterialRemoval(dataEntry, [{ key: balanceItems[0].key, expectedOutcome: "delete" }], "Test removal"), /System Administrator/);
     const tooMany = Array.from({ length: 101 }, (_, i) => `manual:x${i}|pcs`);
     await assert.rejects(svc.previewMaterialRemoval(admin, tooMany), /at most 100/);
   });

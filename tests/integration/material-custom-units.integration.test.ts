@@ -163,7 +163,7 @@ describe("Custom units in the Material Master import (disposable DB)", () => {
     assert.ok(item);
     const [p] = await svc.previewMaterialRemoval(admin, [item.key]);
     assert.equal(p.outcome, "delete");
-    const [r] = await svc.executeMaterialRemoval(admin, [{ key: item.key, expectedOutcome: "delete" }], null);
+    const [r] = await svc.executeMaterialRemoval(admin, [{ key: item.key, expectedOutcome: "delete" }], "Test removal");
     assert.equal(r.status, "deleted");
   });
 

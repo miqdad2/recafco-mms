@@ -5,8 +5,8 @@
 // its registration out of Inventory Control — stock and history are never
 // erased:
 //   - blocked: any non-zero balance (stock, or a negative balance that needs
-//     review). Stock must first leave through an existing authorized process;
-//     removal never writes a hidden adjustment.
+//     review). The mistake is corrected first (Correct Inventory); removal
+//     never writes a hidden adjustment.
 //   - archive: zero balance, but it has movement history or is referenced by
 //     a Job Card / Materials Request. Hidden from Inventory Control and new
 //     selections; every movement and reference stays; restorable.
@@ -55,13 +55,17 @@ export function assessMaterialRemoval(facts: MaterialRemovalFacts): MaterialRemo
   if (!Number.isFinite(facts.balance) || facts.balance !== 0) {
     const balanceReason =
       facts.balance < 0
-        ? "Negative balance — review the issue/receive history first"
-        : "Has stock — issue or adjust the stock through the normal process before removing";
+        ? "Negative balance — a Super Admin must correct the records first (Correct Inventory)"
+        : "Has stock — a Super Admin must correct the records first (Correct Inventory). Do not enter an issue only to empty it";
     return { outcome: "blocked", reasons: [balanceReason, ...reasons] };
   }
   if (reasons.length > 0) return { outcome: "archive", reasons };
   return { outcome: "delete", reasons: ["Unused, zero stock, no references"] };
 }
+
+/** Delete and Archive always need a reason (dialog and server). */
+export const REMOVAL_REASON_REQUIRED = "Write why this material is being deleted or archived (at least 3 characters).";
+export const isRemovalReason = (reason: string | null | undefined): boolean => (reason ?? "").trim().length >= 3;
 
 export const MAX_MATERIAL_REMOVAL_BATCH = 100;
 

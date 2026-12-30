@@ -64,6 +64,8 @@ import {
 import {
   MAX_MATERIAL_REMOVAL_BATCH,
   assessMaterialRemoval,
+  isRemovalReason,
+  REMOVAL_REASON_REQUIRED,
   type MaterialRemovalFacts,
   type MaterialRemovalOutcome,
 } from "@/lib/store/material-removal-policy";
@@ -1095,7 +1097,8 @@ export async function executeMaterialRemoval(
       expectedByKey.set(r.key.trim(), r.expectedOutcome);
     }
   }
-  const archiveReason = reason?.trim().slice(0, 500) || null;
+  if (!isRemovalReason(reason)) throw new AppError(REMOVAL_REASON_REQUIRED, { code: "VALIDATION_ERROR" });
+  const archiveReason = reason!.trim().slice(0, 500);
 
   const results: MaterialRemovalResult[] = [];
   for (const key of keys) {
@@ -1110,7 +1113,7 @@ export async function executeMaterialRemoval(
         results.push({ key, display_name: key, status: "not_found", message: "Material not found." });
         continue;
       }
-      const result = await withBackendTransaction(context.userId, async (tx): Promise<MaterialRemovalResult & { audit?: Json }> => {
+      const result = await withBackendTransaction(context.userId, async (tx): Promise<MaterialRemovalResult> => {
         await lockMaterial(tx, buildBalanceKey(parsed));
         const c = await collectMaterial(tx, key);
         if (!c) return { key, display_name: key, status: "not_found", message: "Already removed or not found." };
@@ -1131,6 +1134,9 @@ export async function executeMaterialRemoval(
           reasons: assessment.reasons,
           reason: archiveReason,
         };
+        // Saved with the change itself: never a removal without its record.
+        const record = (action: string, verb: string, metadata: Json) =>
+          tx.audit_logs.create({ data: { actor_id: context.userId, action, entity_type: "inventory_material", entity_id: null, summary: `${verb} material ${c.displayName}`, metadata: metadata as Prisma.InputJsonValue } });
         if (assessment.outcome === "delete") {
           const now = new Date();
           // Registration rows are soft-deleted (deleted_at), never removed.
@@ -1139,7 +1145,8 @@ export async function executeMaterialRemoval(
             data: { deleted_at: now, updated_at: now },
           });
           if (c.settings) await tx.inventory_material_settings.delete({ where: { id: c.settings.id } });
-          return { ...base, status: "deleted", message: "Deleted from Inventory Control.", audit: { ...audit, registrationMovementIds: c.registrationIds } };
+          await record("offline_inventory.material_deleted", "Deleted", { ...audit, registrationMovementIds: c.registrationIds });
+          return { ...base, status: "deleted", message: "Deleted from Inventory Control." };
         }
 
         if (c.settings) {
@@ -1160,21 +1167,11 @@ export async function executeMaterialRemoval(
             },
           });
         }
-        return { ...base, status: "archived", message: "Archived — history kept; restore from Archived Materials.", audit };
+        await record("offline_inventory.material_archived", "Archived", audit);
+        return { ...base, status: "archived", message: "Archived — history kept; restore from Archived Materials." };
       });
 
-      const { audit, ...publicResult } = result;
-      if (audit) {
-        await writeAuditLog({
-          actorId: context.userId,
-          action: publicResult.status === "deleted" ? "offline_inventory.material_deleted" : "offline_inventory.material_archived",
-          entityType: "inventory_material",
-          entityId: null,
-          summary: `${publicResult.status === "deleted" ? "Deleted" : "Archived"} material ${publicResult.display_name}`,
-          metadata: audit,
-        });
-      }
-      results.push(publicResult);
+      results.push(result);
     } catch {
       results.push({ key, display_name: key, status: "failed", message: "Could not be processed — nothing was changed for this material." });
     }

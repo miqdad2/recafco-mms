@@ -100,6 +100,7 @@ test.describe("Inventory Control — Super Admin material master", () => {
     await expect(dialog.getByText("Permanently delete").first()).toBeVisible();
     const confirm = dialog.getByRole("button", { name: /Confirm: Delete 1/ });
     await expect(confirm).toBeDisabled();
+    await dialog.getByLabel(/Reason \(required/).fill("E2E test material");
     await dialog.getByRole("checkbox").check();
     await confirm.click();
     await expect(page.getByRole("dialog", { name: "Delete Result" }).getByText("Deleted", { exact: true })).toBeVisible();
@@ -121,7 +122,7 @@ test.describe("Inventory Control — Super Admin material master", () => {
     await page.getByRole("button", { name: "Delete Selected" }).click();
     const bulk = page.getByRole("dialog", { name: /Delete Selected Materials/ });
     await expect(bulk.getByText("Selected", { exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(bulk.getByText("Blocked", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+    await expect(bulk.getByText("Correct first", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
     // Cancel: nothing is removed just because rows were ticked.
     await bulk.getByRole("button", { name: "Cancel" }).click();
     await page.getByRole("button", { name: "Clear selection" }).click();

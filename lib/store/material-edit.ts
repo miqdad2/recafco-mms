@@ -133,7 +133,7 @@ export type MaterialIdentityFacts = {
 export function identityLockReason(facts: MaterialIdentityFacts): string | null {
   if (facts.isCatalogPart) return "This material comes from the parts catalog, so its name and unit cannot be changed here.";
   if (facts.balance !== 0 || facts.stockMovementCount > 0 || facts.linkedMovementCount > 0) {
-    return "This material has stock movements, so its name and unit are locked to keep its history and balance correct.";
+    return "This material has stock movements, so its name and unit are locked to keep its history and balance correct. A wrong unit is corrected by a Super Admin with Correct Inventory.";
   }
   if (facts.referenceCount > 0) {
     return "This material is used on a Job Card or Materials Request, so its name and unit are locked to keep those records correct.";

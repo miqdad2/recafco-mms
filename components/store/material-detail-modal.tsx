@@ -3,7 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertTriangle, Loader2, Pencil, Trash2, X } from "lucide-react";
+import { AlertTriangle, Loader2, Pencil, Trash2, Wrench, X } from "lucide-react";
 
 import { setMaterialItemCodeAction } from "@/app/actions/material-master";
 
@@ -147,6 +147,19 @@ function ItemCodeEditor({ item }: { item: BalanceItem }) {
       </div>
       {error && <p role="alert" className="mt-1 text-xs font-semibold text-[#B91C1C]">{error}</p>}
     </div>
+  );
+}
+
+// Super Admin: opens the correction page for this material.
+function CorrectInventoryLink({ item, className = "" }: { item: BalanceItem; className?: string }) {
+  return (
+    <Link
+      href={`/store/offline-inventory/correct?material=${encodeURIComponent(item.key)}`}
+      className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-5 text-sm font-bold text-[#111827] hover:bg-gray-50 ${className}`}
+    >
+      <Wrench className="h-4 w-4" aria-hidden />
+      Correct Inventory
+    </Link>
   );
 }
 
@@ -360,6 +373,9 @@ export function MaterialDetailModal({
                     This material name appears under more than one unit in Inventory Control. Please review for a possible data-entry mismatch.
                   </p>
                 )}
+                {isSuperAdmin && (item.stock_status === "negative" || item.stock_status === "review_required" || item.unit_issue !== null) && (
+                  <CorrectInventoryLink item={item} className="mt-3 w-full sm:w-auto" />
+                )}
               </section>
             </div>
 
@@ -507,6 +523,7 @@ export function MaterialDetailModal({
                     Edit Material
                   </button>
                 )}
+                {isSuperAdmin && <CorrectInventoryLink item={item} />}
                 {onRequestDelete && (
                   <button
                     type="button"

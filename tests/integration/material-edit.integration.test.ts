@@ -253,7 +253,7 @@ describe("Edit Material (disposable DB)", () => {
     const b = (await item(code("E")))!;
     await addMovement(b, "RECEIVED", 1);
     await addMovement(b, "ISSUED", 1);
-    const [r] = await svc.executeMaterialRemoval(admin, [{ key: b.key, expectedOutcome: "archive" }], null);
+    const [r] = await svc.executeMaterialRemoval(admin, [{ key: b.key, expectedOutcome: "archive" }], "Test removal");
     assert.equal(r.status, "archived");
     await assert.rejects(svc.getMaterialForEdit(admin, b.key), /archived/);
     const { archivedItems } = await data.getOfflineInventoryBalance();

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, Archive, Ban, Loader2, Trash2, X } from "lucide-react";
 
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -8,6 +9,8 @@ import {
   executeMaterialRemovalAction,
   previewMaterialRemovalAction,
 } from "@/app/actions/material-master";
+import { balanceCorrectionAdvice } from "@/lib/store/inventory-correction-rules";
+import { isRemovalReason, REMOVAL_REASON_REQUIRED } from "@/lib/store/material-removal-policy";
 import type {
   MaterialRemovalPreview,
   MaterialRemovalResult,
@@ -30,7 +33,7 @@ const outcomeTone = {
 const outcomeLabel = {
   delete: "Permanently delete",
   archive: "Archive (keeps history)",
-  blocked: "Blocked",
+  blocked: "Correct first",
   already_archived: "Already archived",
   not_found: "Not found",
 } as const;
@@ -108,6 +111,7 @@ export function MaterialRemovalDialog({
 
   async function run() {
     if (runningRef.current || actionable.length === 0 || !acknowledged) return;
+    if (!isRemovalReason(reason)) return setError(REMOVAL_REASON_REQUIRED);
     runningRef.current = true;
     setRunning(true);
     setError(null);
@@ -216,7 +220,7 @@ export function MaterialRemovalDialog({
                   </div>
                   <div className="rounded-md border border-[#E5E7EB] bg-[#F9FAFB] px-3 py-2">
                     <p className="flex items-center gap-1 text-xl font-black text-[#4B5563]"><Ban className="h-4 w-4" aria-hidden />{counts.blocked}</p>
-                    <p className="text-[11px] font-bold uppercase text-[#4B5563]">Blocked</p>
+                    <p className="text-[11px] font-bold uppercase text-[#4B5563]">Correct first</p>
                   </div>
                 </div>
 
@@ -243,9 +247,21 @@ export function MaterialRemovalDialog({
                               {p.stock_value !== null ? p.stock_value.toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : "—"}
                             </td>
                           )}
-                          <td className="min-w-[180px] px-2.5 py-1.5 text-xs text-[#4B5563]">{p.reasons.join("; ")}</td>
+                          <td className="min-w-[180px] px-2.5 py-1.5 text-xs text-[#4B5563]">
+                            {p.outcome === "blocked" ? (
+                              <>
+                                <span className="block font-semibold text-[#111827]">{balanceCorrectionAdvice(p.balance, p.unit)}</span>
+                                {p.reasons.length > 1 && <span className="mt-1 block">{p.reasons.slice(1).join("; ")}</span>}
+                              </>
+                            ) : p.reasons.join("; ")}
+                          </td>
                           <td className="whitespace-nowrap px-2.5 py-1.5">
                             <StatusBadge label={outcomeLabel[p.outcome]} tone={outcomeTone[p.outcome]} />
+                            {p.outcome === "blocked" && (
+                              <Link href={`/store/offline-inventory/correct?material=${encodeURIComponent(p.key)}`} className="mt-1 flex min-h-[44px] items-center text-sm font-bold text-[#ED1C24] hover:underline">
+                                Correct Inventory
+                              </Link>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -256,18 +272,20 @@ export function MaterialRemovalDialog({
                 <ul className="space-y-1 text-xs text-[#4B5563]">
                   <li><strong className="text-[#111827]">Permanently delete</strong> — unused, zero stock, no references. Removed from Inventory Control; an audit record keeps its identity.</li>
                   <li><strong className="text-[#111827]">Archive</strong> — zero stock but has history or references. Hidden from Inventory Control and new material selections; every movement and reference stays. Restore from Archived Materials.</li>
-                  <li><strong className="text-[#111827]">Blocked</strong> — has stock (or a negative balance). Stock is never erased here: issue or adjust it through the normal process first.</li>
+                  <li><strong className="text-[#111827]">Correct first</strong> — the balance is not zero. Use Correct Inventory to fix the mistake, then archive. Stock is never erased here.</li>
                 </ul>
 
                 {actionable.length > 0 ? (
                   <>
                     <div>
-                      <label htmlFor="removal-reason" className="mb-1 block text-xs font-bold text-[#4B5563]">Reason (optional, saved with the archive and audit record)</label>
+                      <label htmlFor="removal-reason" className="mb-1 block text-xs font-bold text-[#4B5563]">Reason (required, saved in the audit record)</label>
                       <textarea
                         id="removal-reason"
                         value={reason}
                         onChange={(e) => setReason(e.target.value)}
                         maxLength={500}
+                        required
+                        aria-required="true"
                         rows={2}
                         className="w-full rounded-md border border-[#E5E7EB] px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-[#ED1C24]"
                       />
@@ -280,7 +298,7 @@ export function MaterialRemovalDialog({
                         className="mt-1 h-4 w-4 accent-[#ED1C24]"
                       />
                       I have reviewed the outcome for each material above. Delete {counts.delete} and archive {counts.archive}
-                      {counts.blocked > 0 ? `; ${counts.blocked} blocked will not be changed.` : "."}
+                      {counts.blocked > 0 ? `; ${counts.blocked} to correct first will not be changed.` : "."}
                     </label>
                   </>
                 ) : (
