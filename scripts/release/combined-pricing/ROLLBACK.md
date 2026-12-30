@@ -8,7 +8,7 @@
 
 **Not suitable for routine recovery:** plain `0618d53` (or `cf457ef`), and the SQL rollback. The plain builds do not read the correction history: once a unit cost has been corrected, closed Job Card totals change.
 
-Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-28 on `1a16ff4` with all seven migrations, upgraded from the `0618d53` database; both patches were updated for this release).
+Builds 1 and 2 change no data and need no script, before or after. In tests on disposable databases, closed totals, Issued Value, Received Value, stock values, stock quantities and correction history were identical to the release, including corrections saved without a reason (last tested 2026-12-28 on `1a16ff4` with all seven migrations, upgraded from the `0618d53` database; both patches were updated for this release). Tested again on 2026-12-30 with release `19e78e3`: the printed figures of 21 closed Job Cards were the same on the release and both builds, and stayed the same after work was saved on build 2 and the release was started again.
 
 ## Prepare before the release
 
@@ -58,6 +58,7 @@ Do not tell staff that nothing was saved unless the current cost and history con
 - **The once-per-material check for typed opening stock.** Only a Super Admin can add opening stock here too (typed, Excel import and Needs Verification), but this version does not stop them from adding it twice for the same material.
 - **Correct Inventory.** Corrections already made stay in effect. A blocked Delete says again to issue the stock first: do not do that.
 - **The shortage approval and exact-item receiving safeguards.** Process Materials can again record a shortage as received.
+- **The shortage rule and Edit Materials with an open request.** New Job Cards request the full quantity again, without the Manager's approval and without looking at stock. A general delivery is no longer refused while a Job Card waits for approval. After returning to the release, the Manager checks "Still to receive" on requests made meanwhile.
 - **Order totals and the rest of a partial delivery.** The previous version uses quantity × unit price, not the confirmed printed total, and closes the request without a new one for the rest.
 - **Prices with more than 3 decimals on open Job Cards.** An estimate such as 1.153846 shows as 1.154, and saving a price change in Edit Job Card can store 1.154. Closed cards are not affected.
 

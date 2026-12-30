@@ -2,6 +2,13 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Release candidate (2026-12-30, branch `release/mms-candidate-20261230`; 78 migrations, none added; local only, not pushed or deployed)
+
+- **Contents:** `release/mms-final-20261230` (6ea72a6), Edit Materials (6a8353e), shortage rule (a629ad2) and the general-stock fix (794ec72). Cancel Request, its migration and the stock actions are excluded. Plan, migrations and rehearsal results: `docs/release-plan-2026-12-30.md`.
+- **General delivery while an unapproved Job Card needs the material:** refused for users without `parts_requests.approve`, with the next step in the message; the Manager can record it. The request then counts only what is still missing (`missingOf`, `coveredByStock` in `lib/parts-requests/quantity-review.ts`). Asking for more than is missing needs a reason. Receiving when stock already covers the Job Card needs `another_delivery=1`.
+- **`assertQuantitiesReviewed` now covers every request,** not only older full-quantity ones.
+- **Test setup:** `super-admin-inventory-control` finds earlier copies of its material by any letter case; Material Master tests create their own materials; `manual-requirements` seeds one short, because a fully stocked card has no request.
+
 ## One shortage rule for every Job Card request (2026-12-30, branch feature/shortage-approval-all on 6a8353e; no migration, no permission change; one commit on 6a8353e; not merged, pushed or deployed)
 
 - **Rule:** materials added on the New Job Card or later request only what stock does not cover (4 needed, 1 in stock: request 3; all in stock: no request). The Manager approves before anything is received. Replaces "New Job Card rules are unchanged" and `CHANGED_JOB_CARD_REQUEST_REMARKS` in the sections below.

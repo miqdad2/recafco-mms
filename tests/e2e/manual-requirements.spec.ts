@@ -30,7 +30,7 @@ const MOBILE_DESC = `${E2E_PREFIX} Radiator Repair`;
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
-  await seedOpeningStock(INVENTORY_NAME, 20, "PCS");
+  await seedOpeningStock(INVENTORY_NAME, 1, "PCS"); // one short: only a shortage goes to a Materials Request
 });
 
 async function openStep4(page: Page, complaint: string) {
@@ -122,8 +122,8 @@ test("Desktop: a mixed Inventory + manual Job Card saves both kinds; the manual 
   await expect(printRow).toContainText("(requested — manual entry)");
   await expect(printRow).toContainText("JOB");
 
-  // Stock: still 20 PCS of the Inventory material, nothing for the service.
-  expect(await getOfflineInventoryBalance(INVENTORY_NAME, "PCS")).toBe(20);
+  // Stock: still 1 PCS of the Inventory material, nothing for the service.
+  expect(await getOfflineInventoryBalance(INVENTORY_NAME, "PCS")).toBe(1);
   expect((await getJobCardMovements(jobCardNumber)).length).toBe(0);
 });
 
