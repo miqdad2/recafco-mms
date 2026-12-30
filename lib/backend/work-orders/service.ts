@@ -21,6 +21,7 @@ import { AppError } from "@/lib/errors/app-error";
 import { canTransition, closureReturnTarget, transitionError } from "@/lib/workflows/status-rules";
 import { emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { assertApprovalVersion, getReturnedRequests } from "@/lib/backend/parts-requests/correction";
+import { assertQuantitiesReviewed } from "@/lib/backend/parts-requests/quantity-review";
 import { approvePartsRequest } from "@/lib/backend/parts-requests/service";
 import { CLOSURE_REQUESTED_STATUS } from "@/lib/work-orders/simplified-status-display";
 import { getMaterialFulfillmentForWorkOrder, anyMaterialsIncomplete } from "@/lib/work-orders/material-fulfillment";
@@ -310,12 +311,15 @@ export async function approveJobCardAndMaterials(
     if (!wo) throw new AppError("Job Card was not found.", { code: "NOT_FOUND" });
     const linkedRequested = await tx.parts_requests.findMany({
       where: { work_order_id: workOrderId, status: "Requested" },
-      select: { id: true }
+      select: { id: true, parts_request_number: true, work_order_id: true, remarks: true }
     });
     // Before anything is approved: never quantities the approver has not seen
     // (checked again under the request lock in approvePartsRequest).
     const returned = await getReturnedRequests(tx, linkedRequested.map((r) => r.id));
-    for (const r of linkedRequested) await assertApprovalVersion(tx, r.id, expectedRequestVersion, returned.has(r.id));
+    for (const r of linkedRequested) {
+      await assertApprovalVersion(tx, r.id, expectedRequestVersion, returned.has(r.id));
+      if (!returned.has(r.id)) await assertQuantitiesReviewed(tx, r);
+    }
     return {
       workOrderNumber: wo.work_order_number,
       jobCardNeedsApproval: wo.status === "Under Review",

@@ -4,13 +4,15 @@ import { ArrowRight, Paperclip } from "lucide-react";
 import Link from "next/link";
 
 import {
-  approvePartsRequestAction,
 } from "@/app/actions/phase4";
 import {
   deletePartsRequestAttachmentAction,
 } from "@/app/actions/files";
 import { PartsRequestItemsTable } from "@/components/store/parts-request-items-table";
+import { RequestQuantityForm } from "@/components/store/request-quantity-form";
 import { StoreIssuePanel } from "@/components/store/store-issue-panel";
+import { getReviewLines } from "@/lib/backend/parts-requests/quantity-review";
+import { asksForMoreThanMissing, REQUEST_QUANTITY_REVIEWED_ACTION } from "@/lib/parts-requests/quantity-review";
 import { BackLink } from "@/components/ui/back-link";
 import { Button } from "@/components/ui/button";
 import { canEnterMaterialRequestPrice } from "@/lib/security/permissions";
@@ -49,6 +51,8 @@ import { RealtimeRefresh } from "@/components/realtime/realtime-refresh";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type BadgeTone = "green" | "amber" | "red" | "blue" | "gray";
+
+const REVIEWABLE = ["Approved", "Waiting Stock", "Partially Issued"];
 
 type MaterialsRequestTimelineItem = {
   id: string;
@@ -120,6 +124,12 @@ function materialsRequestAuditEntry(
         detail: `${itemsText(log.metadata, "before")} → ${itemsText(log.metadata, "after")}`,
         actor, tone: "blue", label: "Materials",
       };
+    case REQUEST_QUANTITY_REVIEWED_ACTION:
+      return {
+        id: `audit-${log.id}`, at: log.created_at, title: "Quantity changed by the Manager",
+        detail: `${itemsText(log.metadata, "before")} → ${itemsText(log.metadata, "after")}. ${metaGet(log.metadata, "reason") ?? ""}`.trim(),
+        actor, tone: "blue", label: "Materials",
+      };
     case "parts_request.waiting_stock":
       return {
         id: `audit-${log.id}`, at: log.created_at, title: "Waiting stock",
@@ -151,12 +161,17 @@ function buildMaterialsRequestTimeline(
   offlineMovements: OfflineMovementRow[],
   actorName: (id?: string | null) => string
 ): MaterialsRequestTimelineItem[] {
+  // What was asked for first: the items as they were before the earliest change.
+  const firstChange = auditLogs
+    .filter((log) => [REQUEST_CORRECTED_ACTION, REQUEST_CHANGED_ACTION, REQUEST_QUANTITY_REVIEWED_ACTION].includes(log.action))
+    .sort((a, b) => a.created_at.getTime() - b.created_at.getTime())[0];
+  const firstItems = (firstChange && itemsText(firstChange.metadata, "before")) || itemSummary;
   const items: MaterialsRequestTimelineItem[] = [
     {
       id: `mr-created-${request.id}`,
       at: request.created_at,
       title: "Materials requested",
-      detail: `${jobCardNumber ? `Linked to Job Card ${jobCardNumber}. ` : ""}${itemSummary ? `Requested: ${itemSummary}` : "Materials requested."}`,
+      detail: `${jobCardNumber ? `Linked to Job Card ${jobCardNumber}. ` : ""}${firstItems ? `Requested: ${firstItems}` : "Materials requested."}`,
       actor: actorName(request.requested_by),
       tone: "amber",
       label: "Materials",
@@ -315,6 +330,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
   const jobCardCanChange = jobCard !== null && isJobCardEditable(jobCard.status);
   const returnBlocked = canApprove && jobCardCanChange && !returned && request.status !== "Issued" ? await getReturnBlockedReason(prisma, request.id) : null;
   const canReturn = canApprove && jobCardCanChange && !returned && request.status !== "Issued" && returnBlocked === null;
+  const reviewLines = canApprove && jobCard && request.status !== "Issued" ? await getReviewLines(prisma, request.id, jobCard.id) : [];
   const jobCardLines = facts?.coveredByStock && jobCard ? await getMaterialFulfillmentForWorkOrder(prisma, jobCard.id) : [];
   const step = facts && request.status !== "Issued"
     ? openRequestStep({
@@ -404,6 +420,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
   const receivePanel = (
     <StoreIssuePanel
       requestId={request.id}
+      version={request.updated_at.toISOString()}
       status={request.status}
       jobCardStatus={jobCard?.status ?? null}
       jobCardHasPendingCorrection={jobCardHasPendingCorrection}
@@ -596,7 +613,14 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               still appears is materials requested/added AFTER the Job Card
               was already Open (Case C — a second Materials Request on an
               already-open Job Card). */}
-          {canApprove && request.status === "Requested" && jobCard && (step !== "correct" || facts?.approvableAsIs) ? (
+          {canApprove && facts && !facts.needsApproval && !returned && REVIEWABLE.includes(request.status) && jobCardCanChange && reviewLines.length > 0 ? (
+            <details className="rounded-md border border-[#E5E7EB] bg-white p-4 text-sm" open={asksForMoreThanMissing(reviewLines).length > 0}>
+              <summary className="focus-ring min-h-11 cursor-pointer py-2 font-semibold text-[#111827]">Change the quantity still to receive</summary>
+              <p className="mb-3 text-[#4B5563]">The request number and history stay. What was already received does not change.</p>
+              <RequestQuantityForm requestId={request.id} version={request.updated_at.toISOString()} lines={reviewLines} approve={false} />
+            </details>
+          ) : null}
+          {canApprove && (request.status === "Requested" || facts?.needsApproval) && jobCard && (step !== "correct" || facts?.approvableAsIs) ? (
             jobCard.status === "Created" ? (
               <section className="rounded-md border border-amber-200 bg-amber-50 p-5 shadow-sm">
                 <h2 className="text-lg font-bold text-amber-900">Waiting for Job Card to be opened</h2>
@@ -631,16 +655,11 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
               <section className="rounded-md border border-[#E5E7EB] bg-white p-5 shadow-sm">
                 <h2 className="text-lg font-bold">Approve Materials Request</h2>
                 <p className="mt-1 text-sm text-[#4B5563]">
-                  {jobCard.work_order_number ?? "This Job Card"} is already open. {facts?.approvableAsIs ? "Data Entry has not corrected this request yet. Approve it again only if nothing has to change." : returned ? "Check the corrected materials below, then approve the request again." : "Approve these additional materials to make them ready to receive."}
+                  {jobCard.work_order_number ?? "This Job Card"} is already open. {facts?.approvableAsIs ? "Data Entry has not corrected this request yet. Approve it again only if nothing has to change." : returned ? "Check the corrected materials below, then approve the request again." : "Check the quantity still to receive, then approve. Staff can record the delivery after that."}
                 </p>
                 <div className="mt-4 grid gap-3">
                   <AttachmentDecision parent={request.id}>
-                  <form action={approvePartsRequestAction} className="space-y-2">
-                    <input type="hidden" name="parts_request_id" value={request.id} />
-                    <input type="hidden" name="expected_version" value={facts?.version ?? ""} />
-                    <textarea className="focus-ring min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2" name="comments" placeholder="Approval comments" />
-                    <Button type="submit" className="w-full">Approve</Button>
-                  </form>
+                  <RequestQuantityForm requestId={request.id} version={request.updated_at.toISOString()} lines={reviewLines} approve />
                   </AttachmentDecision>
                 </div>
               </section>

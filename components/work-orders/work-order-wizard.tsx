@@ -3503,9 +3503,9 @@ function WizardCreatedPopup({
     if (warnings?.supervisorTimeFailed) {
       missing.push("The Supervisor's working time was not saved. Enter it from the Job Card with Enter Time Manually.");
     }
-    if ((requested.materials > 0 && jobCard.materialsRequests.length === 0) || warnings?.materialsRequestFailed) {
+    if (jobCard.missingMaterialsNotRequested || warnings?.materialsRequestFailed) {
       missing.push(
-        `The ${jobCard.requiredMaterialsCount} required material line(s) are saved, but no Materials Request was created. Use "Request Materials" from the Job Card.`
+        "The materials are saved, but the Materials Request for the missing quantity was not created. Use \"Request Materials\" from the Job Card."
       );
     }
     if ((!uploads && jobCard.attachmentsCount < requested.attachments) || warnings?.attachmentsFailed) {

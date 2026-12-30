@@ -15,6 +15,7 @@ import {
 } from "@/lib/display/parts-request-labels";
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
 import { getMaterialBalancesForItems } from "@/lib/store/offline-inventory-data";
+import { awaitsApproval } from "@/lib/parts-requests/approval-rule";
 import { StoreSendMaterialsPopup } from "@/components/store/store-send-materials-popup";
 
 // Store Issue Materials + Offline Inventory Separation Unit Task 3: a
@@ -162,6 +163,8 @@ export default async function IssueMaterialsPage({ searchParams }: IssueMaterial
         where: { id: sendPreviewId },
         select: {
           id: true,
+          approved_by: true,
+          updated_at: true,
           parts_request_number: true,
           status: true,
           work_orders: {
@@ -198,6 +201,7 @@ export default async function IssueMaterialsPage({ searchParams }: IssueMaterial
       id: true,
       parts_request_number: true,
       status: true,
+      approved_by: true,
       created_at: true,
       profiles_parts_requests_requested_byToprofiles: { select: { full_name: true } },
       work_orders: {
@@ -215,7 +219,8 @@ export default async function IssueMaterialsPage({ searchParams }: IssueMaterial
   const rows: IssueMaterialsRow[] = requests.map((r) => ({
     id: r.id,
     parts_request_number: r.parts_request_number,
-    status: r.status,
+    // Partly received but never approved: the rest waits for the Manager.
+    status: awaitsApproval(r) ? "Requested" : r.status,
     created_at: r.created_at,
     requested_by_name: r.profiles_parts_requests_requested_byToprofiles?.full_name ?? null,
     work_order_number: r.work_orders?.work_order_number ?? null,
@@ -310,6 +315,8 @@ export default async function IssueMaterialsPage({ searchParams }: IssueMaterial
               id: sendPreviewRequest.id,
               parts_request_number: sendPreviewRequest.parts_request_number,
               status: sendPreviewRequest.status,
+              version: sendPreviewRequest.updated_at.toISOString(),
+              awaitingApproval: awaitsApproval(sendPreviewRequest),
               work_order_id: sendPreviewRequest.work_orders?.id ?? null,
               work_order_number: sendPreviewRequest.work_orders?.work_order_number ?? null,
               work_order_status: sendPreviewRequest.work_orders?.status ?? null,

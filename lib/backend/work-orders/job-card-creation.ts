@@ -10,7 +10,8 @@ import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { createMaintenanceWorkflowInstanceForWorkOrder } from "@/lib/backend/workflows/engine";
 import { notifyWorkflowEvent } from "@/lib/backend/notifications/safe-notifications";
 import { createPartsRequest } from "@/lib/backend/parts-requests/service";
-import { NEW_JOB_CARD_REQUEST_REMARKS } from "@/lib/parts-requests/approval-rule";
+import { getMissingLines } from "@/lib/backend/parts-requests/correction";
+import { NEW_JOB_CARD_SHORTAGE_REMARKS } from "@/lib/parts-requests/approval-rule";
 import { assignTechnicians } from "@/lib/backend/work-orders/service";
 import { assignInternalTeamRoster } from "@/lib/backend/work-orders/worker-roster";
 import { canRequestTimeCorrection, recordManualWorkTime } from "@/lib/backend/work-orders/work-time-corrections";
@@ -302,6 +303,7 @@ async function loadSummary(where: Prisma.work_ordersWhereInput): Promise<JobCard
   // The create request writes its "work_order.create" audit row only after
   // the assignment, Materials Request and attachment steps have finished.
   const finalized = (await prisma.audit_logs.count({ where: { action: "work_order.create", entity_id: wo.id } })) > 0;
+  const missingMaterialsNotRequested = wo.parts_requests.length === 0 && wo._count.work_order_required_parts > 0 && (await getMissingLines(prisma, wo.id)).length > 0;
   const team = [
     ...wo.work_order_worker_assignments.map((a) => `${a.worker_profiles.name} (${a.worker_role})`),
     ...wo.work_order_assignments
@@ -325,6 +327,7 @@ async function loadSummary(where: Prisma.work_ordersWhereInput): Promise<JobCard
     assignedTeam: team,
     requiredMaterialsCount: wo._count.work_order_required_parts,
     materialsRequests: wo.parts_requests.map((r) => ({ number: r.parts_request_number, status: r.status })),
+    missingMaterialsNotRequested,
     attachmentsCount: wo._count.work_order_attachments,
     finalized,
   };
@@ -659,6 +662,7 @@ export async function createJobCardFromForm(
     assignedTeam: [],
     requiredMaterialsCount: prepared.requiredPartRows.length,
     materialsRequests: [],
+    missingMaterialsNotRequested: warnings.materialsRequestFailed,
     attachmentsCount: 0,
     finalized: true,
   };
@@ -695,25 +699,28 @@ async function runAfterCommit(
   const inventoryRows = p.requiredPartRows.filter((row) => !isManualEntry(row.entry_type));
   if (inventoryRows.length > 0) {
     try {
-      await createPartsRequest(context, {
+      // Stock on hand is issued with Process Materials; only what is missing is
+      // requested, and nothing when everything is in stock (approval-rule.ts).
+      const missing = await getMissingLines(prisma, work_order_id);
+      if (missing.length > 0) await createPartsRequest(context, {
         workOrderId: work_order_id,
-        remarks: NEW_JOB_CARD_REQUEST_REMARKS,
-        items: inventoryRows.map((row) => ({
+        remarks: NEW_JOB_CARD_SHORTAGE_REMARKS,
+        items: missing.map((line) => ({
           part_id: null,
-          description: row.description,
-          part_number: row.part_number,
+          description: line.description,
+          part_number: line.part_number,
           ss_rec_code: null,
-          quantity_requested: row.quantity_required,
+          quantity_requested: line.quantity,
           unit_price: 0,
-          remarks: row.notes,
-          unit: row.unit_of_measure,
+          remarks: line.remarks,
+          unit: line.unit,
           inventory_material_key: null,
           purchase_unit: null,
           conversion_quantity: null,
           entered_unit_price: null,
           price_basis: null,
         })),
-      }, undefined, { withNewJobCard: true });
+      });
     } catch (error) {
       warnings.materialsRequestFailed = true;
       await logSystemError({

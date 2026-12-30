@@ -84,8 +84,7 @@ export function materialsLockFor(status: string, returned: boolean, activity: Re
 /** The exact state of an open request, in words. */
 export function openRequestStatusLabel(r: { status: string; returned: boolean; corrected?: boolean; needsApproval: boolean }): string {
   if (r.returned) return r.corrected ? "Corrected, waiting for Manager approval" : "Returned for correction";
-  if (r.needsApproval) return "Waiting for Manager approval";
-  if (r.status === "Requested") return "Requested, nothing received yet";
+  if (r.needsApproval) return r.status === "Partially Issued" ? "Partly received, the rest is waiting for Manager approval" : "Waiting for Manager approval";
   if (r.status === "Partially Issued") return "Partly received";
   if (r.status === "Waiting Stock") return "Approved, waiting for stock";
   return r.status;
@@ -103,11 +102,7 @@ export function requestedLinesHelp(number: string | null | undefined, activity: 
 export function editMaterialsNextStep(r: { lock: MaterialsLock; returned: boolean; corrected?: boolean; needsApproval: boolean; help: string; canReturn: boolean }): string {
   if (r.returned && r.corrected) return "The Manager checks it and approves it again. You can still change the materials here until then.";
   if (r.returned) return "Correct the materials here and save. This same request is corrected with them and goes to the Manager for approval.";
-  if (r.lock === "none") {
-    return r.needsApproval
-      ? "You can change the materials here. Saving also updates this request, and the Manager approves the latest quantities."
-      : "You can change the materials here. Saving also updates this request. An added material or a larger quantity needs the Manager's approval.";
-  }
+  if (r.lock === "none") return "You can change the materials here. Saving also updates this request, and the Manager approves the latest quantities.";
   if (r.lock === "list") return r.canReturn ? "To change Inventory materials, return this request for correction. Data Entry corrects it and you approve it again." : "Ask your Manager to return it for correction. Until then, its Inventory materials are locked here.";
   return "The materials on this request are locked below, with the reason. Other materials can still be changed.";
 }
@@ -147,7 +142,7 @@ export function openRequestStep(r: {
   /** The Job Card still has Inventory lines to issue / some of that stock is on hand. */
   jobCardLinesOpen: boolean;
   jobCardStockOnHand: boolean;
-  /** Made after the Job Card was created and not approved yet (approval-rule.ts). */
+  /** Not approved yet (approval-rule.ts). */
   needsApproval?: boolean;
 }): OpenRequestStep {
   if (r.returned) return r.corrected ? "approve" : "correct";

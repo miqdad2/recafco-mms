@@ -72,6 +72,7 @@ function SendItemRow({ item }: { item: Item; balance?: number | undefined }) {
 
 export function StoreIssuePanel({
   requestId,
+  version,
   status,
   jobCardStatus,
   jobCardHasPendingCorrection = false,
@@ -79,6 +80,8 @@ export function StoreIssuePanel({
   context,
 }: {
   requestId: string;
+  /** The request as shown here (updated_at): a receipt on an older screen is refused. */
+  version: string;
   status: string;
   jobCardStatus?: string | null;
   jobCardHasPendingCorrection?: boolean;
@@ -128,6 +131,7 @@ export function StoreIssuePanel({
       ) : canSend && SENDABLE_STATUSES.includes(status) ? (
         <form action={storeIssueAction} className="mt-4 space-y-4">
           <input type="hidden" name="parts_request_id" value={requestId} />
+          <input type="hidden" name="expected_version" value={version} />
           {parsedItems.map((item) => (
             <SendItemRow key={item.id} item={item} />
           ))}

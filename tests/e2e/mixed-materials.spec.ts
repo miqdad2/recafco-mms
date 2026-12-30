@@ -152,10 +152,9 @@ test("Mixed materials: existing stock issues directly, registered material witho
 
     const back = dataEntryPage.url();
     await dataEntryPage.goto(href!);
-    // The stocked line was already issued to this Job Card: only the oil arrives.
+    // Only the material missing from stock was requested.
     const inputs = dataEntryPage.getByLabel("Quantity received now").or(dataEntryPage.locator('input[type="number"][max]'));
-    await expect(inputs).toHaveCount(2);
-    await dataEntryPage.locator("div.grid").filter({ hasText: EXISTING_MATERIAL_NAME }).filter({ hasText: "Quantity received now" }).last().locator('input[type="number"]').fill("0");
+    await expect(inputs).toHaveCount(1);
     await dataEntryPage.getByRole("button", { name: "Receive Materials", exact: true }).click();
     await expect.poll(async () => (await getJobCardMovements(jobCardNumber)).filter((m) => m.type === "RECEIVED").length, { timeout: 15_000 }).toBe(1);
 

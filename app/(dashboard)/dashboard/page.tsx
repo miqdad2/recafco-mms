@@ -81,6 +81,7 @@ import { getCurrentVehicleDocuments } from "@/lib/backend/assets/documents";
 import { createSignedFileUrl } from "@/lib/files/signed-url";
 import { VEHICLE_CATEGORIES } from "@/lib/assets/categories";
 import { getExpiryStatus } from "@/lib/assets/vehicle-status";
+import { awaitsApproval } from "@/lib/parts-requests/approval-rule";
 import { StoreSendMaterialsPopup } from "@/components/store/store-send-materials-popup";
 import { VehicleExpiryModal, type VehicleExpiryAlertRow } from "@/components/dashboard/vehicle-expiry-modal";
 import { ClosedJobCardsSummaryCard, DataEntryClosedRecentlyCard } from "@/components/dashboard/closed-job-cards-summary";
@@ -1964,6 +1965,8 @@ export default async function DashboardPage({ searchParams }: PageProps) {
         where: { id: sendPreviewId },
         select: {
           id: true,
+          approved_by: true,
+          updated_at: true,
           parts_request_number: true,
           status: true,
           work_orders: {
@@ -3014,6 +3017,8 @@ export default async function DashboardPage({ searchParams }: PageProps) {
               id: sendPreviewRequest.id,
               parts_request_number: sendPreviewRequest.parts_request_number,
               status: sendPreviewRequest.status,
+              version: sendPreviewRequest.updated_at.toISOString(),
+              awaitingApproval: awaitsApproval(sendPreviewRequest),
               work_order_id: sendPreviewRequest.work_orders?.id ?? null,
               work_order_number: sendPreviewRequest.work_orders?.work_order_number ?? null,
               work_order_status: sendPreviewRequest.work_orders?.status ?? null,

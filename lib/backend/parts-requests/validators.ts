@@ -41,7 +41,9 @@ export const approvePartsRequestSchema = z.object({
   comments: z.string().trim().max(1000).optional(),
   // parts_requests.updated_at the approver was looking at (ISO). Required for
   // a request that was returned for correction: its items have changed.
-  expectedVersion: z.string().max(40).optional()
+  expectedVersion: z.string().max(40).optional(),
+  // Still to receive per item, as the Manager checked it (quantity-review.ts).
+  quantities: z.array(z.object({ itemId: z.string().uuid(), outstanding: z.number().nonnegative() })).optional()
 });
 
 export const rejectPartsRequestSchema = z.object({
@@ -82,7 +84,10 @@ export const issueMaterialsSchema = z.object({
   partsRequestId: z.string().uuid(),
   items: z.array(issueMaterialsItemSchema).min(1),
   issuedTo: z.string().trim().max(200).optional(),
-  reason: z.string().trim().max(1000).optional()
+  reason: z.string().trim().max(1000).optional(),
+  // parts_requests.updated_at the receiving screen showed (ISO). The server
+  // actions always require it.
+  expectedVersion: z.string().max(40).optional()
 });
 export type IssueMaterialsInput = z.infer<typeof issueMaterialsSchema>;
 

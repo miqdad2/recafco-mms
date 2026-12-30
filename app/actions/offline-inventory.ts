@@ -47,7 +47,7 @@ import { emitOfflineInventoryRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_E
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { syncPartsRequestStatusAfterFullIssueInTx } from "@/lib/backend/parts-requests/service";
 import { lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
-import { assertNotOverIssuing, assertReceivedOnRequest } from "@/lib/backend/store/job-card-stock-guard";
+import { assertNoReceiptAroundApproval, assertNotOverIssuing, assertReceivedOnRequest } from "@/lib/backend/store/job-card-stock-guard";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
 
 export type OfflineMovementState =
@@ -717,6 +717,7 @@ export async function receiveOfflineMaterialAction(
         await lockOpenJobCardForActivity(tx, woIdRaw);
         await assertReceivedOnRequest(tx, woIdRaw, { part_id: partId, manual_material_name: manualName, unit });
       }
+      await assertNoReceiptAroundApproval(tx, context, { part_id: partId, manual_material_name: manualName, unit });
       return tx.offline_inventory_movements.create({
         data: {
           movement_type:         "RECEIVED",

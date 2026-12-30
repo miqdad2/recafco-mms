@@ -19,7 +19,7 @@ register("./session-stub-hooks.mjs", import.meta.url);
 const { prisma } = await import("@/lib/db/prisma");
 const { requireUser } = await import("@/lib/auth/context");
 const { saveJobCardEditAction } = await import("@/app/actions/maintenance");
-const { NEW_JOB_CARD_REQUEST_REMARKS, CHANGED_JOB_CARD_REQUEST_REMARKS } = await import("@/lib/parts-requests/approval-rule");
+const { NEW_JOB_CARD_REQUEST_REMARKS } = await import("@/lib/parts-requests/approval-rule");
 const { returnRequestForCorrection } = await import("@/lib/backend/parts-requests/correction");
 const { getActiveRequestFacts, getMaterialsLock } = await import("@/lib/backend/parts-requests/correction-state");
 const { approvePartsRequest, issueMaterials } = await import("@/lib/backend/parts-requests/service");
@@ -206,8 +206,7 @@ describe("Edit Materials with an open Materials Request (disposable DB)", () => 
       assert.deepEqual([last.before.map((b) => [b.description, b.quantity]), last.after.map((b) => [b.description, b.quantity])], [[[wrong, 2]], [[right, 1]]], "before and after are kept");
       assert.equal((await prisma.work_orders.findUniqueOrThrow({ where: { id: wo.id } })).operator_complaint, "Overheating");
 
-      // More was asked for: both kinds need the Manager now, and only the latest version.
-      if (kind === "new-job-card") assert.equal(now.remarks, CHANGED_JOB_CARD_REQUEST_REMARKS);
+      // Both kinds need the Manager, and only the latest version.
       await assert.rejects(receive(id, right, 1), /waiting for the Manager's approval/);
       await assert.rejects(approvePartsRequest(await manager(), { partsRequestId: id, expectedVersion: seen }), /was changed\. Open it, check the latest materials/);
       await assert.rejects(approvePartsRequest(await manager(), { partsRequestId: id }), /was changed/);
@@ -225,7 +224,7 @@ describe("Edit Materials with an open Materials Request (disposable DB)", () => 
     });
   }
 
-  it("a New Job Card request made smaller needs no new approval and is received as before; a receiving screen opened earlier cannot record too much or another material", async () => {
+  it("a New Job Card request made smaller is approved once and then received; a receiving screen opened earlier cannot record too much or another material", async () => {
     const [oil, filter] = [mat("Oil"), mat("Filter")];
     await known(oil, "LITER");
     await known(filter, "PCS");
@@ -233,7 +232,7 @@ describe("Edit Materials with an open Materials Request (disposable DB)", () => 
     const oldItems = await prisma.parts_request_items.findMany({ where: { parts_request_id: id } });
     assert.deepEqual(await edit(wo.id, { remove: [oil], qty: { [filter]: 1 } }), saved);
     assert.deepEqual(await item(id), [[filter, 1, "PCS"]]);
-    assert.equal((await row(id)).remarks, NEW_JOB_CARD_REQUEST_REMARKS);
+    await approvePartsRequest(await manager(), { partsRequestId: id, expectedVersion: await version(id) });
     const idOf = (name: string) => oldItems.find((i) => i.description === name)!.id;
     const de = await dataEntry();
     await assert.rejects(issueMaterials(de, { partsRequestId: id, items: [{ itemId: idOf(oil), quantity: 5 }] }), /not found/);
@@ -354,7 +353,7 @@ describe("Edit Materials with an open Materials Request (disposable DB)", () => 
   it("fully received, not issued: the requirement can go, the stock and the receipt stay once", async () => {
     const lamp = mat("Lamp");
     await known(lamp, "PCS");
-    const { wo, id } = await withRequest([[lamp, "PCS", 2]], "new-job-card");
+    const { wo, id } = await withRequest([[lamp, "PCS", 2]], "new-job-card", "Approved");
     await receive(id, lamp, 2);
     assert.equal((await row(id)).status, "Issued", "receipt completed the request; nothing was issued to the job");
     const ledger = JSON.stringify(await movements(lamp));

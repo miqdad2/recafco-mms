@@ -58,7 +58,7 @@ import {
   OPEN_JOB_CARD_STATUSES,
   NEEDS_UPDATE_LABEL,
 } from "@/lib/work-orders/simplified-status";
-import { AWAITING_APPROVAL_LABEL } from "@/lib/parts-requests/approval-rule";
+import { AWAITING_APPROVAL_LABEL, awaitsApproval } from "@/lib/parts-requests/approval-rule";
 import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
 import { getPartsRequestVisibilityFilter, canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { getTechnicianPickerOptions } from "@/lib/technicians/picker-options";
@@ -505,6 +505,8 @@ export default async function PartsRequestsPage({
         where: { AND: [{ id: validSendPreviewId }, partsRequestVisibility] },
         select: {
           id: true,
+          approved_by: true,
+          updated_at: true,
           parts_request_number: true,
           status: true,
           work_orders: {
@@ -1514,6 +1516,8 @@ export default async function PartsRequestsPage({
               id: sendPreviewRequest.id,
               parts_request_number: sendPreviewRequest.parts_request_number,
               status: sendPreviewRequest.status,
+              version: sendPreviewRequest.updated_at.toISOString(),
+              awaitingApproval: awaitsApproval(sendPreviewRequest),
               work_order_id: sendPreviewRequest.work_orders?.id ?? null,
               work_order_number: sendPreviewRequest.work_orders?.work_order_number ?? null,
               work_order_status: sendPreviewRequest.work_orders?.status ?? null,

@@ -29,6 +29,7 @@ import {
 } from "@/lib/store/offline-inventory-data";
 import { OTHER_CATEGORY, type StockStatus } from "@/components/store/offline-inventory-types";
 import { emitRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
+import { assertNoReceiptAroundApproval } from "@/lib/backend/store/job-card-stock-guard";
 
 // Materials Request Type Selection Flow Unit 10G.58.
 //
@@ -621,6 +622,11 @@ export async function receiveGeneralInventoryRequest(
         remaining.push({ item, quantity: stillToCome, amount: left !== null && left > 0 ? left : null });
       }
 
+      await assertNoReceiptAroundApproval(tx, context, {
+        part_id: linked?.part_id ?? null,
+        manual_material_name: linked ? linked.manual_material_name : item.material_name,
+        unit: movementUnit
+      });
       const movement = await tx.offline_inventory_movements.create({
         data: {
           movement_type: "RECEIVED",

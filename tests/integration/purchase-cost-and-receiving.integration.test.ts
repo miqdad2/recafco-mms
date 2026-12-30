@@ -289,7 +289,11 @@ describe("Purchase cost, receiving and Job Cards (disposable DB)", () => {
     assert.equal(before.price, 1.153846, "copied with 6 decimals");
     const start = await inventory.startExistingMaterialDeliveryAction({ materialKey: (await item(material)).key, purchaseUnit: "LITER", figures: { quantity: "100", unitPrice: "2.000", printedTotal: "", choice: null }, submissionId: randomUUID(), createAnother: false });
     assert.ok(start.ok);
-    await receive(de, new URLSearchParams(start.href.split("?")[1]).get("genPreview")!, { receivedQuantity: 100 });
+    const delivery = new URLSearchParams(start.href.split("?")[1]).get("genPreview")!;
+    // The open card is short of it and its request is not approved: only a Manager may record this delivery.
+    await assert.rejects(receive(de, delivery, { receivedQuantity: 100 }), /is not approved yet/);
+    assert.equal((await received(material)).length, 0);
+    await receive(await signInAs(MM), delivery, { receivedQuantity: 100 });
     assert.deepEqual((await getKnownUnitCosts(prisma, [(await item(material)).key])).get((await item(material)).key), { unitCost: 2, kind: "confirmed" });
     assert.equal(num((await prisma.workOrderRequiredPart.findFirstOrThrow({ where: { work_order_id: before.id } })).estimated_unit_cost), 1.153846);
   });

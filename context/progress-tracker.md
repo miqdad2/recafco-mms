@@ -2,6 +2,16 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## One shortage rule for every Job Card request (2026-12-30, branch feature/shortage-approval-all on 6a8353e; no migration, no permission change; one commit on 6a8353e; not merged, pushed or deployed)
+
+- **Rule:** materials added on the New Job Card or later request only what stock does not cover (4 needed, 1 in stock: request 3; all in stock: no request). The Manager approves before anything is received. Replaces "New Job Card rules are unchanged" and `CHANGED_JOB_CARD_REQUEST_REMARKS` in the sections below.
+- **`awaitsApproval`** (`lib/parts-requests/approval-rule.ts`): Requested, or Partially Issued with no `approved_by`. One approval covers every delivery on the request.
+- **Older open requests are not rewritten.** A New Job Card request made for the full quantity cannot be approved or received until the Manager checks "Still to receive" on the request page (`quantity-review.ts`, `request-quantity-form.tsx`). Number and receipts stay; before, after and reason go to `audit_logs` (`parts_request.quantity_reviewed`) in the same transaction. Quantity can also be corrected after approval, without a second approval.
+- **Receiving needs the version the page showed** (`expected_version`; missing or old is refused).
+- **No way around it:** `assertNoReceiptAroundApproval` stops an Inventory Control or general request receipt of a material that an open Job Card is short of while its request is not approved, except by someone with `parts_requests.approve`.
+- **Limits:** stock is not reserved: the first Job Card to issue gets it, the other must request its own shortage. The system cannot prove a delivery really arrived.
+- **Tests:** `shortage-rule` (integration and e2e), `tests/unit/quantity-review.test.ts`.
+
 ## Edit Materials while a Materials Request is open (2026-12-30, branch feature/edit-materials, one commit on 6ea72a6; not merged, pushed or deployed; no migration, no permission change)
 
 - **Rule (`materialsLockFor`, checked again under the locks by `getMaterialsLock`):** request not approved or returned: list open, the same request follows in the same save (`syncRequestWithJobCardInTx`); approved with nothing moved: list locked until the Manager returns it; received, issued or purchased: only the lines on the request are locked.

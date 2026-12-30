@@ -7,6 +7,7 @@ import { X, CheckCircle2, ArrowRight } from "lucide-react";
 
 import { storeIssueModalAction, type StoreIssueModalState } from "@/app/actions/phase4";
 import { dispatchActionToast } from "@/lib/action-messages";
+import { AWAITING_APPROVAL_LABEL } from "@/lib/parts-requests/approval-rule";
 
 // Simplified Workflow Correction Unit: Data Entry or Supervisor/Manager
 // records materials received against a Materials Request from one guided
@@ -28,6 +29,10 @@ export type StoreSendMaterialsData = {
   id: string;
   parts_request_number: string | null;
   status: string;
+  /** The request as shown here (updated_at): a receipt on an older screen is refused. */
+  version: string;
+  /** Not approved by the Manager yet: nothing can be received. */
+  awaitingApproval: boolean;
   work_order_id: string | null;
   work_order_number: string | null;
   work_order_status: string | null;
@@ -196,9 +201,18 @@ export function StoreSendMaterialsPopup({
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
             {succeeded && !onClose ? (
               <SuccessPanel state={state} onClose={closeAndRefresh} />
-            ) : succeeded ? null : (
+            ) : succeeded ? null : data.awaitingApproval ? (
+              <div className="space-y-3">
+                <p className="text-sm font-bold text-[#92400E]">{AWAITING_APPROVAL_LABEL}</p>
+                <p className="text-sm text-[#4B5563]">The delivery can be recorded after the Manager approves this request.</p>
+                <Link href={`/store/parts-requests/${data.id}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#E5E7EB] px-4 py-2 text-sm font-bold text-[#111827] hover:bg-gray-50">
+                  View Request <ArrowRight className="h-4 w-4" aria-hidden />
+                </Link>
+              </div>
+            ) : (
               <form action={formAction} className="space-y-5">
                 <input type="hidden" name="parts_request_id" value={data.id} />
+                <input type="hidden" name="expected_version" value={data.version} />
 
                 {/* Section 1 — Job Card */}
                 <section className="rounded-md border border-[#E5E7EB] bg-[#F5F6F8] p-3">

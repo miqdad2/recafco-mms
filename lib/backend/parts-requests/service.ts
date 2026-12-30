@@ -16,6 +16,7 @@ import {
   updatePartsRequestStatus
 } from "@/lib/backend/parts-requests/repository";
 import { assertApprovalVersion, assertRequestNotReturned, getReturnedRequests, isRequestCorrected } from "@/lib/backend/parts-requests/correction";
+import { applyReviewedQuantities, assertQuantitiesReviewed } from "@/lib/backend/parts-requests/quantity-review";
 import { RECEIVE_ITEM_SELECT, resolveReceiveTargets } from "@/lib/backend/parts-requests/receive-target";
 import { getActiveUserIdsByRoleSlugs, lockJobCardActivity, lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
@@ -28,13 +29,14 @@ import type {
 } from "@/lib/backend/parts-requests/validators";
 import { hasPriceRightNow, PricePermissionChangedError } from "@/lib/backend/material-prices/permissions";
 import { AppError } from "@/lib/errors/app-error";
-import { awaitsApproval, isNewJobCardRequest } from "@/lib/parts-requests/approval-rule";
+import { asksForFullQuantity, awaitsApproval } from "@/lib/parts-requests/approval-rule";
 import { shortRequestNumber } from "@/lib/parts-requests/request-correction";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { canTransition, transitionError } from "@/lib/workflows/status-rules";
 import { emitMaterialsRequestRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { anyMaterialsIncomplete, getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
 import { savedStockLineTotal } from "@/lib/materials/request-pricing";
+import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 
 type PartsRequestResult = {
   partsRequestId: string;
@@ -63,21 +65,19 @@ function assertCanCreatePartsRequest(context: CurrentUserContext) {
   throw new AppError("You do not have permission to create parts requests.", { code: "FORBIDDEN" });
 }
 
-// The text on a New Job Card's own request decides its approval rule
-// (approval-rule.ts), so it cannot be typed on any other request.
+// This text marks requests from before the shortage rule (approval-rule.ts), so
+// it cannot be typed on any other request.
 function assertNotReservedRemarks(remarks: string | null | undefined) {
-  if (isNewJobCardRequest(remarks)) throw new AppError("Please write different remarks on this request.", { code: "VALIDATION_ERROR" });
+  if (asksForFullQuantity(remarks)) throw new AppError("Please write different remarks on this request.", { code: "VALIDATION_ERROR" });
 }
 
 export async function createPartsRequest(
   context: CurrentUserContext,
   input: CreatePartsRequestInput,
-  submissionId?: string,
-  // Set only by the New Job Card creation itself.
-  options: { withNewJobCard?: boolean } = {}
+  submissionId?: string
 ): Promise<PartsRequestResult> {
   assertCanCreatePartsRequest(context);
-  if (!options.withNewJobCard) assertNotReservedRemarks(input.remarks);
+  assertNotReservedRemarks(input.remarks);
 
   const inner = await withBackendTransaction(context.userId, async (tx) => {
     const workOrder = await findWorkOrderForPartsRequest(tx, input.workOrderId, context);
@@ -227,10 +227,15 @@ export async function approvePartsRequest(
     // canTransition's same-status shortcut would otherwise let this through
     // as a harmless-looking no-op re-approval (double click, two tabs, or
     // approveJobCardAndMaterials racing a direct Materials Request approval).
-    if (existing.status === "Approved") {
+    const row = await tx.parts_requests.findUniqueOrThrow({ where: { id: existing.id }, select: { approved_by: true, remarks: true } });
+    const pending = awaitsApproval({ status: existing.status, approved_by: row.approved_by });
+    if (!pending && input.quantities) {
+      if (!REVIEWABLE_REQUEST_STATUSES.includes(existing.status)) {
+        throw new AppError("This Materials Request is completed. Its quantities can no longer change.", { code: "WORKFLOW_ERROR" });
+      }
+    } else if (existing.status === "Approved") {
       throw new AppError("This Materials Request is already approved.", { code: "WORKFLOW_ERROR" });
-    }
-    if (!canTransition("parts_request", existing.status, "Approved")) {
+    } else if (!(pending && existing.status === "Partially Issued") && !canTransition("parts_request", existing.status, "Approved")) {
       throw new AppError(
         transitionError("parts_request", existing.status, "Approved"),
         { code: "WORKFLOW_ERROR" }
@@ -244,12 +249,39 @@ export async function approvePartsRequest(
     }
     // Data Entry can change a waiting request with its Job Card: only the
     // quantities this approver has seen are approved.
-    await assertApprovalVersion(tx, existing.id, input.expectedVersion, returned);
+    await assertApprovalVersion(tx, existing.id, input.expectedVersion, returned, returned || input.quantities !== undefined);
+
+    // The Manager's own check of what still has to arrive, before the next receipt.
+    let quantityChanged = false;
+    if (input.quantities) {
+      const jobCard = existing.work_order_id ? await tx.work_orders.findUnique({ where: { id: existing.work_order_id }, select: { status: true, deleted_at: true } }) : null;
+      if (jobCard && (jobCard.deleted_at || !isJobCardEditable(jobCard.status))) {
+        throw new AppError("The Job Card is closed or waiting for closure approval, so its request cannot change now.", { code: "WORKFLOW_ERROR" });
+      }
+      quantityChanged = await applyReviewedQuantities(tx, context, existing, input.quantities, input.comments ?? "");
+      if (!pending && !quantityChanged) throw new AppError("The quantities are the same as before. Nothing was changed.", { code: "VALIDATION_ERROR" });
+    } else if (!returned) {
+      await assertQuantitiesReviewed(tx, { ...existing, remarks: row.remarks });
+    }
+    if (!pending) {
+      const { requested_by } = existing;
+      return {
+        partsRequestId: existing.id,
+        partsRequestNumber: existing.parts_request_number,
+        status: existing.status,
+        workOrderId: existing.work_order_id,
+        requestedBy: requested_by,
+        recipients: dedupeRecipients([requested_by], context.userId),
+        jobCardNumber: await getJobCardNumber(tx, existing.work_order_id),
+        approvedNow: false
+      };
+    }
 
     const updated = await updatePartsRequestStatus(
       tx,
       input.partsRequestId,
-      "Approved",
+      // Partly received before it was approved: it stays partly received.
+      existing.status === "Partially Issued" ? existing.status : "Approved",
       context.userId,
       { approved_by: context.userId, approval_comments: input.comments ?? null }
     );
@@ -277,11 +309,31 @@ export async function approvePartsRequest(
       workOrderId: existing.work_order_id,
       requestedBy: updated.requested_by,
       recipients,
-      jobCardNumber
+      jobCardNumber,
+      approvedNow: true
     };
   });
 
-  const { recipients, jobCardNumber, ...result } = inner;
+  const { recipients, jobCardNumber, approvedNow, ...result } = inner;
+
+  if (!approvedNow) {
+    // Already approved: only the quantity changed (audited in the transaction).
+    await Promise.all([
+      notifyWorkflowEvent({
+        eventKey: "material_request.approved",
+        entityType: "parts_request",
+        entityId: result.partsRequestId,
+        actorId: context.userId,
+        recipientUserIds: recipients,
+        title: "Requested quantity changed",
+        message: `The Manager changed the quantity still to receive on ${result.partsRequestNumber ?? "a Materials Request"} for ${jobCardNumber ?? "a Job Card"}.`,
+        metadata: { request_number: result.partsRequestNumber ?? "Materials Request", job_card_number: jobCardNumber ?? "the Job Card" }
+      }),
+      emitMaterialsRequestRealtimeEvent(REALTIME_EVENTS.MATERIALS_REQUEST_UPDATED, result.partsRequestId, context.userId),
+      result.workOrderId ? emitJobCardRealtimeEvent(REALTIME_EVENTS.JOB_CARD_UPDATED, result.workOrderId, context.userId) : Promise.resolve()
+    ]);
+    return result;
+  }
 
   await Promise.all([
     notifyWorkflowEvent({
@@ -521,6 +573,8 @@ export async function approveMaterialsRequest(context: CurrentUserContext, input
   return approvePartsRequest(context, input);
 }
 
+const REVIEWABLE_REQUEST_STATUSES: string[] = ["Approved", "Waiting Stock", "Partially Issued"];
+
 const WAITING_STOCK_SOURCE_STATUSES = ["Approved"];
 
 /**
@@ -604,10 +658,12 @@ export async function markWaitingStock(context: CurrentUserContext, input: { par
 // never runs. The UI's "Pending" status (materialsReceiptStatus) already
 // treats a Requested request as receivable whenever its linked Job Card is
 // open — see materialsRequestJobCardHelper() — so this list must agree with
-// that, not just the legacy post-approval statuses. Only the request made with
-// a New Job Card is received while "Requested" (awaitsApproval below). "Issued" (user-facing
+// that, not just the legacy post-approval statuses. An unapproved one is
+// refused below with its own message (awaitsApproval). "Issued" (user-facing
 // "Completed") is intentionally excluded — it's terminal, nothing left to
 // receive.
+export const RECEIVE_PAGE_CHANGED_MESSAGE = "This request changed after you opened it. Nothing was received. Open it again and check what is still to be received.";
+
 const ISSUABLE_MATERIALS_REQUEST_STATUSES = ["Requested", "Approved", "Waiting Stock", "Partially Issued"];
 
 /**
@@ -653,10 +709,14 @@ export async function issueMaterials(context: CurrentUserContext, input: IssueMa
       throw new AppError("This materials request is not ready to receive yet.", { code: "WORKFLOW_ERROR" });
     }
     await assertRequestNotReturned(tx, request);
-    // A request made for an open Job Card needs the Manager's approval first.
-    const { remarks } = await tx.parts_requests.findUniqueOrThrow({ where: { id: request.id }, select: { remarks: true } });
-    if (awaitsApproval({ status: request.status, remarks })) {
+    // Nothing is received before the Manager approved the request once.
+    const { approved_by, updated_at } = await tx.parts_requests.findUniqueOrThrow({ where: { id: request.id }, select: { approved_by: true, updated_at: true } });
+    if (awaitsApproval({ status: request.status, approved_by })) {
       throw new AppError(`Request ${shortRequestNumber(request.parts_request_number)} is waiting for the Manager's approval. The delivery can be recorded after it is approved.`, { code: "WORKFLOW_ERROR" });
+    }
+    // Quantities or receipts changed since the screen was opened.
+    if (input.expectedVersion !== undefined && input.expectedVersion !== updated_at.toISOString()) {
+      throw new AppError(RECEIVE_PAGE_CHANGED_MESSAGE, { code: "CONFLICT" });
     }
 
     // Materials cannot be recorded as received before the linked Job Card has

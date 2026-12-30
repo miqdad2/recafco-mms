@@ -313,6 +313,37 @@ export async function approvePartsRequestAction(formData: FormData) {
   redirect(targetPath);
 }
 
+// The Manager checks what is still to be received, and approves a waiting request
+// with it (lib/parts-requests/quantity-review.ts). A refusal is shown in place.
+export type ReviewQuantitiesState = { ok: true } | { ok: false; error: string } | null;
+
+export async function reviewRequestQuantitiesAction(_prev: ReviewQuantitiesState, formData: FormData): Promise<ReviewQuantitiesState> {
+  const context = await requirePermission("parts_requests.approve");
+  const parsed = z.uuid().safeParse(formData.get("parts_request_id"));
+  if (!parsed.success) return { ok: false, error: "Invalid Materials Request." };
+  const quantities = [...formData.entries()].flatMap(([name, value]) => {
+    if (!name.startsWith("outstanding_")) return [];
+    const text = String(value).trim();
+    return [{ itemId: name.slice("outstanding_".length), outstanding: text === "" ? Number.NaN : Number(text) }];
+  });
+  try {
+    const result = await approvePartsRequest(context, {
+      partsRequestId: parsed.data,
+      comments: String(formData.get("comments") ?? "").trim().slice(0, 1000) || undefined,
+      expectedVersion: String(formData.get("expected_version") ?? "") || undefined,
+      quantities
+    });
+    revalidatePath(`/store/parts-requests/${result.partsRequestId}`);
+    revalidatePath("/store/parts-requests");
+    revalidatePath("/maintenance/daily-activity");
+    revalidatePath("/dashboard");
+    if (result.workOrderId) revalidatePath(`/maintenance/work-orders/${result.workOrderId}`);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: safeErrorMessage(error) };
+  }
+}
+
 // Return Request for Correction (lib/backend/parts-requests/correction.ts).
 // No redirect: the dialog shows a refusal in place.
 export type ReturnRequestActionState = { ok: true; message: string } | { ok: false; error: string } | null;
@@ -394,6 +425,7 @@ export async function storeIssueAction(formData: FormData) {
     const result = await issueMaterials(context, {
       partsRequestId: requestId,
       items,
+      expectedVersion: String(formData.get("expected_version") ?? ""),
       reason: String(formData.get("store_issue_comments") ?? "") || undefined
     });
     revalidatePath(`/store/parts-requests/${requestId}`);
@@ -456,6 +488,7 @@ export async function storeIssueModalAction(
     const result = await issueMaterials(context, {
       partsRequestId: requestId,
       items,
+      expectedVersion: String(formData.get("expected_version") ?? ""),
       reason: String(formData.get("store_issue_comments") ?? "") || undefined
     });
 

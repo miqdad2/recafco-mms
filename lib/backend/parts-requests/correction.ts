@@ -22,11 +22,11 @@ import {
   type ComparableLine,
   type RequestActivity,
 } from "@/lib/parts-requests/request-correction";
-import { CHANGED_JOB_CARD_REQUEST_REMARKS, isNewJobCardRequest } from "@/lib/parts-requests/approval-rule";
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
 import { emitJobCardRealtimeEvent, emitMaterialsRequestRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
+import { REQUEST_QUANTITY_REVIEWED_ACTION } from "@/lib/parts-requests/quantity-review";
 import { canTransition, transitionError } from "@/lib/workflows/status-rules";
 
 // Return Request for Correction (rules: lib/parts-requests/request-correction.ts).
@@ -146,17 +146,19 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 type JobCardLines = Awaited<ReturnType<typeof remainingLines>>;
 
 /**
- * What a corrected request asks for. The request made with a New Job Card asks
- * for everything still to be issued. A later one asks for the shortage only;
- * when nothing is short (the material was in stock all along) it follows the
- * Job Card's lines, so the Manager can still approve it and it can be closed.
+ * What a corrected request asks for: the shortage only. When nothing is short
+ * (the material was in stock all along) it follows the Job Card's lines, so the
+ * Manager can still approve it and it can be closed.
  */
-function wantedLines(lines: JobCardLines, remarks: string | null): JobCardLines {
-  const short = isNewJobCardRequest(remarks) ? [] : lines.filter((l) => l.shortage > 0);
+function wantedLines(lines: JobCardLines): JobCardLines {
+  const short = lines.filter((l) => l.shortage > 0);
   return short.length > 0 ? short.map((l) => ({ ...l, quantity: l.shortage })) : lines;
 }
 
-const remarksOf = async (db: DbClient, requestId: string) => (await db.parts_requests.findUnique({ where: { id: requestId }, select: { remarks: true } }))?.remarks ?? null;
+/** What a New Job Card has to request: only what is not in stock. Empty when everything is on hand. */
+export async function getMissingLines(db: DbClient, workOrderId: string) {
+  return (await remainingLines(db, workOrderId)).filter((l) => l.shortage > 0).map((l) => ({ ...l, quantity: l.shortage }));
+}
 
 async function requestLines(db: DbClient, requestId: string) {
   return db.parts_request_items.findMany({ where: { parts_request_id: requestId }, orderBy: [{ created_at: "asc" }, { id: "asc" }] });
@@ -170,13 +172,13 @@ const comparable = (i: { description: string; unit: string | null; quantity_requ
 /** The returned request now asks for what the Job Card still needs, so the Manager may approve it. */
 export async function isRequestCorrected(db: DbClient, requestId: string, workOrderId: string | null): Promise<boolean> {
   if (!workOrderId) return false;
-  const [lines, items, remarks] = await Promise.all([remainingLines(db, workOrderId), requestLines(db, requestId), remarksOf(db, requestId)]);
+  const [lines, items] = await Promise.all([remainingLines(db, workOrderId), requestLines(db, requestId)]);
   if (lines.length === 0) return false;
   const asked = items.map(comparable);
   if (sameRequestLines(asked, lines)) return true;
-  // Stock moves between the correction and the approval, so a later request is
+  // Stock moves between the correction and the approval, so the request is
   // right as long as it covers every shortage and asks for no more than is needed.
-  return !isNewJobCardRequest(remarks) && coversShortage(asked, lines);
+  return coversShortage(asked, lines);
 }
 
 const snapshot = (i: Awaited<ReturnType<typeof requestLines>>[number]) => ({
@@ -317,23 +319,18 @@ function findItem(items: RequestLine[], material: Identity, taken: Set<string>):
 }
 
 /** Not approved yet: only the materials changed in this save are changed on the request. */
-function pendingRequestItems(items: RequestLine[], open: JobCardLines, change: MaterialListChange, withNewJobCard: boolean): { wanted: WantedItem[]; drop: RequestLine[]; needsApproval: boolean } {
+function pendingRequestItems(items: RequestLine[], open: JobCardLines, change: MaterialListChange): { wanted: WantedItem[]; drop: RequestLine[] } {
   const taken = new Set<string>();
   const touched = new Set(change.touchedLineIds);
   // Lines nobody changed keep their item exactly as it is.
   for (const line of open) if (!touched.has(line.id)) findItem(items, line, taken);
   const wanted: WantedItem[] = [];
   const drop: RequestLine[] = [];
-  let needsApproval = false;
   for (const line of open.filter((l) => touched.has(l.id))) {
     const existing = findItem(items, line, taken);
-    // The request made with the New Job Card asks for everything still to be
-    // issued; anything added later is asked for only as far as stock is short.
-    const quantity = withNewJobCard && existing ? line.quantity : line.shortage;
-    if (quantity > 0) {
-      wanted.push({ line: { ...line, quantity }, existing });
-      if (line.shortage > 0 && (!existing || quantity > Number(existing.quantity_requested) + 1e-9)) needsApproval = true;
-    } else if (existing) drop.push(existing);
+    // A changed material is asked for only as far as stock is short.
+    if (line.shortage > 0) wanted.push({ line: { ...line, quantity: line.shortage }, existing });
+    else if (existing) drop.push(existing);
   }
   // Removed lines, and changed lines that are now fully issued.
   for (const r of change.removed) {
@@ -343,16 +340,14 @@ function pendingRequestItems(items: RequestLine[], open: JobCardLines, change: M
   // Everything the request asked for is gone or on hand: it follows what the
   // Job Card still needs, so it is completed when that is issued.
   if (drop.length > 0 && drop.length === items.length && wanted.length === 0) for (const line of open) wanted.push({ line, existing: null });
-  return { wanted, drop, needsApproval };
+  return { wanted, drop };
 }
 
 /**
  * After Edit Job Card saved the materials, in the same transaction (Job Card and
  * request row already locked): the open request follows the Job Card.
  *   * returned for correction: asks for what the Job Card still needs;
- *   * not approved yet: the changed materials only, and it stays waiting. More
- *     material on the request made with the New Job Card turns it into a later
- *     request, which needs the Manager's approval (approval-rule.ts).
+ *   * not approved yet: the changed materials only, and it stays waiting.
  * An approved, received or purchased request is never changed here. The items
  * before and after are kept in the audit row. Returns the request when it
  * changed and the Manager has to approve it.
@@ -367,19 +362,12 @@ export async function syncRequestWithJobCardInTx(
   if (!active || active.status !== "Requested") return null;
   const returned = (await getReturnedRequests(tx, [active.id])).has(active.id);
   if (!returned && !change) return null;
-  const [open, items, remarks, jobCard] = await Promise.all([
-    remainingLines(tx, workOrderId),
-    requestLines(tx, active.id),
-    remarksOf(tx, active.id),
-    tx.work_orders.findUniqueOrThrow({ where: { id: workOrderId }, select: { status: true } }),
-  ]);
-  const withNewJobCard = isNewJobCardRequest(remarks);
+  const [open, items] = await Promise.all([remainingLines(tx, workOrderId), requestLines(tx, active.id)]);
 
   let wanted: WantedItem[];
   let drop: RequestLine[];
-  let becomesLaterRequest = false;
   if (returned) {
-    const lines = wantedLines(open, remarks);
+    const lines = wantedLines(open);
     // Nothing to ask for: the request is left as it was; the Job Card says what is still open.
     if (lines.length === 0) return null;
     // The list was corrected and the request already asks for that: recorded, so the Manager is asked.
@@ -388,10 +376,7 @@ export async function syncRequestWithJobCardInTx(
     wanted = lines.map((line) => ({ line, existing: findItem(items, line, taken) }));
     drop = items.filter((i) => !taken.has(i.id));
   } else {
-    const pending = pendingRequestItems(items, open, change!, withNewJobCard);
-    ({ wanted, drop } = pending);
-    // A Job Card still under review is approved together with its request.
-    becomesLaterRequest = withNewJobCard && pending.needsApproval && !["Created", "Under Review"].includes(jobCard.status);
+    ({ wanted, drop } = pendingRequestItems(items, open, change!));
   }
   const differs = (w: WantedItem) => !w.existing || !sameRequestLines([comparable(w.existing)], [w.line]);
   const write = returned ? wanted : wanted.filter(differs);
@@ -428,7 +413,7 @@ export async function syncRequestWithJobCardInTx(
   // The row's updated_at is the version the Manager approves (approvePartsRequest).
   await tx.parts_requests.update({
     where: { id: active.id },
-    data: { total_price: Math.round(total * 1000) / 1000, updated_by: context.userId, ...(becomesLaterRequest ? { remarks: CHANGED_JOB_CARD_REQUEST_REMARKS } : {}) },
+    data: { total_price: Math.round(total * 1000) / 1000, updated_by: context.userId },
   });
   await tx.audit_logs.create({
     data: {
@@ -441,12 +426,10 @@ export async function syncRequestWithJobCardInTx(
         work_order_id: workOrderId,
         before: items.map(snapshot),
         after: after.map(snapshot),
-        ...(becomesLaterRequest ? { needs_approval: true } : {}),
       },
     },
   });
-  const needsApproval = returned || becomesLaterRequest || !withNewJobCard;
-  return needsApproval ? { id: active.id, number: active.parts_request_number, returned } : null;
+  return { id: active.id, number: active.parts_request_number, returned };
 }
 
 /** Returned requests that Data Entry corrected after the last return. */
@@ -461,14 +444,14 @@ export async function getCorrectedSinceReturn(db: DbClient, returned: Map<string
 
 /** A request the Job Card changed after it was made: approving it needs the version the approver has seen. */
 export async function requestChangedFromJobCard(db: DbClient, requestId: string): Promise<boolean> {
-  return (await db.audit_logs.count({ where: { entity_type: "parts_request", entity_id: requestId, action: { in: [REQUEST_CHANGED_ACTION, REQUEST_CORRECTED_ACTION] } } })) > 0;
+  return (await db.audit_logs.count({ where: { entity_type: "parts_request", entity_id: requestId, action: { in: [REQUEST_CHANGED_ACTION, REQUEST_CORRECTED_ACTION, REQUEST_QUANTITY_REVIEWED_ACTION] } } })) > 0;
 }
 
 /** Refuses an approval of quantities the approver has not seen. Call under the request row lock. */
-export async function assertApprovalVersion(db: DbClient, requestId: string, expectedVersion: string | undefined, returned: boolean) {
+export async function assertApprovalVersion(db: DbClient, requestId: string, expectedVersion: string | undefined, returned: boolean, versionRequired = returned) {
   const { updated_at, parts_request_number } = await db.parts_requests.findUniqueOrThrow({ where: { id: requestId }, select: { updated_at: true, parts_request_number: true } });
   const seen = expectedVersion === updated_at.toISOString();
-  if (seen || (!returned && !expectedVersion && !(await requestChangedFromJobCard(db, requestId)))) return;
+  if (seen || (!versionRequired && !expectedVersion && !(await requestChangedFromJobCard(db, requestId)))) return;
   throw new AppError(`Request ${shortRequestNumber(parts_request_number)} was ${returned ? "corrected" : "changed"}. Open it, check the latest materials, then approve it.`, { code: "CONFLICT" });
 }
 

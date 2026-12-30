@@ -7,6 +7,7 @@ import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getMaterialFulfillmentForWorkOrder, type MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
 import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
+import { awaitsApproval } from "@/lib/parts-requests/approval-rule";
 import { openRequestMessage, openRequestStep } from "@/lib/parts-requests/request-correction";
 import { canCreatePartsRequest, canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import type { StoreSendMaterialsData } from "@/components/store/store-send-materials-popup";
@@ -87,6 +88,8 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
           id: true,
           parts_request_number: true,
           status: true,
+          approved_by: true,
+          updated_at: true,
           parts_request_items: {
             select: { id: true, description: true, part_id: true, quantity_requested: true, issued_quantity: true },
           },
@@ -119,10 +122,9 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
   }
 
   // Unit 10G.14, Task 6 (the confirmed root cause of "both materials need to
-  // be received" when only one actually does): a Materials Request's own
-  // line items are copied 1:1 from Required Materials at Job Card creation
-  // (app/actions/maintenance.ts's auto-create), regardless of whether
-  // Offline Inventory already has enough stock for that line — so this list
+  // be received" when only one actually does): a Materials Request made
+  // with an older Job Card copied its line items 1:1 from Required Materials,
+  // regardless of whether Offline Inventory already had enough stock — so this list
   // used to be shown completely unfiltered here. Cross-reference each item
   // against the same fulfillment rows the rest of Daily Activity already
   // uses (matched by part_id when the item is a catalog part, else by
@@ -178,6 +180,8 @@ export async function getJobCardMaterialsModalDataAction(workOrderId: string): P
             id: activeRequestRow.id,
             parts_request_number: activeRequestRow.parts_request_number,
             status: activeRequestRow.status,
+            version: activeRequestRow.updated_at.toISOString(),
+            awaitingApproval: awaitsApproval(activeRequestRow),
             work_order_id: wo.id,
             work_order_number: wo.work_order_number,
             work_order_status: wo.status,

@@ -35,6 +35,9 @@ export type JobCardCreatedSummary = {
   // entered and never call an incomplete save complete.
   requiredMaterialsCount: number;
   materialsRequests: { number: string | null; status: string }[];
+  // Some material is not in stock and no Materials Request asks for it. False
+  // when everything is in stock: then none is made.
+  missingMaterialsNotRequested: boolean;
   attachmentsCount: number;
   // False while the request that created the Job Card may still be adding
   // the assignment, Materials Request and attachment files (only seen by a

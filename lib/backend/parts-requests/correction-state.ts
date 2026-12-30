@@ -51,7 +51,7 @@ export async function getRequestFacts(db: DbClient, requestIds: string[]): Promi
     db.parts_requests.findMany({
       where: { id: { in: requestIds } },
       select: {
-        id: true, parts_request_number: true, status: true, remarks: true, updated_at: true, work_order_id: true,
+        id: true, parts_request_number: true, status: true, approved_by: true, updated_at: true, work_order_id: true,
         parts_request_items: {
           orderBy: [{ created_at: "asc" }, { id: "asc" }],
           select: { id: true, part_id: true, description: true, quantity_requested: true, issued_quantity: true, unit: true },

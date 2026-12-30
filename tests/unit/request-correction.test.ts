@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { askManagerToReturn, checkReturnReason, editMaterialsNextStep, materialsLockFor, openRequestStatusLabel, openRequestMessage, openRequestStep, returnBlockedReason, sameRequestLines, shortRequestNumber } from "@/lib/parts-requests/request-correction";
-import { awaitsApproval, NEW_JOB_CARD_REQUEST_REMARKS } from "@/lib/parts-requests/approval-rule";
+import { awaitsApproval } from "@/lib/parts-requests/approval-rule";
 import { stockNeedText } from "@/lib/work-orders/stock-need";
 import { canTransition } from "@/lib/workflows/status-rules";
 
@@ -60,11 +60,12 @@ describe("Return Request for Correction", () => {
     assert.equal(openRequestStep(base), "await_approval");
     assert.equal(openRequestStep({ ...base, needsApproval: false }), "receive");
     assert.match(openRequestMessage("await_approval", N, "Requested", false), /PR\/0071.*approv/i);
-    // The request made with the New Job Card keeps its own rule; the text must match exactly.
-    assert.ok(awaitsApproval({ status: "Requested", remarks: null }));
-    assert.ok(awaitsApproval({ status: "Requested", remarks: "Auto-created" }));
-    assert.ok(!awaitsApproval({ status: "Requested", remarks: NEW_JOB_CARD_REQUEST_REMARKS }));
-    assert.ok(!awaitsApproval({ status: "Approved", remarks: null }));
+    // The same rule for every request, however it was made; one approval covers all its deliveries.
+    assert.ok(awaitsApproval({ status: "Requested", approved_by: null }));
+    assert.ok(awaitsApproval({ status: "Partially Issued", approved_by: null }), "received under the old rule, never approved");
+    assert.ok(!awaitsApproval({ status: "Partially Issued", approved_by: "manager" }));
+    assert.ok(!awaitsApproval({ status: "Approved", approved_by: "manager" }));
+    assert.ok(!awaitsApproval({ status: "Issued", approved_by: null }));
   });
 
   it("says what is in stock and what is missing", () => {
@@ -88,7 +89,7 @@ describe("Return Request for Correction", () => {
   it("the exact status, and one next step", () => {
     const base = { status: "Requested", returned: false, needsApproval: false };
     assert.equal(openRequestStatusLabel({ ...base, needsApproval: true }), "Waiting for Manager approval");
-    assert.equal(openRequestStatusLabel(base), "Requested, nothing received yet");
+    assert.match(openRequestStatusLabel({ ...base, status: "Partially Issued", needsApproval: true }), /^Partly received, .*approval$/);
     assert.equal(openRequestStatusLabel({ ...base, status: "Approved" }), "Approved");
     assert.equal(openRequestStatusLabel({ ...base, returned: true }), "Returned for correction");
     const help = askManagerToReturn(N, "Approved");
