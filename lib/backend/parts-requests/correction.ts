@@ -12,6 +12,7 @@ import type { prisma } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors/app-error";
 import {
   checkReturnReason,
+  coversShortage,
   REQUEST_CORRECTED_ACTION,
   REQUEST_RETURNED_ACTION,
   returnBlockedReason,
@@ -20,6 +21,7 @@ import {
   type ComparableLine,
   type RequestActivity,
 } from "@/lib/parts-requests/request-correction";
+import { isNewJobCardRequest } from "@/lib/parts-requests/approval-rule";
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
 import { emitJobCardRealtimeEvent, emitMaterialsRequestRealtimeEvent, REALTIME_EVENTS } from "@/lib/realtime/events";
 import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
@@ -111,7 +113,7 @@ export async function getRequestActivity(
   };
 }
 
-/** The Job Card's Inventory lines still to be issued — what its request should ask for. */
+/** The Job Card's Inventory lines still to be issued, with what of it is not in stock now. */
 async function remainingLines(db: DbClient, workOrderId: string) {
   const open = (await getMaterialFulfillmentForWorkOrder(db, workOrderId)).filter((f) => f.remaining_qty > 1e-9);
   if (open.length === 0) return [];
@@ -127,7 +129,8 @@ async function remainingLines(db: DbClient, workOrderId: string) {
       description: f.description,
       part_number: f.part_number,
       ss_rec_code: r?.ss_rec_code ?? null,
-      quantity: Math.round(f.remaining_qty * 100) / 100,
+      quantity: round2(f.remaining_qty),
+      shortage: round2(f.shortage_qty),
       unit: f.unit,
       inventory_material_key: r?.inventory_material_key ?? null,
       unit_price: r?.estimated_unit_cost != null ? Number(r.estimated_unit_cost) : null,
@@ -135,6 +138,23 @@ async function remainingLines(db: DbClient, workOrderId: string) {
     };
   });
 }
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+type JobCardLines = Awaited<ReturnType<typeof remainingLines>>;
+
+/**
+ * What a corrected request asks for. The request made with a New Job Card asks
+ * for everything still to be issued. A later one asks for the shortage only;
+ * when nothing is short (the material was in stock all along) it follows the
+ * Job Card's lines, so the Manager can still approve it and it can be closed.
+ */
+function wantedLines(lines: JobCardLines, remarks: string | null): JobCardLines {
+  const short = isNewJobCardRequest(remarks) ? [] : lines.filter((l) => l.shortage > 0);
+  return short.length > 0 ? short.map((l) => ({ ...l, quantity: l.shortage })) : lines;
+}
+
+const remarksOf = async (db: DbClient, requestId: string) => (await db.parts_requests.findUnique({ where: { id: requestId }, select: { remarks: true } }))?.remarks ?? null;
 
 async function requestLines(db: DbClient, requestId: string) {
   return db.parts_request_items.findMany({ where: { parts_request_id: requestId }, orderBy: [{ created_at: "asc" }, { id: "asc" }] });
@@ -148,8 +168,13 @@ const comparable = (i: { description: string; unit: string | null; quantity_requ
 /** The returned request now asks for what the Job Card still needs, so the Manager may approve it. */
 export async function isRequestCorrected(db: DbClient, requestId: string, workOrderId: string | null): Promise<boolean> {
   if (!workOrderId) return false;
-  const [lines, items] = await Promise.all([remainingLines(db, workOrderId), requestLines(db, requestId)]);
-  return lines.length > 0 && sameRequestLines(items.map(comparable), lines);
+  const [lines, items, remarks] = await Promise.all([remainingLines(db, workOrderId), requestLines(db, requestId), remarksOf(db, requestId)]);
+  if (lines.length === 0) return false;
+  const asked = items.map(comparable);
+  if (sameRequestLines(asked, lines)) return true;
+  // Stock moves between the correction and the approval, so a later request is
+  // right as long as it covers every shortage and asks for no more than is needed.
+  return !isNewJobCardRequest(remarks) && coversShortage(asked, lines);
 }
 
 const snapshot = (i: Awaited<ReturnType<typeof requestLines>>[number]) => ({
@@ -267,7 +292,8 @@ export type SyncedRequest = { id: string; number: string | null };
 export async function syncReturnedRequestInTx(tx: BackendTransaction, context: CurrentUserContext, workOrderId: string): Promise<SyncedRequest | null> {
   const active = await getActiveRequest(tx, workOrderId);
   if (!active || !(await getReturnedRequests(tx, [active.id])).has(active.id)) return null;
-  const [lines, items] = await Promise.all([remainingLines(tx, workOrderId), requestLines(tx, active.id)]);
+  const [open, items, remarks] = await Promise.all([remainingLines(tx, workOrderId), requestLines(tx, active.id), remarksOf(tx, active.id)]);
+  const lines = wantedLines(open, remarks);
   // Nothing to ask for (only manual lines, or everything already issued): the
   // request is left as it was; the Job Card says what is still open.
   if (lines.length === 0 || sameRequestLines(items.map(comparable), lines)) return null;

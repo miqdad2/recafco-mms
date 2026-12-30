@@ -759,6 +759,11 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
     });
     const msg = await rejects(service.requestJobCardClosure(dataEntry, jc.id, ""), /pending required materials/i, "closure with pending materials");
     assert((await status(jc.id)) === "Approved", "status changed after refusal");
+    // Process Materials issues stock on hand only; it never receives.
+    await rejects(processJobCardMaterials(manager, jc.id), /not in stock/i, "issue without stock");
+    await prisma.offline_inventory_movements.create({
+      data: { movement_type: "RECEIVED", movement_date: new Date(), manual_material_name: `${tag} C1 gasket`, category: "Other", quantity: 2, unit: "PCS", created_by: dataEntry.userId },
+    });
     const done = await processJobCardMaterials(manager, jc.id);
     assert(done.issuedCount === 1, `issued ${done.issuedCount}`);
     await service.requestJobCardClosure(dataEntry, jc.id, "materials done");
@@ -790,7 +795,7 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
     return `winner → ${final}`;
   });
 
-  await check("C5", "Mixed materials: stocked item issued directly (no receive), shortage received then issued; balances exact", async () => {
+  await check("C5", "Mixed materials: stocked item issued, missing item never received by issuing; issued once delivered; balances exact", async () => {
     const jc = await makeJobCard("C5 mixed materials");
     const stocked = `${tag} C5 stocked filter`;
     const missing = `${tag} C5 new hose`;
@@ -807,6 +812,12 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
         { work_order_id: jc.id, description: missing, quantity_required: 3, unit_of_measure: "PCS", created_by: dataEntry.userId },
       ],
     });
+    const first = await processJobCardMaterials(manager, jc.id);
+    assert(first.issuedCount === 1 && first.shortCount === 1, `first run ${JSON.stringify(first)}`);
+    assert((await balance(missing)) === 0 && (await prisma.offline_inventory_movements.count({ where: { manual_material_name: missing } })) === 0, "missing item moved without a delivery");
+    await prisma.offline_inventory_movements.create({
+      data: { movement_type: "RECEIVED", movement_date: new Date(), manual_material_name: missing, category: "Other", quantity: 3, unit: "PCS", related_work_order_id: jc.id, created_by: dataEntry.userId },
+    });
     const done = await processJobCardMaterials(manager, jc.id);
     const moves = await prisma.offline_inventory_movements.findMany({ where: { related_work_order_id: jc.id }, select: { movement_type: true, manual_material_name: true, quantity: true } });
     const of = (name: string, type: string) => moves.filter((m) => m.manual_material_name === name && m.movement_type === type).map((m) => Number(m.quantity));
@@ -814,9 +825,9 @@ await check("R2", "Manager Edit / Correct refuses hours-over-dates entries (no s
     assert(JSON.stringify(of(missing, "RECEIVED")) === "[3]" && JSON.stringify(of(missing, "ISSUED")) === "[3]", `missing moves ${JSON.stringify(moves)}`);
     assert((await balance(stocked)) === 3 && (await balance(missing)) === 0, `balances ${await balance(stocked)} / ${await balance(missing)}`);
     const again = await processJobCardMaterials(manager, jc.id);
-    assert(again.issuedCount === 0 && again.receivedCount === 0, "second run moved stock again");
+    assert(again.issuedCount === 0, "second run moved stock again");
     await service.requestJobCardClosure(dataEntry, jc.id, "");
-    return `received ${done.receivedCount}, issued ${done.issuedCount}; balances 3 / 0; repeat run moved nothing`;
+    return `issued ${first.issuedCount} + ${done.issuedCount}; balances 3 / 0; repeat run moved nothing`;
   });
 
   // Database connection recovery: every connection of THIS test database is

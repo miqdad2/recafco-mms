@@ -4,7 +4,8 @@ import type { CurrentUserContext } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { AppError } from "@/lib/errors/app-error";
 import { assertActiveUser, assertBackendPermission } from "@/lib/backend/security/guards";
-import { isManagerRole } from "@/lib/security/permissions";
+import { canViewCosts, isManagerRole } from "@/lib/security/permissions";
+import { withoutLaborCosts } from "@/lib/work-orders/hide-labor-costs";
 import { writeAuditLog } from "@/lib/audit/log";
 import { emitWorkerProfileRealtimeEvent } from "@/lib/realtime/events";
 import { normalizeMaterialKey } from "@/lib/materials/normalize-material";
@@ -22,9 +23,8 @@ export { isSalaryPending };
 // that hand a worker list straight to a Data-Entry-reachable client
 // component (Worker Profiles, Worker Activity) call this first — it zeroes
 // every salary field out of the actual payload for non-Managers, rather
-// than only hiding them client-side. hourly_rate itself is left untouched,
-// matching the existing canViewCosts convention ("cost visibility still
-// respects canViewCosts where the app already uses it").
+// than only hiding them client-side. hourly_rate is removed separately, by
+// canViewCosts (withoutLaborCosts, lib/work-orders/hide-labor-costs.ts).
 //
 // Worker Profile Data Entry Contact Fields and Manager Salary Only Unit
 // 10G.41D, Task 1/3: reporting_manager/nationality are no longer stripped
@@ -227,8 +227,11 @@ export async function listWorkerProfiles(opts?: {
 
 // Used by the Job Card Internal Team roster picker — always active-only,
 // grouped by worker_type on the client.
-export async function getActiveWorkerProfilesForAssignment(): Promise<WorkerProfileRow[]> {
-  return listWorkerProfiles({ activeOnly: true });
+// The list is sent to the browser: no salary for non-Managers, no rate without
+// cost permission.
+export async function getActiveWorkerProfilesForAssignment(context: CurrentUserContext): Promise<WorkerProfileRow[]> {
+  const workers = (await listWorkerProfiles({ activeOnly: true })).map((w) => stripSalaryForNonManager(w, isManagerRole(context)));
+  return canViewCosts(context) ? workers : withoutLaborCosts(workers);
 }
 
 // Task 3: "Prevent duplicate active worker with same normalized name and

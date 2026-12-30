@@ -4,7 +4,9 @@ import { getActiveRequest, getRequestActivity, getReturnedRequests, isRequestCor
 import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
 import type { BackendTransaction } from "@/lib/backend/shared/transaction";
 import type { prisma } from "@/lib/db/prisma";
+import { awaitsApproval } from "@/lib/parts-requests/approval-rule";
 import { returnBlockedReason } from "@/lib/parts-requests/request-correction";
+import { getMaterialFulfillmentForWorkOrders } from "@/lib/work-orders/material-fulfillment";
 
 // Read-only facts for the correction screens (Job Card, Edit Job Card,
 // Materials Request, Daily Activity). The actions check everything again.
@@ -32,6 +34,8 @@ export type RequestFacts = {
   corrected: boolean;
   items: RequestItemFact[];
   coveredByStock: boolean;
+  /** Made for an open Job Card and not approved yet: nothing may be received. */
+  needsApproval: boolean;
 };
 
 const norm = (v: string | null | undefined) => (v ?? "").trim().toLowerCase();
@@ -43,7 +47,7 @@ export async function getRequestFacts(db: DbClient, requestIds: string[]): Promi
     db.parts_requests.findMany({
       where: { id: { in: requestIds } },
       select: {
-        id: true, parts_request_number: true, status: true, updated_at: true, work_order_id: true,
+        id: true, parts_request_number: true, status: true, remarks: true, updated_at: true, work_order_id: true,
         parts_request_items: {
           orderBy: [{ created_at: "asc" }, { id: "asc" }],
           select: { id: true, part_id: true, description: true, quantity_requested: true, issued_quantity: true, unit: true },
@@ -86,6 +90,10 @@ export async function getRequestFacts(db: DbClient, requestIds: string[]): Promi
     stock.set(key, units);
   }
 
+  const jobCards = await getMaterialFulfillmentForWorkOrders(db, [...new Set(active.flatMap((r) => (r.work_order_id ? [r.work_order_id] : [])))]);
+  const stillNeeded = (workOrderId: string | null, item: { description: string; unit: string }) =>
+    (jobCards.get(workOrderId ?? "") ?? []).find((f) => norm(f.description) === norm(item.description) && norm(f.unit) === norm(item.unit))?.remaining_qty ?? 0;
+
   await Promise.all(
     requests.map(async (r) => {
       const facts = r.parts_request_items.map<RequestItemFact>((i) => {
@@ -105,9 +113,12 @@ export async function getRequestFacts(db: DbClient, requestIds: string[]): Promi
         returned: back ? { reason: back.reason, byName: back.byId ? nameOf.get(back.byId) ?? null : null, at: back.at.toISOString() } : null,
         corrected: back ? await isRequestCorrected(db, r.id, r.work_order_id) : false,
         items: facts,
+        // A shortage request asks for less than the Job Card needs: stock on
+        // hand covers it only when it covers everything still to be issued.
         coveredByStock:
           nothingReceived && facts.length > 0 &&
-          facts.every((i) => i.otherUnitOnly || i.onHand.some((u) => norm(u.unit) === norm(i.unit) && u.quantity >= i.quantity - 1e-9)),
+          facts.every((i) => i.otherUnitOnly || i.onHand.some((u) => norm(u.unit) === norm(i.unit) && u.quantity >= Math.max(i.quantity, stillNeeded(r.work_order_id, i)) - 1e-9)),
+        needsApproval: !back && awaitsApproval(r),
       });
     })
   );

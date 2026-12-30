@@ -58,6 +58,7 @@ import {
   OPEN_JOB_CARD_STATUSES,
   NEEDS_UPDATE_LABEL,
 } from "@/lib/work-orders/simplified-status";
+import { AWAITING_APPROVAL_LABEL } from "@/lib/parts-requests/approval-rule";
 import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
 import { getPartsRequestVisibilityFilter, canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { getTechnicianPickerOptions } from "@/lib/technicians/picker-options";
@@ -1307,10 +1308,10 @@ export default async function PartsRequestsPage({
                         <td className="px-2.5 py-1.5 text-xs text-[#111827]">
                           <p className="whitespace-nowrap">Requested <span className="font-semibold">{formatQty(totals.requested)}</span></p>
                           <p className="whitespace-nowrap">Received <span className="font-semibold">{formatQty(totals.issued)}</span></p>
-                          <p className={`font-semibold ${rowFacts?.returned || rowFacts?.coveredByStock ? "text-amber-700" : rowHelperClass}`}>
+                          <p className={`font-semibold ${rowFacts?.returned || rowFacts?.coveredByStock || rowFacts?.needsApproval ? "text-amber-700" : rowHelperClass}`}>
                             {rowFacts?.returned
                               ? rowFacts.corrected ? "Corrected — Manager to approve" : "Returned for correction"
-                              : rowFacts?.coveredByStock ? "Already in stock — do not receive" : jobCardHelper.label}
+                              : rowFacts?.coveredByStock ? "Already in stock — do not receive" : rowFacts?.needsApproval ? AWAITING_APPROVAL_LABEL : jobCardHelper.label}
                           </p>
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-1.5">
@@ -1333,7 +1334,7 @@ export default async function PartsRequestsPage({
                             >
                               Open
                             </Link>
-                            {canReceive && jobCardHelper.canReceive && !rowFacts?.returned && !rowFacts?.coveredByStock ? (
+                            {canReceive && jobCardHelper.canReceive && !rowFacts?.returned && !rowFacts?.coveredByStock && !rowFacts?.needsApproval ? (
                               <Link
                                 href={sendPreviewHref(request.id, listState)}
                                 scroll={false}

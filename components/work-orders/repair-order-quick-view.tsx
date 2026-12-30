@@ -31,6 +31,8 @@ import {
 } from "@/lib/work-orders/simplified-status-display";
 import { materialsReceiptStatus, materialsReceiptStatusTone } from "@/lib/display/parts-request-labels-display";
 import { formatDateTime } from "@/lib/utils";
+import { jobCardMaterialsHref } from "@/lib/work-orders/daily-activity-return";
+import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 
 // ── Data contract ─────────────────────────────────────────────────────────────
 
@@ -574,10 +576,12 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
     hasRequiredMaterialsTracking &&
     data.canReceiveMaterials &&
     jobCardIsOpen &&
+    // No open request: Request Materials for This Job (below) is the next step.
+    hasActiveMaterialsRequest &&
     (materialsAvailability === "shortage" || materialsAvailability === "partial");
   const showMaterialsCompletedLabel = hasRequiredMaterialsTracking && materialsAvailability === "fulfilled";
   const issueMaterialLabel = materialsAvailability === "partial" ? "Issue Available" : "Issue Material";
-  const receiveMaterialLabel = materialsAvailability === "partial" ? "Receive Shortage" : "Receive Materials";
+  const receiveMaterialLabel = activePartsRequest?.status === "Requested" ? "View Request" : materialsAvailability === "partial" ? "Receive Shortage" : "Receive Materials";
   // Issue links to the Job Card detail page's Materials section, where the
   // real per-material Issue links (Unit 6/8C) live — this popup doesn't have
   // the per-material balance-key granularity to issue directly. Receive
@@ -653,7 +657,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
   // whether the record's raw status has since moved past "Under Review".
   const showEditResubmit = data.hasPendingCorrection && (data.isCreator || data.canManage);
   const showAddMaterialsForCorrection =
-    showEditResubmit && data.canCreateParts && !hasActiveMaterialsRequest;
+    showEditResubmit && data.canManage && isJobCardEditable(data.status) && !hasActiveMaterialsRequest;
   // Data Entry Correction Note Visibility Cleanup Task 3: when materials
   // were already requested before/alongside the correction, "Add Materials"
   // would just hit the duplicate-request error — offer "Update Materials"
@@ -716,8 +720,8 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
   const nextActionText = (() => {
     if (data.status === "Closed") return "This Job Card is closed.";
     if (data.status === "Closure Requested") return "Waiting for Manager closure approval.";
-    if (materialsAvailability === "shortage") return "Materials are pending. Receive materials when they arrive.";
-    if (materialsAvailability === "partial") return "Some materials are available. Issue available stock and receive shortage later.";
+    if (materialsAvailability === "shortage") return hasActiveMaterialsRequest ? "Materials are pending. They can be issued after the delivery is received." : "Materials are not in stock. Request the missing quantity.";
+    if (materialsAvailability === "partial") return hasActiveMaterialsRequest ? "Part of the materials is in stock. Issue it now; the rest is on the open request." : "Part of the materials is in stock. Issue it now and request the missing quantity.";
     if (hasAnyAssignment && materialsAvailability === "issuable") return "Materials are available. Issue materials to this Job Card.";
     if (!hasRequiredMaterialsTracking && data.open_parts_requests_count > 0) return "Materials are pending. Receive materials before continuing.";
     if (!hasAnyAssignment) return "Assign workers to start tracking work.";
@@ -1206,7 +1210,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
                         href={`/store/parts-requests/new?repair_order_id=${data.id}`}
                         className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-1.5 text-sm font-bold text-[#111827] hover:bg-gray-50"
                       >
-                        Request Materials <ArrowRight className="h-3.5 w-3.5" />
+                        Request Materials for This Job <ArrowRight className="h-3.5 w-3.5" />
                       </Link>
                     )}
                   </div>
@@ -1278,7 +1282,7 @@ export function RepairOrderQuickView({ data }: { data: QuickViewData }) {
                   )}
                   {showAddMaterialsForCorrection && (
                     <Link
-                      href={`/store/parts-requests/new?repair_order_id=${data.id}`}
+                      href={jobCardMaterialsHref(data.id)}
                       className="inline-flex items-center justify-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-bold text-red-700 hover:bg-red-50"
                     >
                       Add Materials <ArrowRight className="h-4 w-4" />

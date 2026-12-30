@@ -47,6 +47,7 @@ import { emitOfflineInventoryRealtimeEvent, emitJobCardRealtimeEvent, REALTIME_E
 import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { syncPartsRequestStatusAfterFullIssueInTx } from "@/lib/backend/parts-requests/service";
 import { lockOpenJobCardForActivity } from "@/lib/backend/work-orders/repository";
+import { assertNotOverIssuing, assertReceivedOnRequest } from "@/lib/backend/store/job-card-stock-guard";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
 
 export type OfflineMovementState =
@@ -711,23 +712,29 @@ export async function receiveOfflineMaterialAction(
       }
     }
 
-    const created = await prisma.offline_inventory_movements.create({
-      data: {
-        movement_type:         "RECEIVED",
-        movement_date:         new Date(movementDate),
-        part_id:               partId,
-        manual_material_name:  isManual ? manualName : null,
-        manual_part_number:    isManual ? manualPartNum : null,
-        ss_rec_code:           ssRecCode,
-        category:              normalizeCategory(category),
-        quantity:              qty,
-        unit,
-        counterparty,
-        reference_number:      refNum,
-        related_work_order_id: woIdRaw,
-        remarks,
-        created_by:            context.userId,
-      },
+    const created = await withBackendTransaction(context.userId, async (tx) => {
+      if (woIdRaw) {
+        await lockOpenJobCardForActivity(tx, woIdRaw);
+        await assertReceivedOnRequest(tx, woIdRaw, { part_id: partId, manual_material_name: manualName, unit });
+      }
+      return tx.offline_inventory_movements.create({
+        data: {
+          movement_type:         "RECEIVED",
+          movement_date:         new Date(movementDate),
+          part_id:               partId,
+          manual_material_name:  isManual ? manualName : null,
+          manual_part_number:    isManual ? manualPartNum : null,
+          ss_rec_code:           ssRecCode,
+          category:              normalizeCategory(category),
+          quantity:              qty,
+          unit,
+          counterparty,
+          reference_number:      refNum,
+          related_work_order_id: woIdRaw,
+          remarks,
+          created_by:            context.userId,
+        },
+      });
     });
 
     receiptId = created.id;
@@ -878,6 +885,7 @@ export async function issueOfflineMaterialAction(
         else if (m.movement_type === "ISSUED") available -= q;
       }
 
+      if (woIdRaw) await assertNotOverIssuing(tx, woIdRaw, { part_id: partId, manual_material_name: manualName, unit }, qty);
       if (available <= 0) {
         throw new Error("Not enough stock available. Receive material first or adjust the requested quantity.");
       }

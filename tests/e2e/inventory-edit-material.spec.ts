@@ -189,6 +189,10 @@ test("Data Entry: edits, no Delete, no cost; a Job Card locks identity but keeps
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByText("Material Updated Successfully")).toBeVisible({ timeout: 15_000 });
 
+  // No stock yet: issuing never receives it. A delivery comes in.
+  const by = (await prisma.auth_users.findUniqueOrThrow({ where: { email: DATA_ENTRY.email } })).profile_id;
+  await prisma.offline_inventory_movements.create({ data: { movement_type: "RECEIVED", movement_date: new Date(), manual_material_name: USED, category: "Mechanical Materials", quantity: 2, unit: "Packet", created_by: by } });
+
   // The Job Card still finds its material after the edit.
   await page.goto("/maintenance/daily-activity");
   await page.getByRole("button", { name: new RegExp(jobCardNumber.replace(/\//g, "\\/")) }).first().click();

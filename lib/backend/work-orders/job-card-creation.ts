@@ -10,6 +10,7 @@ import { withBackendTransaction } from "@/lib/backend/shared/transaction";
 import { createMaintenanceWorkflowInstanceForWorkOrder } from "@/lib/backend/workflows/engine";
 import { notifyWorkflowEvent } from "@/lib/backend/notifications/safe-notifications";
 import { createPartsRequest } from "@/lib/backend/parts-requests/service";
+import { NEW_JOB_CARD_REQUEST_REMARKS } from "@/lib/parts-requests/approval-rule";
 import { assignTechnicians } from "@/lib/backend/work-orders/service";
 import { assignInternalTeamRoster } from "@/lib/backend/work-orders/worker-roster";
 import { canRequestTimeCorrection, recordManualWorkTime } from "@/lib/backend/work-orders/work-time-corrections";
@@ -696,7 +697,7 @@ async function runAfterCommit(
     try {
       await createPartsRequest(context, {
         workOrderId: work_order_id,
-        remarks: "Auto-created from the Job Card's Required Parts list at creation.",
+        remarks: NEW_JOB_CARD_REQUEST_REMARKS,
         items: inventoryRows.map((row) => ({
           part_id: null,
           description: row.description,
@@ -712,7 +713,7 @@ async function runAfterCommit(
           entered_unit_price: null,
           price_basis: null,
         })),
-      });
+      }, undefined, { withNewJobCard: true });
     } catch (error) {
       warnings.materialsRequestFailed = true;
       await logSystemError({

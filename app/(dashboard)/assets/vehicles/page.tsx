@@ -127,7 +127,7 @@ export default async function VehiclesPage({
   const canAssignAtCreation =
     context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign");
   const newJobCardActiveWorkers =
-    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment() : [];
+    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment(context) : [];
   const newJobCardDismissHref = listHref({ q: query, category, status, insurance: insuranceFilter, registration: registrationFilter, page });
 
   // ── Fleet-wide data (unaffected by the table's own filters) — feeds the

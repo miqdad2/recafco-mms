@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { askManagerToReturn, checkReturnReason, openRequestStep, returnBlockedReason, sameRequestLines, shortRequestNumber } from "@/lib/parts-requests/request-correction";
+import { askManagerToReturn, checkReturnReason, openRequestMessage, openRequestStep, returnBlockedReason, sameRequestLines, shortRequestNumber } from "@/lib/parts-requests/request-correction";
+import { awaitsApproval, NEW_JOB_CARD_REQUEST_REMARKS } from "@/lib/parts-requests/approval-rule";
+import { stockNeedText } from "@/lib/work-orders/stock-need";
 import { canTransition } from "@/lib/workflows/status-rules";
 
 const N = "REC/STORE/PR/0071";
@@ -51,5 +53,23 @@ describe("Return Request for Correction", () => {
     assert.equal(openRequestStep(base), "receive");
     assert.equal(openRequestStep({ ...base, status: "Requested", returned: true }), "correct");
     assert.equal(openRequestStep({ ...base, status: "Requested", returned: true, corrected: true }), "approve");
+  });
+
+  it("a shortage request waits for approval; stock on hand can still be issued meanwhile", () => {
+    const base = { status: "Requested", returned: false, corrected: false, coveredByStock: false, jobCardLinesOpen: true, jobCardStockOnHand: false, needsApproval: true };
+    assert.equal(openRequestStep(base), "await_approval");
+    assert.equal(openRequestStep({ ...base, needsApproval: false }), "receive");
+    assert.match(openRequestMessage("await_approval", N, "Requested", false), /PR\/0071.*approv/i);
+    // The request made with the New Job Card keeps its own rule; the text must match exactly.
+    assert.ok(awaitsApproval({ status: "Requested", remarks: null }));
+    assert.ok(awaitsApproval({ status: "Requested", remarks: "Auto-created" }));
+    assert.ok(!awaitsApproval({ status: "Requested", remarks: NEW_JOB_CARD_REQUEST_REMARKS }));
+    assert.ok(!awaitsApproval({ status: "Approved", remarks: null }));
+  });
+
+  it("says what is in stock and what is missing", () => {
+    assert.equal(stockNeedText({ available_now: 1, shortage_qty: 3 }), "1 in stock · 3 needed");
+    assert.equal(stockNeedText({ available_now: 0, shortage_qty: 4 }), "0 in stock · 4 needed");
+    assert.equal(stockNeedText({ available_now: 9, shortage_qty: 0 }), null);
   });
 });

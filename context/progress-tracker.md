@@ -2,6 +2,27 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Shortage on an open Job Card needs approval (2026-12-30, branch feature/shortage-approval on 36a0f94; no migration, no permission change; not pushed or deployed)
+
+- **Fault (confirmed on the combined build):** with 1 PCS in stock and 4 needed, Process Materials recorded RECEIVED 3 and ISSUED 4 with no approved request and no delivery, from the screen and from the server action. An unapproved request was even marked Issued.
+- **Decision:** materials added later to an open Job Card need the Manager's approval for the shortage only. New Job Card rules are unchanged.
+- **Process Materials issues only stock on hand and never receives.** Missing quantity is shown as "1 in stock · 3 needed" (`lib/work-orders/stock-need.ts`). **Request Materials for This Job** opens the form with the shortage filled in (`shortage-prefill.ts`); if the Job Card already has an open request, that one is shown instead.
+- **Server guards** (`lib/backend/store/job-card-stock-guard.ts`, `lib/parts-requests/approval-rule.ts`): stock and remaining quantity are rechecked under the Job Card and material locks; a shortage request is received only after approval; Inventory Control cannot issue more than the Job Card still needs, nor receive a material a Job Card is waiting for. Approval adds no stock. Closure stays blocked while a quantity is outstanding.
+- A New Job Card line with no stock is now completed by its request, approval and receipt, because Process Materials no longer receives.
+- **Known limit:** the Manager cannot return a shortage request for correction once stock was issued to that Job Card after the request was made.
+- **Worker rates and salaries** were in the page data (not on screen) for Data Entry, Engineer and Technician. They are now removed on the server: `getActiveWorkerProfilesForAssignment(context)` and `lib/work-orders/hide-labor-costs.ts`. New code that sends worker or labour data to a page must use them.
+- Tests: `tests/integration/shortage-approval.integration.test.ts`, `tests/e2e/shortage-approval.spec.ts`, `tests/unit/hide-labor-costs.test.ts`; outdated selectors updated in the older e2e suites (disposable *_test database only).
+
+## Add Materials opens the Job Card's Materials editor (2026-12-29, branch feature/add-materials-routing from af92ded; no migration, no permission change; not pushed or deployed)
+
+- **Fault (REC/MD/MECH/JOB/0036, an ordinary open card):** Add Materials on Daily Activity opened the request wizard (`/store/parts-requests/new?repair_order_id=`) for every card. af92ded had already changed that link, but the correction banner on the Job Card page and the Job Card quick view still opened the wizard, and Save / Cancel lost the filter and the selected card.
+- **Now:** Add Materials always means Edit Job Card → Materials. The wizard link is called **Request Materials for This Job**, shown apart, and not while a request is open. Users who may not edit Job Cards see only that one.
+- **Return trip:** `lib/work-orders/daily-activity-return.ts` builds every link. Filters travel as values (`from=daily-activity&status=…`, posted as `return_*`), never as an address. Daily Activity takes `?card=<id>`: that card is selected, and still listed (with a note) when it no longer matches the filter.
+- **What saving does (unchanged):** adds lines to the Job Card only. No Materials Request, no stock movement, no Inventory item, no closure request. Only a request the Manager returned is updated, and goes back for approval. The editor now says this, and warns when more is asked than is in stock.
+- Daily Activity shows the open request's number, status and next step, and lists every material line by name, manual ones included.
+- **Open question, answered 2026-12-29:** a shortage on an open Job Card now needs the Manager's approval; see "Shortage on an open Job Card" above.
+- Tests: `tests/unit/daily-activity-return.test.ts`, `tests/integration/add-materials-open-job-card.integration.test.ts`, `tests/e2e/add-materials-daily-activity.spec.ts` (disposable *_test database only).
+
 ## Urgent release 2026-12-29: exact-item receiving (branch release/mms-urgent-20261229 from 9783356; no migration; not pushed or deployed)
 
 - **Fault:** receiving a Job Card Materials Request ignored the line's Inventory link and unit. It took the unit of a Job Card line with the same name, else PCS. PR/0071 (15 Nos of a coded item) became a second, uncoded 15 PCS record.

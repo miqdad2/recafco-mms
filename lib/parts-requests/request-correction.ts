@@ -75,8 +75,20 @@ export function sameRequestLines(a: ComparableLine[], b: ComparableLine[]): bool
   return left.every((k, i) => k === right[i]);
 }
 
+/** The request asks only for Job Card lines, never more than is still needed, and covers every shortage. */
+export function coversShortage(asked: ComparableLine[], lines: Array<ComparableLine & { shortage: number }>): boolean {
+  const key = (l: ComparableLine) => `${l.description.trim().toLowerCase()}|${(l.unit ?? "").trim().toLowerCase()}`;
+  const byKey = new Map(asked.map((l) => [key(l), l.quantity]));
+  if (asked.length === 0 || byKey.size !== asked.length) return false;
+  const needed = new Map(lines.map((l) => [key(l), l]));
+  return (
+    asked.every((a) => a.quantity <= (needed.get(key(a))?.quantity ?? 0) + 1e-9) &&
+    lines.every((l) => l.shortage <= (byKey.get(key(l)) ?? 0) + 1e-9)
+  );
+}
+
 /** What an open request needs next, in one place for every screen. */
-export type OpenRequestStep = "correct" | "approve" | "process" | "return" | "receive";
+export type OpenRequestStep = "correct" | "approve" | "process" | "return" | "receive" | "await_approval";
 
 export function openRequestStep(r: {
   status: string;
@@ -87,10 +99,13 @@ export function openRequestStep(r: {
   /** The Job Card still has Inventory lines to issue / some of that stock is on hand. */
   jobCardLinesOpen: boolean;
   jobCardStockOnHand: boolean;
+  /** Made after the Job Card was created and not approved yet (approval-rule.ts). */
+  needsApproval?: boolean;
 }): OpenRequestStep {
   if (r.returned) return r.corrected ? "approve" : "correct";
-  if (r.jobCardLinesOpen) return r.jobCardStockOnHand ? "process" : "receive";
-  return r.coveredByStock ? "return" : "receive";
+  const arriving = r.needsApproval ? "await_approval" : "receive";
+  if (r.jobCardLinesOpen) return r.jobCardStockOnHand ? "process" : arriving;
+  return r.coveredByStock ? "return" : arriving;
 }
 
 export function openRequestMessage(step: OpenRequestStep, number: string | null | undefined, status: string, canApprove: boolean): string {
@@ -101,7 +116,9 @@ export function openRequestMessage(step: OpenRequestStep, number: string | null 
     case "approve":
       return canApprove ? `${name} was corrected. Please check it and approve it again.` : `${name} was corrected. It is waiting for the Manager's approval.`;
     case "process":
-      return "The material is in stock. Use Process Materials to issue it to this Job Card.";
+      return "Material is in stock. Use Process Materials to issue it to this Job Card.";
+    case "await_approval":
+      return canApprove ? `${name} is waiting for your approval. Please check it and approve it.` : `${name} is waiting for the Manager's approval.`;
     case "return":
       return canApprove
         ? `${name} ${requestStatusWord(status)}, but its material is already in stock. Return it for correction so Data Entry can correct the Job Card.`

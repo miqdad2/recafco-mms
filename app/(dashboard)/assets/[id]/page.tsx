@@ -219,7 +219,7 @@ export default async function AssetDetailPage({
   const canAssignAtCreation =
     context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign");
   const newJobCardActiveWorkers =
-    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment() : [];
+    showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment(context) : [];
   const newJobCardDismissHref = activeTab && activeTab !== "overview" ? `/assets/${id}?tab=${activeTab}` : `/assets/${id}`;
 
   // Maintenance summary

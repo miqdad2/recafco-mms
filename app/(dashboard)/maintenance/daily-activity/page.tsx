@@ -9,6 +9,7 @@ import { PageBackButton } from "@/components/layout/page-back-button";
 import { headerPrimaryBtn } from "@/components/layout/header-actions";
 import { WorkOrderWizard } from "@/components/work-orders/work-order-wizard";
 import { getAssetPickerOptions } from "@/lib/assets/picker-options";
+import { withoutLaborCosts } from "@/lib/work-orders/hide-labor-costs";
 import { getActiveWorkerProfilesForAssignment } from "@/lib/backend/workers/service";
 import { WORKERS_SECTION_ID, type DailyActivityCardData, type DailyActivityChip } from "@/components/work-orders/daily-activity-card";
 import { AutoRefresh } from "@/components/auto-refresh";
@@ -20,6 +21,9 @@ import { getWorkOrderVisibilityFilter } from "@/lib/work-orders/visibility";
 import { getRequestFacts } from "@/lib/backend/parts-requests/correction-state";
 import { openRequestMessage, openRequestStep } from "@/lib/parts-requests/request-correction";
 import { formatJobCardDate, isJobCardEditable } from "@/lib/work-orders/job-card-edit";
+import { editFromDailyActivityHref, readDailyActivityFilters } from "@/lib/work-orders/daily-activity-return";
+import { REQUEST_FOR_JOB_LABEL, requestForJobHref } from "@/lib/work-orders/stock-need";
+import { displayPartsRequestStatus } from "@/lib/display/parts-request-labels-display";
 import { canManageOfflineInventory } from "@/lib/store/offline-inventory-data";
 import { canReceiveIssueMaterials } from "@/lib/parts-requests/visibility";
 import { ACTIVE_JOB_CARD_STATUSES, CLOSURE_REQUESTED_STATUS } from "@/lib/work-orders/simplified-status";
@@ -80,6 +84,9 @@ type SearchParamsShape = {
   // "1" opens the existing New Job Card wizard over this page (same
   // ?new_job_card=1 convention as the Job Cards list).
   new_job_card?: string;
+  // The Job Card to select (back from Edit Job Card); listed even when it no
+  // longer matches the filters.
+  card?: string;
 };
 
 // This page's own filters, kept when the New Job Card wizard opens/closes.
@@ -279,8 +286,9 @@ export default async function DailyActivityPage({
   const canEditJobCards = hasPermission(context, "work_orders.manage");
   // No Workers / No Materials Required — same roles as Request Closure.
   const canConfirmRequirements = canConfirmClosureRequirements(context);
-  // Add Materials opens the existing Job Card Materials Request form — the
-  // same gate its server action enforces (createPartsRequest).
+  // Request Materials for This Job opens the Job Card Materials Request form —
+  // the same gate its server action enforces (createPartsRequest). Add
+  // Materials is separate: it opens the Job Card's own Materials editor.
   const canCreateMaterialsRequest = hasPermission(context, "parts_requests.create") || canEditJobCards;
   // Create New Job Card — the same gate and wizard data as the Job Cards
   // list (canCreateJobCard / canAssignAtCreation there); the wizard and the
@@ -291,7 +299,7 @@ export default async function DailyActivityPage({
   const [newJobCardAssets, newJobCardActiveWorkers] = showNewJobCardModal
     ? await Promise.all([
         getAssetPickerOptions(),
-        canAssignAtCreation ? getActiveWorkerProfilesForAssignment() : Promise.resolve([]),
+        canAssignAtCreation ? getActiveWorkerProfilesForAssignment(context) : Promise.resolve([]),
       ])
     : [[], []];
   // Manual Worker Time Entry: Data Entry (with work_orders.assign) or Super
@@ -299,6 +307,8 @@ export default async function DailyActivityPage({
   const canRequestManualTime = canRequestTimeCorrection(context);
 
   const visibilityFilter = getWorkOrderVisibilityFilter(context);
+  // Kept while a Job Card is edited, so Save and Cancel come back here.
+  const returnFilters = readDailyActivityFilters((key) => sp[key as keyof SearchParamsShape]);
 
   // Task 1 exception: a non-Closed Job Card outside the normal Active bucket
   // (e.g. a legacy/edge-case status) still shows, with a warning badge, if
@@ -419,17 +429,17 @@ export default async function DailyActivityPage({
 
   const jobCardIds = jobCardRows.map((w) => w.id);
   // Manual materials / outside services per Job Card: not part of the
-  // Inventory issue summary below, only counted so a Job Card that has just
-  // manual lines does not read "No materials added".
-  const manualRequirementCounts = new Map(
-    (
-      await prisma.workOrderRequiredPart.groupBy({
-        by: ["work_order_id"],
-        where: { work_order_id: { in: jobCardIds }, entry_type: "manual" },
-        _count: { _all: true },
-      })
-    ).map((g) => [g.work_order_id, g._count._all])
-  );
+  // Inventory issue summary below, but listed with it (and counted, so a Job
+  // Card that has just manual lines does not read "No materials added").
+  const manualLinesByCard = new Map<string, { id: string; description: string; quantity: number; unit: string }[]>();
+  for (const l of await prisma.workOrderRequiredPart.findMany({
+    where: { work_order_id: { in: jobCardIds }, entry_type: "manual" },
+    orderBy: [{ created_at: "asc" }, { id: "asc" }],
+    select: { id: true, work_order_id: true, description: true, quantity_required: true, unit_of_measure: true },
+  })) {
+    const line = { id: l.id, description: l.description, quantity: Number(l.quantity_required), unit: l.unit_of_measure };
+    manualLinesByCard.set(l.work_order_id, [...(manualLinesByCard.get(l.work_order_id) ?? []), line]);
+  }
   const [fulfillmentMap, laborMap, timeSourceMap, datesMap, requirementFactsMap] = await Promise.all([
     getMaterialFulfillmentForWorkOrders(prisma, jobCardIds),
     getWorkOrderLaborSummariesBulk(prisma, jobCardIds),
@@ -502,6 +512,10 @@ export default async function DailyActivityPage({
         ? openRequestMessage(requestStep, requestFacts.number, requestFacts.status, canApproveRequests)
         : null;
     const canCorrect = requestStep === "correct" && canEditJobCards && isJobCardEditable(wo.status);
+    const stockToIssue = materialsAvailability === "issuable" || materialsAvailability === "partial";
+    // Missing quantity and no request open for it: ask for it.
+    const canRequestShortage =
+      canCreateMaterialsRequest && !activeMaterialsRequest && (materialsAvailability === "shortage" || materialsAvailability === "partial") && ACTIVE_JOB_CARD_STATUSES.includes(wo.status) && wo.status !== CLOSURE_REQUESTED_STATUS;
 
     const hasInternalTeam = laborSummary.workers.length > 0;
     const teamWorkers = countedWorkers(laborSummary.workers);
@@ -588,7 +602,17 @@ export default async function DailyActivityPage({
       closureReady,
       workers: workerRows,
       requirements: { workers: requirements.workers, materials: requirements.materials },
-      materialsNeedProcessing: fulfillment.length > 0 && materialsIncomplete,
+      materialsNeedProcessing: materialsIncomplete && stockToIssue && requestFacts?.returned == null,
+      materialsNextStep:
+        requestStep === "correct"
+          ? canCorrect ? "Correct the returned request" : null
+          : requestStep === "approve" || (requestFacts?.returned == null && requestFacts?.status === "Requested")
+            ? canApproveRequests ? "Approve the Materials Request" : null
+            : canRequestShortage
+              ? "Request the missing materials"
+              : materialsIncomplete && requestStep === "receive" && canReceiveMaterials
+                ? "Receive the materials when they arrive"
+                : null,
       closureReturned,
       pendingTimeReviews,
       can: {
@@ -611,25 +635,18 @@ export default async function DailyActivityPage({
       needsMyAction: myAction !== null,
     });
 
-    // Unified Material Processing Flow Unit 10G.23 — replaces the old
-    // three-way "Issue Material" / "Issue Available" / "Receive Materials"
-    // split (which forced Data Entry to click Issue Available, then Receive
-    // Materials, then Issue Available again for a mixed Job Card) with one
-    // "Process Materials" action whenever this Job Card has required-
-    // materials tracking that isn't fully issued yet. The modal itself
-    // (components/work-orders/daily-activity-materials-modal.tsx) does the
-    // receive-then-issue work in one confirmed step via
-    // processJobCardMaterialsAction. Requires both existing gates (not a new
-    // permission) since Process Materials can do both a receive and an
-    // issue in the same click.
+    // Process Materials issues the stock on hand; it never receives. Shown
+    // only while something can be issued. Same two gates as its server action.
     const canProcessMaterials = canIssueMaterials && canReceiveMaterials;
-    const showProcessMaterials = fulfillment.length > 0 && materialsIncomplete && canProcessMaterials && !isClosureRequested && !isClosed && requestFacts?.returned == null;
-    const materialsActionHref = canCorrect ? `${detailHref}/edit?tab=materials&from=daily-activity` : activeMaterialsRequest ? `/store/parts-requests/${activeMaterialsRequest.id}` : `${detailHref}#parts`;
+    const showProcessMaterials = materialsIncomplete && stockToIssue && canProcessMaterials && !isClosureRequested && !isClosed && requestFacts?.returned == null;
+    const materialsActionHref = canCorrect ? editFromDailyActivityHref(wo.id, returnFilters, "materials") : canRequestShortage ? requestForJobHref(wo.id) : activeMaterialsRequest ? `/store/parts-requests/${activeMaterialsRequest.id}` : `${detailHref}#parts`;
     const materialsActionLabel = showProcessMaterials
       ? "Process Materials"
       : canCorrect
         ? "Correct Job Card"
-      : requestNote
+      : canRequestShortage
+        ? REQUEST_FOR_JOB_LABEL
+      : requestNote || (activeMaterialsRequest && materialsIncomplete)
         ? "View Request"
       : materialsChip.label === "Materials Completed"
         ? "Materials Completed"
@@ -647,9 +664,13 @@ export default async function DailyActivityPage({
         : materialsAvailability === "issuable"
           ? "All materials are available. Review and issue materials."
           : materialsAvailability === "shortage"
-            ? "Some materials need receiving before issue. Review and process materials."
+            ? activeMaterialsRequest
+              ? "Materials are not in stock yet. Issue them after the delivery is received."
+              : "Materials are not in stock. Request the missing quantity."
             : materialsAvailability === "partial"
-              ? "Some materials are available and some need receiving. Review and process materials."
+              ? activeMaterialsRequest
+                ? "Part of the materials is in stock. Issue it now; the rest is on the open request."
+                : "Part of the materials is in stock. Issue it now and request the missing quantity."
               : null);
 
     const isUnusualActiveSession = !ACTIVE_JOB_CARD_STATUSES.includes(wo.status) && laborSummary.has_active_session;
@@ -726,7 +747,7 @@ export default async function DailyActivityPage({
             // (Materials Pending / Ready to Issue / Partially Available)
             // each with their own button label ("Receive Materials" /
             // "Issue Material" / "Issue Available").
-            ? { message: materialAlert ?? "Materials need action.", buttonLabel: showProcessMaterials || requestNote ? materialsActionLabel : null, href: materialsActionHref }
+            ? { message: materialAlert ?? "Materials need action.", buttonLabel: showProcessMaterials || requestNote || canRequestShortage || activeMaterialsRequest ? materialsActionLabel : null, href: materialsActionHref }
             : materialsChip.label === "Materials Pending"
               // No work_order_required_parts tracking on this Job Card at
               // all (created before Required Materials existed, or has none)
@@ -791,6 +812,20 @@ export default async function DailyActivityPage({
       nextAction,
       myAction,
       requestNote,
+      openRequest:
+        activeMaterialsRequest && !isClosed
+          ? {
+              number: requestFacts?.number ?? null,
+              statusLabel: displayPartsRequestStatus(activeMaterialsRequest.status),
+              href: `/store/parts-requests/${activeMaterialsRequest.id}`,
+              next: isClosureRequested
+                ? "Waiting for the Manager's closure decision."
+                : requestFacts && requestStep
+                  ? // Stock on hand has its own line above; here only what the request waits for.
+                    openRequestMessage(requestStep === "process" || requestStep === "receive" ? (requestFacts.status === "Requested" ? "await_approval" : "receive") : requestStep, requestFacts.number, requestFacts.status, canApproveRequests)
+                  : null,
+            }
+          : null,
       closureReturn: closureReturned && latestClosureDecision ? latestClosureDecision : null,
       detailHref,
     };
@@ -834,7 +869,13 @@ export default async function DailyActivityPage({
       (statusFilter === "needs-action" ? (a.myAction?.rank ?? 9) - (b.myAction?.rank ?? 9) : 0) ||
       PRIORITY_RANK[a.priorityBucket] - PRIORITY_RANK[b.priorityBucket]
   );
-  const visible = sorted.slice(0, PAGE_SIZE);
+  // Back from Edit Job Card: that Job Card stays selected. When the saved
+  // change moved it out of this filter it is still listed first, with a note.
+  const returnedCard = sp.card ? (computed.find((c) => c.wo.id === sp.card) ?? null) : null;
+  const returnedCardOutsideFilter = returnedCard !== null && !filtered.includes(returnedCard);
+  const firstPage = sorted.slice(0, PAGE_SIZE);
+  const visible = returnedCard && !firstPage.includes(returnedCard) ? [returnedCard, ...firstPage] : firstPage;
+  const selectFirstId = returnedCard?.wo.id ?? exactMatchId;
 
   // ── Task 2 — summary cards: distinct Job Card counts over `scoped` (see
   // above). Worker headcounts are a secondary line only. The old Paused
@@ -912,7 +953,8 @@ export default async function DailyActivityPage({
       materialsActionHref: c.materialsActionHref,
       showProcessMaterials: c.showProcessMaterials,
       materialsTotals: c.materialsTotals,
-      manualRequirementCount: manualRequirementCounts.get(c.wo.id) ?? 0,
+      manualRequirementCount: manualLinesByCard.get(c.wo.id)?.length ?? 0,
+      manualLines: manualLinesByCard.get(c.wo.id) ?? [],
       // Unit 10G.14, Task 4 — per-line fulfillment rows, so the selected
       // Job Card panel can show each required material's own Required /
       // Available / Issued / Status, not just the job-card-wide totals sum.
@@ -934,7 +976,7 @@ export default async function DailyActivityPage({
       // Admin role check getClosureReviewDetailAction/approveJobCardClosure
       // enforce server-side; no new permission.
       showReviewClosure: c.isClosureRequested && isManagerRole,
-      laborSummary: c.laborSummary,
+      laborSummary: canViewCosts ? c.laborSummary : withoutLaborCosts(c.laborSummary),
       canManageSessions: canManageSessions && !c.isClosed && !c.isClosureRequested,
       isManager: isManagerRole,
       canViewCosts,
@@ -966,6 +1008,8 @@ export default async function DailyActivityPage({
         end: formatJobCardDate(c.wo.job_card_end_date),
       },
       canEditJobCard: canEditJobCards && isJobCardEditable(c.wo.status),
+      editHref: editFromDailyActivityHref(c.wo.id, returnFilters),
+      openRequest: c.openRequest,
       // Workers / materials present, confirmed not required, or missing —
       // and the controls to resolve a missing one (existing Assign Workers
       // and Job Card Materials Request flows; Not Required). Each action
@@ -977,14 +1021,13 @@ export default async function DailyActivityPage({
         materialsConfirmation: c.requirements.materialsConfirmation,
         canConfirmNotRequired: canConfirmRequirements && !c.isClosureRequested && !c.isClosed,
         addMaterialsHref:
-          c.isClosureRequested || c.isClosed
-            ? null
-            : canEditJobCards && isJobCardEditable(c.wo.status)
-              ? // Stock on hand is picked on the Job Card itself; the request form is for materials to be received.
-                `/maintenance/work-orders/${c.wo.id}/edit?tab=materials&from=daily-activity`
-              : canCreateMaterialsRequest
-                ? `/store/parts-requests/new?repair_order_id=${c.wo.id}`
-                : null,
+          canEditJobCards && isJobCardEditable(c.wo.status) ? editFromDailyActivityHref(c.wo.id, returnFilters, "materials") : null,
+        // Separate from Add Materials: asks for supply for this job. Not while
+        // a request is open (the server allows one at a time).
+        requestMaterialsHref:
+          canCreateMaterialsRequest && !c.isClosureRequested && !c.isClosed && !c.openRequest
+            ? requestForJobHref(c.wo.id)
+            : null,
       },
       // Needs My Action — the one action this viewer can take (list row).
       myActionMessage: c.myAction?.message ?? null,
@@ -1209,12 +1252,19 @@ export default async function DailyActivityPage({
             }
           />
         ) : (
-          <DailyActivityBoard key={exactMatchId ?? "board"} cards={boardCards} canPrint={canPrint} initialSelectedId={exactMatchId} />
+          <>
+            {returnedCardOutsideFilter ? (
+              <p role="status" className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+                <strong>{returnedCard?.wo.work_order_number ?? "This Job Card"}</strong> no longer matches “{STATUS_FILTER_LABEL[statusFilter]}”{hasScopeFilter ? " and the other filters" : ""}. It is shown because you just opened it.
+              </p>
+            ) : null}
+            <DailyActivityBoard key={selectFirstId ?? "board"} cards={boardCards} canPrint={canPrint} initialSelectedId={selectFirstId} />
+          </>
         )}
 
-        {filtered.length > visible.length ? (
+        {filtered.length > firstPage.length ? (
           <p className="text-center text-xs text-[#9CA3AF]">
-            Showing the first {visible.length} of {filtered.length} matching Job Cards. Narrow with search or filters to find others.
+            Showing the first {firstPage.length} of {filtered.length} matching Job Cards. Narrow with search or filters to find others.
           </p>
         ) : null}
       </div>

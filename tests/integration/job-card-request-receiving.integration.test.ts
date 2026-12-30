@@ -19,7 +19,7 @@ register("./session-stub-hooks.mjs", import.meta.url);
 const { prisma } = await import("@/lib/db/prisma");
 const { requireUser } = await import("@/lib/auth/context");
 const { createJobCardFromForm } = await import("@/lib/backend/work-orders/job-card-creation");
-const { createPartsRequest, issueMaterials } = await import("@/lib/backend/parts-requests/service");
+const { approvePartsRequest, createPartsRequest, issueMaterials } = await import("@/lib/backend/parts-requests/service");
 const phase4 = await import("@/app/actions/phase4");
 const { getOfflineInventoryBalance } = await import("@/lib/store/offline-inventory-data");
 
@@ -29,6 +29,7 @@ const g = globalThis as { __TEST_SESSION_TOKEN?: string };
 const RUN = `RCV${`${Date.now()}`.slice(-8)}`;
 const sessionIds: string[] = [];
 let de: Ctx;
+let manager: Ctx;
 let assetId = "";
 
 async function signIn(slug: string): Promise<Ctx> {
@@ -65,6 +66,7 @@ async function jobCard() {
   return jc.jobCard.id;
 }
 
+/** A request on an open Job Card, approved by the Manager: nothing can be received before that. */
 async function request(workOrderId: string, line: Partial<Item> & { description: string; quantity_requested: number }) {
   const r = await createPartsRequest(de, {
     workOrderId,
@@ -72,6 +74,8 @@ async function request(workOrderId: string, line: Partial<Item> & { description:
     items: [{ part_id: null, part_number: null, ss_rec_code: null, unit_price: null, remarks: null, unit: null, inventory_material_key: null, purchase_unit: null, conversion_quantity: null, entered_unit_price: null, price_basis: null, ...line } as Item],
   });
   const item = await prisma.parts_request_items.findFirstOrThrow({ where: { parts_request_id: r.partsRequestId }, select: { id: true } });
+  await assert.rejects(issueMaterials(de, { partsRequestId: r.partsRequestId, items: [{ itemId: item.id, quantity: 1 }] }), /waiting for the Manager's approval/);
+  await approvePartsRequest(manager, { partsRequestId: r.partsRequestId });
   return { id: r.partsRequestId, itemId: item.id, receive: (quantity: number) => issueMaterials(de, { partsRequestId: r.partsRequestId, items: [{ itemId: item.id, quantity }] }) };
 }
 
@@ -91,6 +95,7 @@ async function assertRefused(run: () => Promise<unknown>, name: string, message:
 }
 
 before(async () => {
+  manager = await signIn("maintenance_manager");
   de = await signIn("maintenance_data_entry");
   assetId = (await prisma.assets.findFirstOrThrow({ where: { deleted_at: null }, select: { id: true } })).id;
 });
@@ -205,7 +210,6 @@ describe("the Store Keeper", () => {
     const r = await request(await jobCard(), { description: name, quantity_requested: 15, unit: "Nos" });
     const store = await signIn("store_keeper");
     const receive = () => issueMaterials(store, { partsRequestId: r.id, items: [{ itemId: r.itemId, quantity: 15 }] });
-    await prisma.parts_requests.update({ where: { id: r.id }, data: { status: "Approved" } });
     await receive();
     await assert.rejects(receive);
     await assert.rejects(() => r.receive(15));

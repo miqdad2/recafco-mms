@@ -39,7 +39,7 @@ export async function getEditAssignmentData(context: CurrentUserContext, workOrd
   });
   if (!canAssign && !canManageRoster) return null;
 
-  const [activeWorkers, laborSummary] = await Promise.all([getActiveWorkerProfilesForAssignment(), getWorkOrderLaborSummary(prisma, wo.id)]);
+  const [activeWorkers, laborSummary] = await Promise.all([getActiveWorkerProfilesForAssignment(context), getWorkOrderLaborSummary(prisma, wo.id)]);
   const canViewCosts = canViewCostsFor(context);
   const primary = wo.work_order_assignments[0] ?? null;
 

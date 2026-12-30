@@ -32,6 +32,7 @@ import type { MaterialFulfillment } from "@/lib/work-orders/material-fulfillment
 // already on the card — never a re-guess from rendered text.
 import { deriveSimpleWorkerState } from "@/lib/work-orders/hours-variance";
 import { countedWorkers, supervisorsFirst, type RequirementConfirmation, type RequirementState } from "@/lib/work-orders/closure-readiness";
+import { REQUEST_FOR_JOB_LABEL, stockNeedText } from "@/lib/work-orders/stock-need";
 import { NotRequiredButton, NotRequiredNote } from "@/components/work-orders/requirement-not-required";
 import { formatKuwaitDateTime } from "@/lib/format/kuwait-time";
 import type { HoursReviewBadge } from "@/lib/work-orders/hours-review";
@@ -151,6 +152,12 @@ export type DailyActivityCardData = {
   // work_orders.manage and the Job Card is still editable (closure not yet
   // requested). The edit page and its save action re-check both.
   canEditJobCard: boolean;
+  // Manual materials / outside services on the Job Card, by name.
+  manualLines: { id: string; description: string; quantity: number; unit: string }[];
+  // Edit Job Card, coming back here with the same filters.
+  editHref: string;
+  // The Job Card's open Materials Request: number, status and what comes next.
+  openRequest: { number: string | null; statusLabel: string; href: string; next: string | null } | null;
   // Workers / materials: present, confirmed not required, or missing
   // (lib/work-orders/closure-readiness.ts checkClosureRequirements — same
   // rule as the closure guard). addMaterialsHref is the existing Job Card
@@ -163,6 +170,8 @@ export type DailyActivityCardData = {
     materialsConfirmation: RequirementConfirmation | null;
     canConfirmNotRequired: boolean;
     addMaterialsHref: string | null;
+    // The Job Card Materials Request form: asks for supply for this job.
+    requestMaterialsHref: string | null;
   };
   // Needs My Action: the one action this viewer can take here
   // (lib/work-orders/daily-activity-my-action.ts), null when none.
@@ -549,7 +558,7 @@ function computeGuidance(
     return { message: "Job Card closed.", button: null, urgent: false };
   }
   if (materials.state === "pending") {
-    return { message: card.requestNote ?? "Materials are pending. Process remaining materials before closure.", button: "materials", urgent: true };
+    return { message: card.requestNote ?? card.materialAlert ?? "Materials are pending. Complete them before closure.", button: "materials", urgent: true };
   }
   if (workers.working > 0) {
     return { message: "Worker is currently working. Finish work before requesting closure.", button: "workers", urgent: false };
@@ -710,7 +719,7 @@ export function DailyActivitySelectedPanel({
           {card.closureReturn.remarks ? <p className="mt-0.5 whitespace-pre-line">{card.closureReturn.remarks}</p> : null}
           {card.canEditJobCard ? (
             <Link
-              href={`${detailHref}/edit?from=daily-activity${missingMaterials || card.requestNote ? "&tab=materials" : ""}`}
+              href={(missingMaterials || card.requestNote ? card.requirements.addMaterialsHref : null) ?? card.editHref}
               className="mt-2 inline-flex min-h-11 items-center gap-1 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-bold text-white hover:bg-[#c8181e]"
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Correct Job Card
@@ -826,7 +835,7 @@ export function DailyActivitySelectedPanel({
           </Link>
           {card.canEditJobCard ? (
             <Link
-              href={`${detailHref}/edit?from=daily-activity`}
+              href={card.editHref}
               className="inline-flex min-h-8 items-center justify-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-3.5 py-1.5 text-xs font-bold text-[#111827] transition hover:bg-gray-50"
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" /> Edit Job Card
@@ -865,6 +874,10 @@ export function DailyActivitySelectedPanel({
                 {card.requirements.addMaterialsHref ? (
                   <Link href={card.requirements.addMaterialsHref} className={guidanceBtnClass}>
                     <PackageSearch className="h-3.5 w-3.5" aria-hidden="true" /> Add Materials
+                  </Link>
+                ) : card.requirements.requestMaterialsHref ? (
+                  <Link href={card.requirements.requestMaterialsHref} className={notRequiredBtnClass}>
+                    Request Materials for This Job
                   </Link>
                 ) : null}
                 {card.requirements.canConfirmNotRequired ? (
@@ -958,7 +971,7 @@ export function DailyActivitySelectedPanel({
             material already in stock, another new/unavailable) reads
             clearly instead of only the summed totals above implying every
             line is in the same state. */}
-        {card.fulfillment.length > 1 ? (
+        {card.fulfillment.length > 0 ? (
           <ul className="mt-1.5 space-y-1 border-t border-[#F3F4F6] pt-1.5">
             {card.fulfillment.map((f) => (
               <li key={f.id} className="text-[11px] text-[#4B5563]">
@@ -985,11 +998,45 @@ export function DailyActivitySelectedPanel({
                         ? "Partially Available"
                         : "Needs Receiving"}
                 </span>
+                {stockNeedText(f) ? <span className="block font-bold text-[#B45309]">{stockNeedText(f)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {card.manualLines.length > 0 ? (
+          <ul className="mt-1.5 space-y-1 border-t border-[#F3F4F6] pt-1.5" aria-label="Manual materials and outside services">
+            {card.manualLines.map((l) => (
+              <li key={l.id} className="text-[11px] text-[#4B5563]">
+                <span className="font-semibold text-[#111827]">{l.description}</span>
+                <br />
+                {l.quantity} {l.unit} · Manual entry, not from stock
               </li>
             ))}
           </ul>
         ) : null}
         {card.materialAlert ? <p className="mt-0.5 text-xs font-semibold text-[#B45309]">{card.materialAlert}</p> : null}
+        {card.openRequest ? (
+          <p className="mt-1 text-xs text-[#111827]">
+            Materials Request{" "}
+            <Link href={card.openRequest.href} className="font-bold underline hover:text-[#ED1C24]">{card.openRequest.number ?? "open"}</Link>
+            {" · "}{card.openRequest.statusLabel}
+            {card.openRequest.next && card.openRequest.next !== card.materialAlert ? <span className="block text-[#4B5563]">Next: {card.openRequest.next}</span> : null}
+          </p>
+        ) : null}
+        {/* While materials are missing, Add Materials is in the Next Action box. */}
+        {isOpen && !missingMaterials && card.requirements.addMaterialsHref ? (
+          <div className="mt-1.5">
+            <Link href={card.requirements.addMaterialsHref} className="inline-flex min-h-7 items-center gap-1 rounded-md border border-[#E5E7EB] bg-white px-2.5 py-1 text-xs font-bold text-[#111827] transition hover:bg-gray-50">
+              <PackageSearch className="h-3.5 w-3.5" aria-hidden="true" /> {card.requirements.materialsConfirmation ? "Add Materials" : "Add or Change Materials"}
+            </Link>
+          </div>
+        ) : null}
+        {isOpen && card.requirements.requestMaterialsHref && card.materialsActionLabel !== REQUEST_FOR_JOB_LABEL && !(missingMaterials && !card.requirements.addMaterialsHref) ? (
+          <p className="mt-1.5 text-xs text-[#4B5563]">
+            Not in stock?{" "}
+            <Link href={card.requirements.requestMaterialsHref} className="font-bold text-[#111827] underline hover:text-[#ED1C24]">{REQUEST_FOR_JOB_LABEL}</Link>
+          </p>
+        ) : null}
         {!materialsActionIsPrimary ? (
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {materialsOnClick ? (

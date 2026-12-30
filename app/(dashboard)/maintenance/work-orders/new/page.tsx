@@ -24,7 +24,7 @@ export default async function NewWorkOrderPage({
 
   const [assets, activeWorkers] = await Promise.all([
     getAssetPickerOptions(),
-    canAssignAtCreation ? getActiveWorkerProfilesForAssignment() : Promise.resolve([]),
+    canAssignAtCreation ? getActiveWorkerProfilesForAssignment(context) : Promise.resolve([]),
   ]);
 
   return (

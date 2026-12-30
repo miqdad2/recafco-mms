@@ -133,7 +133,7 @@ test("Super Admin: import custom units, edit, receive, issue, request, print", a
   await expect(page.locator("body")).toContainText("Packet");
 });
 
-test("Job Card: custom-unit materials selected, requested, received and issued", async ({ browser }) => {
+test("Job Card: custom-unit materials selected and requested; the one in stock issued", async ({ browser }) => {
   test.setTimeout(180_000);
   const page = await browser.newPage();
   await installCriticalPopupHandler(page);
@@ -199,10 +199,11 @@ test("Job Card: custom-unit materials selected, requested, received and issued",
     { description: SET4, unit: "Set of 4" },
   ]);
 
-  // No conversion: 7 Packet - 2 issued; the Set of 4 line received then issued.
+  // No conversion: 7 Packet - 2 issued; the Set of 4 line has no stock and is never received by issuing.
   expect(await getOfflineInventoryBalance(PACKET, "Packet")).toBe(5);
   expect(await getOfflineInventoryBalance(SET4, "Set of 4")).toBe(0);
   const moves = await getJobCardMovements(jobCardNumber);
   expect(moves.filter((m) => m.name === PACKET).map((m) => [m.type, m.quantity])).toEqual([["ISSUED", 2]]);
-  expect(moves.filter((m) => m.name === SET4).map((m) => m.type).sort()).toEqual(["ISSUED", "RECEIVED"]);
+  expect(moves.filter((m) => m.name === SET4)).toEqual([]);
+  await expect(panel.getByText("0 in stock · 1 needed").first()).toBeVisible();
 });

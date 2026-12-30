@@ -215,7 +215,7 @@ describe("Job Card manual materials and outside services (disposable DB)", () =>
   it("14/15/16. Process Materials ignores manual lines: no receive, no issue, no Inventory material", async () => {
     const id = await createOk(dataEntry, "process", [{ kind: "manual", description: `Unique Outside Repair ${RUN}`, qty: "1", unit: "JOB" }]);
     const result = await processing.processJobCardMaterials(admin, id);
-    assert.deepEqual([result.receivedCount, result.issuedCount], [0, 0]);
+    assert.deepEqual([result.issuedCount, result.shortCount], [0, 0]);
     assert.equal(await prisma.offline_inventory_movements.count({ where: { manual_material_name: `Unique Outside Repair ${RUN}` } }), 0);
     assert.equal(await prisma.offline_inventory_movements.count({ where: { related_work_order_id: id } }), 0);
   });

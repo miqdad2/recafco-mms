@@ -36,6 +36,7 @@ import {
 } from "@/lib/work-orders/simplified-status";
 import { getPartsRequestVisibilityFilter } from "@/lib/parts-requests/visibility";
 import { getRequestFacts, getReturnBlockedReason } from "@/lib/backend/parts-requests/correction-state";
+import { AWAITING_APPROVAL_LABEL } from "@/lib/parts-requests/approval-rule";
 import { openRequestMessage, openRequestStep, REQUEST_CORRECTED_ACTION, REQUEST_RETURNED_ACTION } from "@/lib/parts-requests/request-correction";
 import { isJobCardEditable } from "@/lib/work-orders/job-card-edit";
 import { getMaterialFulfillmentForWorkOrder } from "@/lib/work-orders/material-fulfillment";
@@ -544,7 +545,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
           {facts && step && step !== "receive" && jobCard ? (
             <section className="rounded-md border border-amber-300 bg-amber-50 p-5 shadow-sm">
               <h2 className="text-lg font-bold text-[#92400E]">
-                {step === "correct" ? "Returned for correction" : step === "approve" ? "Corrected — needs approval" : "Material is already in stock"}
+                {step === "correct" ? "Returned for correction" : step === "approve" ? "Corrected — needs approval" : step === "await_approval" ? AWAITING_APPROVAL_LABEL : "Material is already in stock"}
               </h2>
               <p className="mt-1 text-sm font-semibold text-[#111827]">{openRequestMessage(step, facts.number, facts.status, canApprove)}</p>
               {returned?.reason ? <p className="mt-1 text-sm text-[#374151]">Manager&apos;s note: {returned.reason}</p> : null}
@@ -677,7 +678,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
           {/* Receive Materials panel — per-item receive against the approved
               Materials Request; creates the Offline Inventory Control
               movement and marks the request Received once fully received. */}
-          {returned ? null : step === "process" || step === "return" ? (
+          {returned || facts?.needsApproval ? null : step === "process" || step === "return" ? (
             // Stock on hand is issued, not received. A real new delivery can
             // still be recorded, but only on purpose.
             <details className="rounded-md border border-[#E5E7EB] bg-white p-4 text-sm">

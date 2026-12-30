@@ -9,6 +9,7 @@ import { PageBackButton } from "@/components/layout/page-back-button";
 import { requirePermission } from "@/lib/auth/context";
 import { prisma } from "@/lib/db/prisma";
 import { canViewCosts as canViewCostsForContext, isManagerRole } from "@/lib/security/permissions";
+import { withoutLaborCosts } from "@/lib/work-orders/hide-labor-costs";
 import { listWorkerProfiles, stripSalaryForNonManager } from "@/lib/backend/workers/service";
 import { WORKER_TYPES, SKILL_CATEGORIES } from "@/lib/backend/workers/constants";
 import { getWorkerActivitySummaries, type WorkerActivityStatus } from "@/lib/work-orders/work-session-totals";
@@ -131,7 +132,8 @@ export default async function AssignmentsPage({
   const combined = workers.map((w) => {
     const activity = activityMap.get(w.id) ?? emptySummary;
     const status: WorkerActivityStatus | "Inactive" = !w.is_active ? "Inactive" : activity.status;
-    return { ...w, ...activity, status };
+    const row = { ...w, ...activity, status };
+    return canViewCosts || canManageWorkerProfiles ? row : withoutLaborCosts(row);
   });
 
   // Task 4 — filters applied in memory after the bulk fetch above, the same

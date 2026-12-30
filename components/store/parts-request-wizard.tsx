@@ -11,6 +11,8 @@ import {
   searchOfflineInventoryMaterialsForPartsRequestAction,
   getPartsRequestWizardFlagsAction,
 } from "@/app/actions/offline-inventory";
+import type { ShortagePrefillRow } from "@/lib/backend/parts-requests/shortage-prefill";
+import { stockNeedText } from "@/lib/work-orders/stock-need";
 import type { OfflineInventorySearchMatch } from "@/lib/store/offline-inventory-data";
 import { GENERAL_INVENTORY_UNIT_OPTIONS, CUSTOM_UNIT_VALUE } from "@/components/store/general-inventory-units";
 import {
@@ -191,6 +193,26 @@ function emptyMaterialRow(): RequestedMaterialRowState {
   };
 }
 
+// A Job Card's shortage as a row: the same state as choosing the material from
+// the search. A material not in Inventory stays unlinked, as when typed.
+function shortageRow(s: ShortagePrefillRow): RequestedMaterialRowState {
+  return {
+    ...emptyMaterialRow(),
+    description: s.description,
+    partNumber: s.partNumber,
+    ssRecCode: s.ssRecCode,
+    qty: String(s.purchaseQty),
+    unit: s.stockUnit,
+    unitLocked: s.key !== null,
+    purchaseUnit: s.purchaseUnit,
+    conversionQty: s.conversion ? String(s.conversion) : "",
+    matchKey: s.key,
+    matchPartId: s.partId,
+    balance: s.key !== null ? s.available : null,
+    balanceUnit: s.stockUnit,
+  };
+}
+
 // Live figures for one row — the same computeRequestLine() the server uses
 // to save it. basis is the effective one: with a single unit both bases
 // mean the same thing, so it is purchase_unit.
@@ -309,11 +331,14 @@ export function PartsRequestWizard({
   preselectedWorkOrderId,
   preselectedWorkOrder,
   modalMode = false,
+  shortage = [],
 }: {
   workOrders: WorkOrderOption[];
   preselectedWorkOrderId?: string;
   preselectedWorkOrder?: WorkOrderOption | null;
   modalMode?: boolean;
+  /** What the preselected Job Card is short of: the rows to start with. */
+  shortage?: ShortagePrefillRow[];
 }) {
   const modal = useLargeFormModal();
   const isPreselected = !!preselectedWorkOrderId;
@@ -363,7 +388,7 @@ export function PartsRequestWizard({
   const [reviewFiles, setReviewFiles] = useState<Record<string, File>>({});
 
   // Task 2 — one empty row by default, not three.
-  const [rows, setRows] = useState<RequestedMaterialRowState[]>(() => [emptyMaterialRow()]);
+  const [rows, setRows] = useState<RequestedMaterialRowState[]>(() => (shortage.length > 0 ? shortage.slice(0, MAX_ITEM_ROWS).map(shortageRow) : [emptyMaterialRow()]));
   const searchTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const searchSeq = useRef<Record<number, number>>({});
 
@@ -792,6 +817,20 @@ export function PartsRequestWizard({
                 />
               </label>
             </div>
+
+            {shortage.length > 0 && (
+              <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                <p className="font-bold">Filled in with what this Job Card is missing</p>
+                <ul className="mt-1 list-disc pl-5">
+                  {shortage.map((s) => (
+                    <li key={s.key ?? s.description}>
+                      {s.description}: {stockNeedText({ available_now: s.available, shortage_qty: s.shortage })} ({s.stockUnit})
+                    </li>
+                  ))}
+                </ul>
+                {shortage.length > MAX_ITEM_ROWS && <p className="mt-1">Only the first {MAX_ITEM_ROWS} fit on one request.</p>}
+              </div>
+            )}
 
             <p className="mb-2 text-xs text-[#6B7280]">
               Type in Part / Material to search Inventory by name, part number, or SS Rec. Code. Enter the quantity in the

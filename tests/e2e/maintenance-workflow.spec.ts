@@ -24,6 +24,7 @@ import {
 test.describe.configure({ mode: "serial" });
 
 let jobCardNumber: string;
+let materialName = "";
 let jobCardDetailHref: string;
 
 test.describe("RECAFCO MMS full workflow", () => {
@@ -43,6 +44,8 @@ test.describe("RECAFCO MMS full workflow", () => {
       } else {
         await page.goto("/dashboard?new_job_card=1");
       }
+      // While the page streams in, a hidden copy exists for a moment: wait for exactly one window.
+      await expect(wizard).toHaveCount(1);
       await expect(wizard).toBeVisible();
       await expect(wizard.getByText("New Job Card")).toBeVisible();
     });
@@ -84,7 +87,9 @@ test.describe("RECAFCO MMS full workflow", () => {
       // Data Entry restriction check (Task 14): worker picker/chip never
       // shows an hourly rate or "KWD" regardless of role — confirm here.
       await expect(wizard.getByText(FIXTURE_WORKER_NAME, { exact: false }).first()).toBeVisible();
-      await expect(wizard.getByText(/KWD/)).toHaveCount(0);
+      await expect(wizard.getByText(/KWD/).filter({ visible: true })).toHaveCount(0);
+      // Hidden in the page: only Step 4's material price titles (Data Entry enters those).
+      for (const text of await wizard.getByText(/KWD/).allTextContents()) expect(text.trim()).toMatch(/^(Unit Price|Total Amount) \(KWD\)$/);
 
       // Unit 10G.13, Task 2/15: per-worker estimated hours, optional, shown
       // once the worker is selected. Task 13 — Data Entry can enter/see
@@ -101,6 +106,9 @@ test.describe("RECAFCO MMS full workflow", () => {
       const suggestion = wizard.getByRole("option", { name: new RegExp(FIXTURE_MATERIAL_NAME, "i") }).first();
       await expect(suggestion).toBeVisible({ timeout: 10_000 });
       await suggestion.click();
+      // Remember exactly which material was picked, so Closure Review is checked for that one.
+      materialName = await descInput.inputValue();
+      expect(materialName.toLowerCase()).toContain(FIXTURE_MATERIAL_NAME);
       await wizard.locator('input[name="req_part_quantity_0"]').fill("1");
       await wizard.getByRole("button", { name: "Next" }).click();
     });
@@ -157,7 +165,7 @@ test.describe("RECAFCO MMS full workflow", () => {
       await expect(panel().getByText(/KWD/)).toHaveCount(0);
     });
 
-    await test.step("Materials: Process Materials (receives any shortage, then issues)", async () => {
+    await test.step("Materials: Process Materials (issues the stock on hand)", async () => {
       // One "Process Materials" action replaced the separate Receive / Issue dialogs.
       await panel().getByRole("button", { name: "Process Materials" }).first().click();
       const processDialog = page.getByRole("dialog").filter({ hasText: "Process Materials" });
@@ -280,7 +288,7 @@ test.describe("RECAFCO MMS full workflow", () => {
     await test.step("Closure Review: verify Job Card summary", async () => {
       await expect(reviewModal).toBeVisible({ timeout: 10_000 });
       await expect(reviewModal.getByText(jobCardNumber)).toBeVisible();
-      await expect(reviewModal.getByText(/Created:/)).toBeVisible();
+      await expect(reviewModal.getByText(/Entered into System:/)).toBeVisible();
       await expect(reviewModal.getByText(/Closure requested:/)).toBeVisible();
       await expect(reviewModal.getByText(/Closure requested after entry:/)).toBeVisible();
       await expect(reviewModal.getByText(/Requested by:/)).toBeVisible();
@@ -304,7 +312,7 @@ test.describe("RECAFCO MMS full workflow", () => {
       await expect(reviewModal.getByRole("columnheader", { name: "Estimated Hours" })).toBeVisible();
       await expect(reviewModal.getByRole("columnheader", { name: "Actual Hours" })).toBeVisible();
       await expect(reviewModal.getByRole("cell", { name: "2 h", exact: true }).first()).toBeVisible();
-      await expect(reviewModal.getByText(/Estimated:/).first()).toBeVisible();
+      await expect(reviewModal.getByText(/Estimated Hours:/).first()).toBeVisible();
       await expect(reviewModal.getByText(/Actual:/).first()).toBeVisible();
       await expect(reviewModal.getByText(/Variance:/).first()).toBeVisible();
     });
@@ -312,9 +320,9 @@ test.describe("RECAFCO MMS full workflow", () => {
     await test.step("Closure Review: verify materials completion", async () => {
       await expect(reviewModal.getByText("Materials Completed", { exact: true }).first()).toBeVisible();
       // Material row: Required 1 · Issued 1 · Remaining 0 · Fully Issued.
-      const row = reviewModal.getByRole("row").filter({ hasText: FIXTURE_MATERIAL_NAME });
+      const row = reviewModal.getByRole("row").filter({ hasText: materialName });
       await expect(row).toBeVisible();
-      await expect(row.getByRole("cell")).toContainText([FIXTURE_MATERIAL_NAME, "1", "1", "0", "PCS"]);
+      await expect(row.getByRole("cell")).toContainText([materialName, "1", "1", "0", "PCS", "", "Price Not Entered", "Fully Issued"]);
       await expect(row.getByText("Fully Issued")).toBeVisible();
     });
 
@@ -334,17 +342,10 @@ test.describe("RECAFCO MMS full workflow", () => {
       await reviewModal.getByText(/Attachments reviewed/).click();
     });
 
-    await test.step("Correct Session button present (correction itself skipped — see report)", async () => {
-      const correctBtn = reviewModal.getByRole("button", { name: "Correct Session" });
-      await expect(correctBtn.first()).toBeVisible({ timeout: 20_000 });
-      // TODO (Task 11 fallback, explicitly permitted by the test brief):
-      // actually exercising Correct Session requires driving
-      // SessionHistoryModal's date/time correction inputs, which were not
-      // characterized during selector research for this suite. Presence of
-      // the button (Manager-reachable) is verified here; a Data-Entry-cannot-
-      // reach-it check lives in permissions.spec.ts. Follow-up: read
-      // components/work-orders/session-history-modal.tsx and extend this
-      // step to submit a real correction with reason "E2E manager correction".
+    // "Correct Session" became one "Edit Hours" action per worker (Manager
+    // Working Hours). Changing hours is covered by the worker-time suites.
+    await test.step("Edit Hours available to the Manager for the worker", async () => {
+      await expect(reviewModal.getByRole("button", { name: "Edit Hours" }).first()).toBeVisible({ timeout: 20_000 });
     });
 
     await test.step("Approve Closure", async () => {

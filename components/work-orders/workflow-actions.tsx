@@ -362,6 +362,8 @@ export function WorkflowActions({
                 description:
                   requestStep === "process"
                     ? "The materials are in stock. Use Process Materials to issue them."
+                    : requestStep === "await_approval"
+                      ? `${activeMaterialsRequest.number ?? "The Materials Request"} is waiting for the Manager's approval.`
                     : requestStep && requestStep !== "receive"
                       ? "The Materials Request must be corrected first. Follow the correction steps above."
                       : `${activeMaterialsRequest.number ?? "The Materials Request"} must be received before this Job Card can be assigned.`,
@@ -383,7 +385,7 @@ export function WorkflowActions({
                 href={`/store/parts-requests/new?repair_order_id=${workOrderId}`}
                 className="text-sm font-bold text-[#ED1C24] hover:underline"
               >
-                Request materials →
+                Request Materials for This Job →
               </Link>
             )}
           </div>
