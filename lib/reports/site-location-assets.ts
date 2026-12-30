@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createSiteResolver } from "@/lib/assets/current-location";
 import { computeMovementDayInfo } from "@/lib/assets/movement-status";
 import { prisma } from "@/lib/db/prisma";
 
@@ -121,20 +122,7 @@ export async function getSiteLocationAssetsReport(filters: SiteLocationReportFil
     prisma.assets.findMany({ where: { deleted_at: null }, distinct: ["category", "status"], select: { category: true, status: true } }),
   ]);
 
-  const locationById = new Map(locations.map((l) => [l.id, l]));
-  const locationByNameLower = new Map(locations.map((l) => [l.name.toLowerCase(), l]));
-
-  // A movement belongs to its linked Site Location; an older movement with
-  // only typed text belongs to the Site Location of the same name when one
-  // exists, otherwise to a text-only location named exactly as typed.
-  function locationOf(m: { asset_location_id: string | null; to_location: string }): { key: string; label: string } {
-    const linked = m.asset_location_id ? locationById.get(m.asset_location_id) : undefined;
-    if (linked) return { key: linked.id, label: linked.name };
-    const typed = m.to_location.trim();
-    const sameName = locationByNameLower.get(typed.toLowerCase());
-    if (sameName) return { key: sameName.id, label: sameName.name };
-    return { key: `text:${typed.toLowerCase()}`, label: typed };
-  }
+  const locationOf = createSiteResolver(locations);
 
   const now = new Date();
   const allRows: SiteLocationReportRow[] = movements.map((m) => {

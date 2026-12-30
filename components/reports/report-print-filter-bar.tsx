@@ -38,17 +38,20 @@ export function ReportPrintFilterBar({
   division,
   divisions,
   showDateRange = true,
+  allowAllDates = false,
   children,
 }: {
-  range: DateRangePreset;
+  range: DateRangePreset | "all";
   from: string;
   to: string;
   division?: string;
   divisions?: readonly string[];
   showDateRange?: boolean;
+  /** Offers "All Dates" (range=all): no date limit. */
+  allowAllDates?: boolean;
   children?: React.ReactNode;
 }) {
-  const [selectedRange, setSelectedRange] = useState<DateRangePreset>(range);
+  const [selectedRange, setSelectedRange] = useState<DateRangePreset | "all">(range);
   const isCustom = selectedRange === "custom";
 
   return (
@@ -61,9 +64,10 @@ export function ReportPrintFilterBar({
               id="rpf-range"
               name="range"
               value={selectedRange}
-              onChange={(e) => setSelectedRange(e.target.value as DateRangePreset)}
+              onChange={(e) => setSelectedRange(e.target.value as DateRangePreset | "all")}
               className="w-full rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-[#ED1C24]"
             >
+              {allowAllDates && <option value="all">All Dates</option>}
               {DATE_RANGE_PRESETS.map((p) => (
                 <option key={p} value={p}>{DATE_RANGE_PRESET_LABELS[p]}</option>
               ))}

@@ -14,6 +14,14 @@ Update this file after every meaningful implementation or database-state change.
 - **Production check:** `scripts/release/combined-pricing/preflight-readonly.ps1` reports PM2 (running and saved), version, database and migration history, and stops on a mismatch. `known-versions.txt` is made by `make-known-versions.mjs`.
 - **Rehearsed on database copies:** rollback (corrected build, corrections-off, plain 9783356, corrected build again) with the figures of 40 closed Job Cards identical; restore of a database with its uploads, attachments open; the production check passes on a matching setup and stops on another saved PM2 folder or database. Details: `scripts/release/combined-pricing/ROLLBACK.md`.
 
+
+## Asset Repair History: current location and charges (2026-12-30, branch `feature/asset-history-report` on b804f68, included in `release/mms-rc2-20261230` with the release blocker fixes; no migration, no permission change; local only, not pushed or deployed)
+
+- **One read for both pages:** `getAssetHistory` (`lib/reports/asset-history.ts`) feeds `/reports/asset-history` and its print preview; filters are parsed and linked by `asset-history-filters.ts`. No dates means All Dates; This Month is only used when chosen. Deleted Job Cards, deleted assets and Job Cards outside the viewer's visibility are never included (the screen report applied neither rule before).
+- **Current Location** (`lib/assets/current-location.ts`): the ACTIVE site movement (Assets & Equipment > At Site) wins over the asset's Location text, then the department, else No Location. Site matching is shared with Site Location Assets (`createSiteResolver`).
+- **Charges** (`job-card-charges.ts`): the Job Card's own amounts (`getJobCardPricingBulk`), loaded only with `canViewCosts`. Unlisted issues, issues after closure and missing prices are left out of the amount and named as "Incomplete"; nothing is corrected. An issue after closure is also left out here, while the Job Card page and Cost Reports still add it when the material is listed.
+- **Print:** A4 landscape, page numbers, subtotal per asset. More than 3,000 Job Cards is refused, never cut short.
+- **Tests:** `tests/unit/asset-history.test.ts`, `tests/integration/asset-history.integration.test.ts`.
 ## Release candidate (2026-12-30, branch `release/mms-candidate-20261230`; 78 migrations, none added; local only, not pushed or deployed)
 
 - **Contents:** `release/mms-final-20261230` (6ea72a6), Edit Materials (6a8353e), shortage rule (a629ad2) and the general-stock fix (794ec72). Cancel Request, its migration and the stock actions are excluded. Plan, migrations and rehearsal results: `docs/release-plan-2026-12-30.md`.

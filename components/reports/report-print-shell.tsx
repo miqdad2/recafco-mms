@@ -31,6 +31,8 @@ const TONE_TEXT: Record<NonNullable<PrintSummaryItem["tone"]>, string> = {
   gray: "text-[#111827]",
 };
 
+const PAGE_NUMBERS = 'margin-bottom: 14mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt Arial, sans-serif; color: #4b5563; }';
+
 export function ReportPrintShell({
   reportTitle,
   generatedBy,
@@ -39,11 +41,14 @@ export function ReportPrintShell({
   summary,
   notes,
   orientation = "portrait",
+  pageNumbers = false,
   children,
 }: {
   reportTitle: string;
   /** A4 orientation. "landscape" is for wide tables (Site Location Assets); every other report keeps the default. */
   orientation?: "portrait" | "landscape";
+  /** "Page 1 of 3" at the foot of every printed page. */
+  pageNumbers?: boolean;
   generatedBy: string;
   generatedAtIso: string;
   /** Division / Date Range / Status / etc. — whatever this report's own filter bar resolved to. */
@@ -58,7 +63,7 @@ export function ReportPrintShell({
     <div className="min-h-screen bg-[#F3F5F8] px-4 py-6 text-[#111827] print:min-h-0 print:bg-white print:p-0">
       <style>{`
         @media print {
-          @page { size: A4 ${orientation}; margin: 10mm; }
+          @page { size: A4 ${orientation}; margin: 10mm; ${pageNumbers ? PAGE_NUMBERS : ""} }
           .screen-only, .no-print { display: none !important; }
           aside, header, nav { display: none !important; }
           main { margin: 0 !important; padding: 0 !important; }

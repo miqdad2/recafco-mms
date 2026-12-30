@@ -9,7 +9,7 @@ import { stockPricesAsOf } from "@/lib/work-orders/closed-card-stock-price";
 import { getJobCardIndirectCostSetting } from "@/lib/work-orders/job-card-indirect-cost";
 import { getMaterialFulfillmentForWorkOrders, type MaterialFulfillment } from "@/lib/work-orders/material-fulfillment";
 import { combineJobCardCostColumns, type JobCardCostColumns } from "@/lib/reports/job-card-cost-columns";
-import { getWorkOrderLaborSummariesBulk } from "@/lib/work-orders/work-session-totals";
+import { getWorkOrderLaborSummariesBulk, type DailyActivityLaborSummary } from "@/lib/work-orders/work-session-totals";
 import { MANUAL_ENTRY_TYPE } from "@/lib/work-orders/manual-requirements";
 import {
   combinePriceStatuses,
@@ -380,10 +380,24 @@ export async function getStockPriceMapsForWorkOrders(identitiesByWorkOrder: Map<
 // setting. Combined by combineJobCardCostColumns (old labor / material lines
 // kept apart). The caller is responsible for cost permission (canViewCosts)
 // before showing it.
-export async function getJobCardCostTotalsBulk(
-  rows: Array<{ id: string; total_labor_cost: unknown; total_material_cost: unknown }>
-): Promise<Map<string, JobCardCostColumns>> {
-  const result = new Map<string, JobCardCostColumns>();
+export async function getJobCardCostTotalsBulk(rows: JobCardCostRow[]): Promise<Map<string, JobCardCostColumns>> {
+  const pricing = await getJobCardPricingBulk(rows);
+  return new Map([...pricing].map(([id, p]) => [id, p.columns]));
+}
+
+type JobCardCostRow = { id: string; total_labor_cost: unknown; total_material_cost: unknown };
+
+export type JobCardPricing = {
+  columns: JobCardCostColumns;
+  labour: DailyActivityLaborSummary | undefined;
+  priced: ReturnType<typeof priceJobCardMaterials>;
+  /** Every issue to the Job Card, including materials that are not on its list. */
+  issued: IssuedMovementPrice[];
+};
+
+/** The same totals with what they were built from (Asset Repair History checks). */
+export async function getJobCardPricingBulk(rows: JobCardCostRow[]): Promise<Map<string, JobCardPricing>> {
+  const result = new Map<string, JobCardPricing>();
   if (rows.length === 0) return result;
   const ids = rows.map((r) => r.id);
   const [laborMap, fulfillmentMap, indirectCostSetting, issuedByWorkOrder, manualByWorkOrder, jobCardPrices] = await Promise.all([
@@ -401,16 +415,19 @@ export async function getJobCardCostTotalsBulk(
 
   for (const r of rows) {
     const labor = laborMap.get(r.id);
+    const issued = issuedByWorkOrder.get(r.id) ?? [];
     const priced = priceJobCardMaterials(
       fulfillmentMap.get(r.id) ?? [],
       unitCostByWorkOrder.get(r.id) ?? new Map<string, number | null>(),
-      issuedByWorkOrder.get(r.id) ?? [],
+      issued,
       manualByWorkOrder.get(r.id) ?? [],
       jobCardPrices
     );
-    result.set(
-      r.id,
-      combineJobCardCostColumns({
+    result.set(r.id, {
+      labour: labor,
+      priced,
+      issued,
+      columns: combineJobCardCostColumns({
         workerLaborHours: labor?.total_hours ?? 0,
         workerLaborCost: labor?.total_amount ?? 0,
         legacyLaborLinesCost: Number(r.total_labor_cost ?? 0),
@@ -419,8 +436,8 @@ export async function getJobCardCostTotalsBulk(
         unpricedMaterialLines: priced.unpricedIssuedLines + priced.unpricedManualLines,
         materialCost: Number(r.total_material_cost ?? 0),
         indirectCost: indirectCostSetting.amount,
-      })
-    );
+      }),
+    });
   }
   return result;
 }
