@@ -4,14 +4,15 @@ import { useActionState, useState } from "react";
 
 import { reviewRequestQuantitiesAction, type ReviewQuantitiesState } from "@/app/actions/phase4";
 import { Button } from "@/components/ui/button";
-import { missingOf, outstandingOf, type ReviewLine } from "@/lib/parts-requests/quantity-review";
+import { endsCorrectionFromStock, missingOf, outstandingOf, type ReviewLine } from "@/lib/parts-requests/quantity-review";
 
 /**
  * The Manager checks how much a request still has to bring, before the next
  * receipt. The request's own quantities are shown and stay unless another one is
  * typed. approve: the request still waits for approval; saving approves it.
+ * returned: the Manager sent it back for correction.
  */
-export function RequestQuantityForm({ requestId, version, lines, approve }: { requestId: string; version: string; lines: ReviewLine[]; approve: boolean }) {
+export function RequestQuantityForm({ requestId, version, lines, approve, returned = false }: { requestId: string; version: string; lines: ReviewLine[]; approve: boolean; returned?: boolean }) {
   const [state, action, pending] = useActionState<ReviewQuantitiesState, FormData>(reviewRequestQuantitiesAction, null);
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
@@ -28,7 +29,8 @@ export function RequestQuantityForm({ requestId, version, lines, approve }: { re
   const changed = lines.some((l) => Number(valueOf(l)) !== outstandingOf(l));
   const over = lines.some((l) => Number(valueOf(l)) > missingOf(l));
   const nothingMissing = lines.length > 0 && lines.every((l) => missingOf(l) <= 0);
-  const needsReason = changed || over;
+  const endsCorrection = approve && endsCorrectionFromStock(lines, returned);
+  const needsReason = changed || (over && !endsCorrection);
 
   return (
     <form action={action} className="space-y-3">
@@ -36,7 +38,10 @@ export function RequestQuantityForm({ requestId, version, lines, approve }: { re
       <input type="hidden" name="expected_version" value={version} />
       {nothingMissing ? (
         <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-[#92400E]">
-          Everything on this request is already in stock. {approve ? "No approval is needed: " : ""}Process Materials issues it, and the request is then completed. {approve ? "Approve only if another delivery is still coming." : ""}
+          Everything on this request is already in stock.{" "}
+          {endsCorrection
+            ? "No delivery is expected. Approve the correction, then Data Entry issues it with Process Materials."
+            : `${approve ? "No approval is needed: " : ""}Process Materials issues it, and the request is then completed. ${approve ? "Approve only if another delivery is still coming." : ""}`}
         </p>
       ) : null}
       <ul className="space-y-3">
@@ -79,7 +84,7 @@ export function RequestQuantityForm({ requestId, version, lines, approve }: { re
       </ul>
       <div>
         <label className="block text-sm font-semibold text-[#374151]" htmlFor="review-note">
-          {changed ? "Why does the quantity change?" : over ? "Why is another delivery needed?" : "Note (optional)"}
+          {changed ? "Why does the quantity change?" : needsReason ? "Why is another delivery needed?" : "Note (optional)"}
           {needsReason ? <span className="text-[#B91C1C]"> *</span> : null}
         </label>
         <textarea id="review-note" name="comments" required={needsReason} value={note} onChange={(e) => setNote(e.target.value)} className="focus-ring mt-1 min-h-20 w-full rounded-md border border-[#E5E7EB] px-3 py-2" />

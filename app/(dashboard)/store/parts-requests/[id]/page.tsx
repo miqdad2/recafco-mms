@@ -660,7 +660,7 @@ export default async function PartsRequestDetailPage({ params, searchParams }: {
                 </p>
                 <div className="mt-4 grid gap-3">
                   <AttachmentDecision parent={request.id}>
-                  <RequestQuantityForm requestId={request.id} version={request.updated_at.toISOString()} lines={reviewLines} approve />
+                  <RequestQuantityForm requestId={request.id} version={request.updated_at.toISOString()} lines={reviewLines} approve returned={returned !== null} />
                   </AttachmentDecision>
                 </div>
               </section>

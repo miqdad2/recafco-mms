@@ -31,6 +31,13 @@ describe("quantity check on a Materials Request", () => {
     assert.equal(check(l, 3, "Second delivery is coming"), null);
     assert.equal(coveredByStock(line({ onJobCard: false, needed: 0 })), false, "not on the Job Card: not compared");
   });
+  it("a returned request that was in stock all along is approved without a reason; one that is partly missing, or changed, is not", () => {
+    const returned = (l: ReviewLine, quantity: number) => quantityReviewProblem([l], new Map([[l.itemId, quantity]]), "", true);
+    assert.equal(returned(line({ inStock: 20 }), 4), null);
+    assert.match(returned(line({ inStock: 20 }), 3) ?? "", /why the quantity changes/);
+    assert.match(returned(line(), 4) ?? "", /why another delivery is needed/);
+    assert.match(check(line({ inStock: 20 }), 4) ?? "", /why another delivery is needed/, "not returned: the reason stays");
+  });
   it("refuses more than the job needs, nothing at all, a wrong number and another item", () => {
     assert.match(check(line(), 5, "One is in stock") ?? "", /needs only 4/);
     assert.match(check(line(), 0, "One is in stock") ?? "", /At least one material/);

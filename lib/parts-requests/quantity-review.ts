@@ -36,8 +36,15 @@ const mostAllowed = (l: ReviewLine) => Math.max(outstandingOf(l), wholeUnits(l, 
 
 export const asksForMoreThanMissing = (lines: ReviewLine[]) => lines.filter((l) => outstandingOf(l) > missingOf(l) + 1e-9);
 
+/**
+ * A returned request whose materials were in stock all along: approving it ends
+ * the correction, no delivery is expected, so no reason is asked. Receiving on it
+ * still has to be confirmed as another delivery (alreadyInStock).
+ */
+export const endsCorrectionFromStock = (lines: ReviewLine[], returned: boolean) => returned && lines.length > 0 && lines.every(coveredByStock);
+
 /** Why these quantities cannot be saved, or null. `next`: still to receive, per item. */
-export function quantityReviewProblem(lines: ReviewLine[], next: ReadonlyMap<string, number>, reason: string): string | null {
+export function quantityReviewProblem(lines: ReviewLine[], next: ReadonlyMap<string, number>, reason: string, returned = false): string | null {
   if (next.size !== lines.length || lines.some((l) => !next.has(l.itemId))) return "The materials on this request changed. Open it again and check the latest quantities.";
   for (const l of lines) {
     const quantity = next.get(l.itemId)!;
@@ -48,7 +55,7 @@ export function quantityReviewProblem(lines: ReviewLine[], next: ReadonlyMap<str
     return "At least one material must still be received. If everything is in stock, use Process Materials: the request is completed when all of it is issued.";
   }
   const changed = lines.some((l) => Math.abs(next.get(l.itemId)! - outstandingOf(l)) > 1e-9);
-  if (lines.some((l) => next.get(l.itemId)! > missingOf(l) + 1e-9) && reason.trim().length < REVIEW_REASON_MIN) return "More than the missing quantity: please write why another delivery is needed (at least 5 letters).";
+  if (!endsCorrectionFromStock(lines, returned) && lines.some((l) => next.get(l.itemId)! > missingOf(l) + 1e-9) && reason.trim().length < REVIEW_REASON_MIN) return "More than the missing quantity: please write why another delivery is needed (at least 5 letters).";
   if (changed && reason.trim().length < REVIEW_REASON_MIN) return "Please write why the quantity changes (at least 5 letters).";
   return null;
 }

@@ -62,11 +62,12 @@ export async function applyReviewedQuantities(
   context: CurrentUserContext,
   request: { id: string; parts_request_number: string | null; work_order_id: string | null },
   quantities: ReadonlyArray<{ itemId: string; outstanding: number }>,
-  reason: string
+  reason: string,
+  returned: boolean
 ): Promise<boolean> {
   const lines = await getReviewLines(tx, request.id, request.work_order_id);
   const next = new Map(quantities.map((q) => [q.itemId, q.outstanding]));
-  const problem = quantityReviewProblem(lines, next, reason);
+  const problem = quantityReviewProblem(lines, next, reason, returned);
   if (problem) throw new AppError(problem, { code: "VALIDATION_ERROR" });
   const changed = lines.filter((l) => Math.abs(next.get(l.itemId)! - outstandingOf(l)) > 1e-9);
   if (changed.length === 0) return false;
