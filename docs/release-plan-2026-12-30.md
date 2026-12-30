@@ -11,8 +11,9 @@ Branch `release/mms-candidate-20261230`. It contains everything in [release-2026
 | Edit Materials while a Materials Request is open | 6a8353e |
 | One shortage and approval rule for every Job Card request | a629ad2 |
 | General-stock deliveries while a Job Card waits for the same material | 794ec72 |
+| Add & Issue; no stock or requests on a finished Job Card; an Issue or Receive form is saved once | `fix/release-blockers-20261230` |
 
-Later commits change only tests, documents and a read-only SQL check.
+The corrections need no migration.
 
 **Not included:** Cancel Request and its migration `20270103000000_materials_request_cancelled`, Return Unused Material, Correct Mistaken Issue, Cancel Remaining Quantity, Adjust Stock, Add / Edit Asset for Data Entry, the Inter font and the architecture review.
 
@@ -23,9 +24,9 @@ Later commits change only tests, documents and a read-only SQL check.
 - **While an open Job Card is short of a material and its request is not approved,** Data Entry, Store Keepers and anyone else without `parts_requests.approve` cannot record a general delivery of that material. They can today. The message names the Job Card and says what to do. The Maintenance Manager or a Super Admin can record it; the Job Card then asks only for what is still missing.
 - **Older open requests made for the full quantity** wait until the Manager checks "Still to receive".
 
-## 3. The seven migrations
+## 3. Migrations
 
-78 in the release; production is expected at 71. None deletes a row or changes an existing quantity, price or status.
+**None expected.** The last production report shows version `9783356` with all 78 applied, the same 78 as this release. The preflight script reports the actual state. If it finds fewer, stop: the seven below are the difference from 71. None deletes a row or changes an existing quantity, price or status.
 
 | Migration | What it changes |
 |---|---|
@@ -40,12 +41,12 @@ Later commits change only tests, documents and a read-only SQL check.
 ## 4. Before the day (nothing changes)
 
 1. The owner approves the exact commit hash. Build the archive from it, add `scripts` to the folder list in the runbook, and record its SHA-256.
-2. Run `scripts/release/combined-pricing/preflight-readonly.ps1` on the server. It confirms the live version (0618d53 or 519f4c4), the database, and that exactly these seven migrations are pending. `scripts/sql/release-pending-migrations.sql` gives only the migration list.
+2. Run `scripts/release/combined-pricing/preflight-readonly.ps1` on the server. It reports the folder PM2 runs and the one it would start after a restart, the live version, the database and the migration history, and stops on any difference from the last report (`9783356`, 78). It also lists stock that was issued to a Job Card without being on its list.
 3. Run `scripts/sql/release-permission-check.sql`.
 4. Prepare the release and both fallback builds, each in its own folder ([ROLLBACK.md](../scripts/release/combined-pricing/ROLLBACK.md)). Do not start them.
 5. Check free disk space for the dump, the uploads copy, a test restore and three builds.
 
-**Stop if** the live version is different, the pending list is not exactly the seven, or a migration is failed or unknown.
+**Stop if** the script reports any mismatch. Do not pass it new expected values before the reason is known.
 
 ## 5. Cutover
 
@@ -54,8 +55,8 @@ Later commits change only tests, documents and a read-only SQL check.
 3. **Back up PostgreSQL** with `pg_dump --format=custom`; record its SHA-256.
 4. **Back up uploads** with robocopy, then compare path, size and SHA-256 of every file.
 5. Copy both off the server and compare again.
-6. **Restore check:** restore the dump into a new, empty database, never over the live one. Compare the row count of every table with production, and check that it shows 71 migrations. Copy the uploads backup to an empty folder and compare every hash. **Stop if anything differs.**
-7. In the release folder run `prisma migrate status` (exactly seven pending), `prisma migrate deploy`, then `release-pending-migrations.sql` (seven applied, 78, 0 failed). If a migration fails, keep MMS stopped and do not start any version until the state is understood.
+6. **Restore check:** restore the dump into a new, empty database, never over the live one. Compare the row count of every table with production, and check that it shows the same number of migrations. Copy the uploads backup to an empty folder and compare every hash. **Stop if anything differs.**
+7. In the release folder run `prisma migrate status`. It must say the database is up to date. If it lists a pending migration, stop. Only when the owner has approved applying migrations: `prisma migrate deploy`, then `release-pending-migrations.sql` (78 applied, 0 failed). If one fails, keep MMS stopped and do not start any version until the state is understood.
 8. Switch the folder, keeping the live `.env` and `uploads`, and run `pm2 restart recafco-mms`. Never use `pm2 restart all`, and do not restart PostgreSQL, Caddy or another application.
 9. Check before opening to staff:
    - `/api/health` on port 3100 and on the public address.
