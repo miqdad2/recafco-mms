@@ -26,6 +26,8 @@ const { approveJobCardClosure, closeWorkOrder, requestJobCardClosure } = await i
 const { MATERIAL_ADDED_ACTION } = await import("@/lib/backend/store/job-card-added-material");
 const { getMaterialFulfillmentForWorkOrder } = await import("@/lib/work-orders/material-fulfillment");
 const { getJobCardCostSummary } = await import("@/lib/work-orders/job-card-cost-summary");
+const { getAssetHistory } = await import("@/lib/reports/asset-history");
+const { parseAssetHistoryFilters } = await import("@/lib/reports/asset-history-filters");
 
 type Ctx = Awaited<ReturnType<typeof requireUser>>;
 const g = globalThis as { __TEST_SESSION_TOKEN?: string };
@@ -109,6 +111,14 @@ async function materialCost(id: string) {
   const s = (await getJobCardCostSummary(ctx, id, await getMaterialFulfillmentForWorkOrder(prisma, id)))!;
   return { total: s.materialCostTotal, missing: s.hasUnpricedMaterial };
 }
+/** What Asset Repair History shows for this Job Card, read as the Manager. */
+async function reportCharge(id: string) {
+  const asset = (await prisma.work_orders.findUniqueOrThrow({ where: { id } })).asset_id ?? (await prisma.assets.create({ data: { asset_code: `${RUN}-${id.slice(0, 8)}`, asset_name: RUN, category: RUN } })).id;
+  await prisma.work_orders.update({ where: { id }, data: { asset_id: asset } });
+  const report = await getAssetHistory(await manager(), parseAssetHistoryFilters({ assetId: asset }));
+  const c = report.assets[0].jobCards[0].charges!;
+  return { material: c.material, notIncluded: c.notIncluded, incomplete: c.checks.length > 0, total: report.totals!.material };
+}
 async function requestClosure(id: string) {
   await requestJobCardClosure(await dataEntry(), id, RUN);
 }
@@ -155,6 +165,7 @@ describe("Release blockers (disposable DB)", () => {
     await prisma.workOrderWorkSession.deleteMany({ where: { work_order_id: { in: workOrderIds } } });
     await prisma.workOrderRequiredPart.deleteMany({ where: { work_order_id: { in: workOrderIds } } });
     await prisma.work_orders.deleteMany({ where: { id: { in: workOrderIds } } });
+    await prisma.assets.deleteMany({ where: { asset_code: { startsWith: RUN } } });
     await prisma.auth_sessions.deleteMany({ where: { id: { in: sessionIds } } });
     await prisma.$disconnect();
   });
@@ -191,6 +202,8 @@ describe("Release blockers (disposable DB)", () => {
     assert.deepEqual(await materialCost(wo.id), { total: 29, missing: false }, "saved closed Job Card");
     const saved = await prisma.offline_inventory_movements.findMany({ where: { related_work_order_id: wo.id, movement_type: "ISSUED" } });
     assert.equal(saved.reduce((n, m) => n + Number(m.total_cost), 0), 29);
+    assert.equal(saved.length, 2, "each material issued once");
+    assert.deepEqual(await reportCharge(wo.id), { material: 29, notIncluded: 0, incomplete: false, total: 29 }, "Asset Repair History");
   });
 
   it("1b. shortage rules stay: Add & Issue never issues more than the stock and makes no request", async () => {
@@ -259,16 +272,19 @@ describe("Release blockers (disposable DB)", () => {
     const issues = async () => (await prisma.offline_inventory_movements.findMany({ where: { related_work_order_id: direct, movement_type: "ISSUED" }, orderBy: { created_at: "asc" } })).map((m) => [m.manual_material_name, Number(m.quantity), Number(m.total_cost)]);
     const recorded = [[mat("OldDirect"), 3, 27], [listed, 1, 2]];
     assert.deepEqual(await issues(), recorded);
+    assert.deepEqual(await reportCharge(direct), { material: 2, notIncluded: 27, incomplete: true, total: 2 }, "report while the card is open");
     await requestClosure(direct);
     assert.deepEqual(await materialCost(direct), { total: 29, missing: false }, "Closure Review");
     await approve(direct);
     assert.equal(await statusOf(direct), "Closed");
     assert.deepEqual(await materialCost(direct), { total: 29, missing: false }, "closed Job Card");
     assert.deepEqual(await issues(), recorded, "no second stock issue and no changed cost");
+    assert.deepEqual(await reportCharge(direct), { material: 29, notIncluded: 0, incomplete: false, total: 29 }, "Asset Repair History");
     assert.equal(await balance(mat("OldDirect")), 7);
     const closed = await old("Closed", mat("OldClosed"));
     const before = await prisma.offline_inventory_movements.findMany({ where: { related_work_order_id: closed } });
     await materialCost(closed);
+    assert.deepEqual(await reportCharge(closed), { material: 0, notIncluded: 27, incomplete: true, total: 0 }, "an old closed total is not changed, only marked");
     assert.deepEqual([(await linesOf(closed)).length, await prisma.offline_inventory_movements.findMany({ where: { related_work_order_id: closed } })], [0, before]);
   });
 

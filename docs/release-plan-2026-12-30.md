@@ -26,6 +26,7 @@ Branch `release/mms-candidate-20261230`. It contains everything in [release-2026
 | General-stock deliveries while a Job Card waits for the same material | 794ec72 |
 | A returned request whose materials are already in stock is approved without a reason | 1942c7d |
 | Add & Issue; no stock or requests on a finished Job Card; an Issue or Receive form is saved once | `fix/release-blockers-20261230` |
+| Asset Repair History: current site, the Job Card's own charges, amounts not included, print | `feature/asset-history-report` |
 
 The corrections need no migration. The other commits change only tests, documents and read-only checks.
 

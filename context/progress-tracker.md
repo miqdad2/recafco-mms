@@ -21,7 +21,9 @@ Update this file after every meaningful implementation or database-state change.
 - **Current Location** (`lib/assets/current-location.ts`): the ACTIVE site movement (Assets & Equipment > At Site) wins over the asset's Location text, then the department, else No Location. Site matching is shared with Site Location Assets (`createSiteResolver`).
 - **Charges** (`job-card-charges.ts`): the Job Card's own amounts (`getJobCardPricingBulk`), loaded only with `canViewCosts`. Unlisted issues, issues after closure and missing prices are left out of the amount and named as "Incomplete"; nothing is corrected. An issue after closure is also left out here, while the Job Card page and Cost Reports still add it when the material is listed.
 - **Print:** A4 landscape, page numbers, subtotal per asset. More than 3,000 Job Cards is refused, never cut short.
-- **Tests:** `tests/unit/asset-history.test.ts`, `tests/integration/asset-history.integration.test.ts`.
+- **Not included amounts:** stock issued off the list or after closure is shown beside the charge and in the totals (`2.000 — Incomplete`, `27.000 KWD not included`); a closed total is never changed. Job Card and Cost Reports add listed stock issued after closure, so they can show more; the report says so under Incomplete Charges.
+- **Print closing:** report totals, notes and signatures are one block that is never split (`closing` in `report-print-shell.tsx`).
+- **Tests:** `tests/unit/asset-history.test.ts`, `tests/integration/asset-history.integration.test.ts`; the 29 KWD cases in `release-blockers.integration.test.ts` also read the report.
 ## Release candidate (2026-12-30, branch `release/mms-candidate-20261230`; 78 migrations, none added; local only, not pushed or deployed)
 
 - **Contents:** `release/mms-final-20261230` (6ea72a6), Edit Materials (6a8353e), shortage rule (a629ad2) and the general-stock fix (794ec72). Cancel Request, its migration and the stock actions are excluded. Plan, migrations and rehearsal results: `docs/release-plan-2026-12-30.md`.
