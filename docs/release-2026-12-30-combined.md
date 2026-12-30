@@ -47,7 +47,7 @@ Neither shows an amount, and neither was changed:
 
 ## Migrations
 
-78 in total, latest `20270102000000_purchase_costs_and_estimates`. This work adds none. The last production report shows `9783356` with all 78 applied, so none should be pending. The preflight script reports the actual state and stops on any difference.
+78 in total, latest `20270102000000_purchase_costs_and_estimates`. This work adds none. On 28 December production was said to be at `9783356` with all 78 applied (no saved report, not verified since), so none should be pending. The preflight script reports the actual state and stops on any difference.
 
 ## Read-only checks for production, before deployment
 

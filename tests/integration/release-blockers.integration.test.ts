@@ -250,10 +250,22 @@ describe("Release blockers (disposable DB)", () => {
     const ctx = await manager();
     await assert.rejects(closeWorkOrder(ctx, direct, undefined, { expectedTimeFingerprint: (await getClosureReviewDetailAction(direct))?.timeFingerprint ?? null }));
     assert.equal(await statusOf(direct), "In Progress");
+    // The 29 KWD case with an older record: 2 listed + 27 issued earlier off the list.
+    const listed = mat("OldListed");
+    await stock(listed, 10, "PCS", 2);
+    await addLine(direct, listed, 1);
+    await dataEntry();
+    assert.equal((await issue(stockForm(listed, 1, onCard(direct))))?.ok, true);
+    const issues = async () => (await prisma.offline_inventory_movements.findMany({ where: { related_work_order_id: direct, movement_type: "ISSUED" }, orderBy: { created_at: "asc" } })).map((m) => [m.manual_material_name, Number(m.quantity), Number(m.total_cost)]);
+    const recorded = [[mat("OldDirect"), 3, 27], [listed, 1, 2]];
+    assert.deepEqual(await issues(), recorded);
     await requestClosure(direct);
-    assert.deepEqual(await materialCost(direct), { total: 27, missing: false });
+    assert.deepEqual(await materialCost(direct), { total: 29, missing: false }, "Closure Review");
     await approve(direct);
     assert.equal(await statusOf(direct), "Closed");
+    assert.deepEqual(await materialCost(direct), { total: 29, missing: false }, "closed Job Card");
+    assert.deepEqual(await issues(), recorded, "no second stock issue and no changed cost");
+    assert.equal(await balance(mat("OldDirect")), 7);
     const closed = await old("Closed", mat("OldClosed"));
     const before = await prisma.offline_inventory_movements.findMany({ where: { related_work_order_id: closed } });
     await materialCost(closed);

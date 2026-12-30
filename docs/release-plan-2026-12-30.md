@@ -26,7 +26,7 @@ The corrections need no migration.
 
 ## 3. Migrations
 
-**None expected.** The last production report shows version `9783356` with all 78 applied, the same 78 as this release. The preflight script reports the actual state. If it finds fewer, stop: the seven below are the difference from 71. None deletes a row or changes an existing quantity, price or status.
+**None expected.** The figures from the 28 December deployment conversation are version `9783356` with all 78 applied, the same 78 as this release. No report was saved and they have not been checked since, so treat them as history. The preflight script reports the actual state. If it finds fewer, stop: the seven below are the difference from 71. None deletes a row or changes an existing quantity, price or status.
 
 | Migration | What it changes |
 |---|---|
@@ -41,7 +41,7 @@ The corrections need no migration.
 ## 4. Before the day (nothing changes)
 
 1. The owner approves the exact commit hash. Build the archive from it, add `scripts` to the folder list in the runbook, and record its SHA-256.
-2. Run `scripts/release/combined-pricing/preflight-readonly.ps1` on the server. It reports the folder PM2 runs and the one it would start after a restart, the live version, the database and the migration history, and stops on any difference from the last report (`9783356`, 78). It also lists stock that was issued to a Job Card without being on its list.
+2. Run `scripts/release/combined-pricing/preflight-readonly.ps1` on the server. It reports the folder PM2 runs and the one it would start after a restart, the live version, the database and the migration history, and stops on any difference from those figures (`9783356`, 78). It also lists stock that was issued to a Job Card without being on its list.
 3. Run `scripts/sql/release-permission-check.sql`.
 4. Prepare the release and both fallback builds, each in its own folder ([ROLLBACK.md](../scripts/release/combined-pricing/ROLLBACK.md)). Do not start them.
 5. Check free disk space for the dump, the uploads copy, a test restore and three builds.

@@ -5,7 +5,7 @@
 # app uses and its migration history. Nothing is taken for granted. It stops if
 #  - PM2 would restart another folder than the one running,
 #  - the folder is not exactly one known version (known-versions.txt), or not
-#    the version or migration count of the last production report (below),
+#    the version or migration count expected below,
 #  - the running app uses another database than .env names,
 #  - the migration history is unfinished, was changed, or does not fit the live
 #    version or this release.
@@ -16,7 +16,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release\combined-pricing\preflight-readonly.ps1
 #
 # It never starts, stops or changes a program, file or database, and never
-# prints a password. The last report is 9783356 with 78 applied migrations. If
+# prints a password. The expected 9783356 with 78 applied migrations comes from
+# the 28 December deployment conversation and is not a verified state. If
 # production has changed since, find out why first; only then name the new
 # values with -ReportedVersion and -ReportedMigrations.
 param(
@@ -131,7 +132,7 @@ try {
   if ($exact.Count -eq 1) {
     $LiveVersion = $commits[$exact[0]]
     Write-Host "Version: $LiveVersion ($($names.Count) files compared, all equal)"
-    if (-not $LiveVersion.StartsWith($ReportedVersion)) { Add-Problem "the last production report says $ReportedVersion, but $($LiveVersion.Substring(0,7)) is running." }
+    if (-not $LiveVersion.StartsWith($ReportedVersion)) { Add-Problem "$ReportedVersion was expected, but $($LiveVersion.Substring(0,7)) is running." }
   } elseif ($sameAsRelease) { Add-Problem 'this release is already running.' }
   else {
     $near = @($commits.Keys | Sort-Object { $diff[$_].Count })[0]
@@ -213,7 +214,7 @@ try {
   $pending = @($release | Where-Object { $applied -cnotcontains $_ })
   Write-Host "Applied: $($applied.Count). In the running version: $($liveNames.Count). In this release: $($release.Count)."
   Write-Host 'Last three applied:'; $history | Select-Object -Last 3 | ForEach-Object { $n, $x, $at = $_.Split('|'); Write-Host "  $n  ($at)" }
-  if ($applied.Count -ne $ReportedMigrations) { Add-Problem "the last production report says $ReportedMigrations applied migrations, the database has $($applied.Count)." }
+  if ($applied.Count -ne $ReportedMigrations) { Add-Problem "$ReportedMigrations applied migrations were expected, the database has $($applied.Count)." }
   $unfinished | ForEach-Object { Add-Problem "failed or unfinished migration: $_" }
   $applied | Where-Object { $release -cnotcontains $_ } | ForEach-Object { Add-Problem "applied but not in this release: $_" }
   $applied | Where-Object { $liveNames -cnotcontains $_ } | ForEach-Object { Add-Problem "applied but not in the running version: $_" }
