@@ -10,7 +10,7 @@ Local branch only. Not pushed, not deployed, no production data changed.
 | Job Card corrections: Return for Correction, Submit for Closure Again, Return Request for Correction | in 7f3e6ea |
 | Add Materials opens Edit Job Card, Materials tab | 36a0f94 |
 | Shortage approval: Process Materials issues only stock on hand; no receipt without approval | 93cc810 |
-| Edit Job Card, Materials tab layout | c102464 |
+| Edit Job Card, Materials tab layout; "Not shown" for prices the user may not see | c102464, 328eda20 |
 | Correct Inventory, required reason for delete and archive | 6513cdc |
 
 ## Not included
@@ -20,6 +20,13 @@ Local branch only. Not pushed, not deployed, no production data changed.
 | Data Entry Add / Edit Asset and "+ Add New Asset Type" (`feature/asset-form`) | Not committed; waiting for review and approval |
 | Inter font | Preview only |
 | Adjust Stock, Correct a mistaken issue | Do not exist (below) |
+
+## Open decisions about price visibility
+
+Neither shows an amount, and neither was changed:
+
+- The live event `offline_inventory.unit_cost_corrected` goes to every signed-in user (material name and id).
+- Users without cost access can tell that an outside company's agreed amount exists (`hasAgreedAmount`).
 
 ## Migrations
 

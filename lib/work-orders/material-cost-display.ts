@@ -8,10 +8,13 @@ export type LineEstimate =
   | { kind: "missing" }
   /** No Job Card price, but a price saved at issue or by the Manager is kept (not part of this estimate). */
   | { kind: "saved_elsewhere" }
+  /** No Job Card price, and this viewer may not see the prices saved at issue or by the Manager. Never says whether there is one. */
+  | { kind: "not_shown" }
   /** Priced, but the quantity is not a number. */
   | { kind: "bad_quantity" };
 
 export const NOT_PRICED_YET = "Not priced yet";
+export const NOT_SHOWN = "Not shown";
 
 const items = (n: number) => `${n} item${n === 1 ? "" : "s"}`;
 
@@ -26,9 +29,11 @@ export function estimatedMaterialCostText(lines: LineEstimate[]): { label: strin
     count("missing") > 0 ? `${items(count("missing"))} missing a price` : null,
     count("bad_quantity") > 0 ? `${items(count("bad_quantity"))} with a quantity to check` : null,
     count("saved_elsewhere") > 0 ? `${items(count("saved_elsewhere"))} using a saved price, not included` : null,
+    count("not_shown") > 0 ? `${items(count("not_shown"))} not shown` : null,
   ].filter((n): n is string => n !== null);
   if (priced === lines.length) return { label: "Estimated Material Cost", value: amount, notes: [] };
   if (priced > 0) return { label: "Priced items", value: amount, notes };
+  if (count("not_shown") > 0) return { label: "Estimated Material Cost", value: NOT_SHOWN, notes: count("not_shown") === lines.length ? [] : notes };
   // "Not priced yet" says it all when every line simply has no price.
   return { label: "Estimated Material Cost", value: NOT_PRICED_YET, notes: count("missing") === lines.length ? [] : notes };
 }

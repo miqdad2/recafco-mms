@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { test, expect, type Browser, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
-import { DATA_ENTRY, E2E_ORDERED_BY_MARKER, E2E_PREFIX, MANAGER, installCriticalPopupHandler, login } from "./helpers";
+import { DATA_ENTRY, E2E_ORDERED_BY_MARKER, E2E_PREFIX, MANAGER, installCriticalPopupHandler, login, received } from "./helpers";
 
 /**
  * RECAFCO MMS — Edit Job Card > Materials: adding from the inline Inventory
@@ -10,6 +10,8 @@ import { DATA_ENTRY, E2E_ORDERED_BY_MARKER, E2E_PREFIX, MANAGER, installCritical
  * DISPOSABLE local database only (*_test).
  */
 
+// The app's service worker would load pages outside received().
+test.use({ serviceWorkers: "block" });
 const prisma = new PrismaClient();
 const BELT = `${E2E_PREFIX} Fan Belt`;
 const PART = `FB-${E2E_PREFIX}`;
@@ -117,8 +119,9 @@ test("one manual material without a price is never shown as 0.000; zero stays ze
   const tab = materials(page);
   await expect(tab.getByText("Manual material · Not from stock")).toBeVisible();
   await expect(tab.getByText("N/A", { exact: true })).toHaveCount(2);
-  await expect(tab.getByText("Not priced yet", { exact: true }).first()).toBeVisible();
-  await expect(tab.getByText("Estimated Material Cost: Not priced yet")).toBeVisible();
+  // Without cost access a saved line never says whether a price exists.
+  await expect(tab.getByText("Not shown", { exact: true })).toHaveCount(2); // the row and the cost line
+  await expect(tab.getByText("Estimated Material Cost: Not shown")).toBeVisible();
   await expect(tab.getByText("0.000")).toHaveCount(0);
   const price = page.getByLabel("Unit price for test123456789");
   await expect(price).toHaveAttribute("placeholder", "Enter price");
@@ -193,30 +196,6 @@ test("price access: none is shown without the right; the Manager sees them", asy
   await manager.context().close();
 });
 
-/**
- * Every text the browser receives: pages, page data, link prefetches and
- * server action answers. Read on the way in, because the browser drops the
- * bodies of prefetches. Left out: static files and the endless notification stream.
- */
-async function received(page: Page) {
-  const bodies: string[] = [];
-  const unread: string[] = [];
-  await page.route((url) => !/\/_next\/static\/|\/api\/notifications\/stream/.test(url.href), async (route) => {
-    try {
-      const response = await route.fetch({ maxRedirects: 0 });
-      if (/text|json|javascript/.test(response.headers()["content-type"] ?? "")) bodies.push(await response.text());
-      await route.fulfill({ response });
-    } catch (error) {
-      // Cancelled by the browser (it left the page), so never received either.
-      if (!/closed|disposed|already handled|aborted|canceled/i.test(String(error))) unread.push(`${route.request().url()}: ${error}`);
-      await route.abort().catch(() => {});
-    }
-  });
-  return () => {
-    expect(unread).toEqual([]);
-    return bodies.join("\n");
-  };
-}
 async function pricedCard() {
   const id = await card([
     { type: "inventory", name: COSTED, quantity: 2 },
@@ -290,8 +269,8 @@ test("Data Entry, Job Card price editing off: permitted prices read-only, no cos
   await open(page, READ_ONLY, id);
   const tab = materials(page);
   await expect(page.getByLabel(/^Unit price for/)).toHaveCount(0);
-  await expect(tab.locator("[data-readonly-price]")).toHaveText(["4137.519", "3712.823", "Not entered", "Not entered"]);
-  await expect(tab.getByText(/^Priced items: 11987\.861 KWD/)).toBeVisible();
+  await expect(tab.locator("[data-readonly-price]")).toHaveText(["4137.519", "3712.823", "Not shown", "Not shown"]);
+  await expect(tab.getByText(/^Priced items: 11987\.861 KWD · 2 items not shown$/)).toBeVisible();
   expect(await tab.locator('input[name*="_price_"]').count()).toBe(0);
   await button(page, "Add Manual Material").click();
   await expect(page.getByLabel(/^Unit price for/)).toHaveCount(0);
@@ -305,6 +284,8 @@ test("Data Entry, Job Card price editing off: permitted prices read-only, no cos
   const all = texts();
   expect(all).toContain(String(AMOUNT.jobCard));
   for (const costOnly of [AMOUNT.manager, AMOUNT.issue]) expect(all).not.toContain(String(costOnly));
+  // Not even the names of the fields: nothing says that such a price exists.
+  expect(all).not.toMatch(/actualIssuePrice|confirmedPrice|confirmed_unit_cost|unit_cost_source/);
 });
 
 test("no price access: no amount reaches the browser, also through search and Browse", async ({ page }) => {
@@ -321,6 +302,17 @@ test("no price access: no amount reaches the browser, also through search and Br
   expect(all).toContain(COSTED);
   for (const [name, amount] of Object.entries(AMOUNT)) expect(all.includes(String(amount)), `${name} price must not be received`).toBe(false);
   expect(all).not.toMatch(/8275\.038/);
+});
+
+test("without cost access a line looks the same whether a Manager's price is saved or not", async ({ page }) => {
+  const shown: string[] = [];
+  for (const confirmed of [undefined, AMOUNT.manager]) {
+    await open(page, DATA_ENTRY, await card([{ type: "manual", name: "Rewinding", confirmed }, { type: "manual", name: "Grease", price: 2 }]));
+    await expect(materials(page).getByText("Priced items: 2.000 KWD · 1 item not shown")).toBeVisible();
+    await expect(materials(page).getByText(/Not priced yet|missing a price|Manager's price/)).toHaveCount(0);
+    shown.push(await materials(page).innerHTML().then((html) => html.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "<id>").replace(/_r_\w+_/g, "<uid>")));
+  }
+  expect(shown[1]).toBe(shown[0]);
 });
 
 test("a saved issue price or Manager's price says where it comes from; the estimate is unchanged", async ({ page }) => {

@@ -160,3 +160,28 @@ export async function getJobCardMovements(jobCardNumber: string) {
     await prisma.$disconnect();
   }
 }
+
+/**
+ * Every text the browser receives: pages, page data, link prefetches and
+ * server action answers. Read on the way in, because the browser drops the
+ * bodies of prefetches. Left out: static files and the endless notification stream.
+ */
+export async function received(page: Page) {
+  const bodies: string[] = [];
+  const unread: string[] = [];
+  await page.route((url) => !/\/_next\/static\/|\/api\/notifications\/stream/.test(url.href), async (route) => {
+    try {
+      const response = await route.fetch({ maxRedirects: 0 });
+      if (/text|json|javascript/.test(response.headers()["content-type"] ?? "")) bodies.push(await response.text());
+      await route.fulfill({ response });
+    } catch (error) {
+      // Cancelled by the browser (it left the page), so never received either.
+      if (!/closed|disposed|already handled|aborted|canceled/i.test(String(error))) unread.push(`${route.request().url()}: ${error}`);
+      await route.abort().catch(() => {});
+    }
+  });
+  return () => {
+    expect(unread).toEqual([]);
+    return bodies.join("\n");
+  };
+}

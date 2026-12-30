@@ -2,7 +2,7 @@
 
 Update this file after every meaningful implementation or database-state change.
 
-## Combined release branch (2026-12-30, branch `release/mms-final-20261230` from 7f3e6ea; no migration; local only, not pushed or deployed)
+## Combined release branch (2026-12-30, branch `release/mms-final-20261230` from 7f3e6ea, with 328eda20 merged; no migration; local only, not pushed or deployed)
 
 - **Contents:** 7f3e6ea (receiving, Job Card correction, Add Materials routing, shortage approval, Materials tab) plus Correct Inventory (below). Excluded: `feature/asset-form` (awaiting review) and the Inter preview. Details, checks and the Adjust Stock / Correct Issue assessment: `docs/release-2026-12-30-combined.md`; training: `docs/training-checklist-2026-12-30.md`.
 - **Delete / archive now needs a reason** (at least 3 characters), and its audit row is written in the same transaction (`executeMaterialRemoval`). A stocked material shows Correct first and the Correct Inventory link.
@@ -20,6 +20,13 @@ Update this file after every meaningful implementation or database-state change.
 - **Tests (disposable databases):** new integration suite 23/23 including the 30 received / 15 issued case, rules 6/6, unit 481/481, all existing integration suites (two needed their own test data / database), browser walkthrough of the case on desktop and phone width.
 - **Known, existing:** Delete Material cannot find a material whose name contains a backslash (`material-master.ts` compares names without escaping).
 
+## Combined release: shortage approval + Materials tab (2026-12-30, branch release/mms-combined-20261230 from ee724ed; 78 migrations, none added; not pushed or deployed)
+
+- Contains `93cc810` (which contains `36a0f94`, applied once) and the Materials tab UI. That branch has neither Inter nor Correct Inventory; `release/mms-final-20261230` adds Correct Inventory.
+- **Not shown:** without cost access, a saved line with no Job Card price or inventory cost reads "Not shown" (unit price, total, cost line), whether or not an issue / Manager's price is saved. Client only: the server already leaves `actualIssuePrice` / `confirmedPrice` out of every line for these users, so nothing sent says whether a price exists. A line just added and not saved still reads "Not priced yet".
+- **Tests that check what the browser receives** use `received()` (`tests/e2e/helpers.ts`) and must block the service worker (`test.use({ serviceWorkers: "block" })`): it loads pages out of the test's sight. Labour: `tests/e2e/restricted-labour-costs.spec.ts`.
+- **Open, needs a server change and a decision:** the live event `offline_inventory.unit_cost_corrected` goes to every signed-in user (name and id, no amount), and `hasAgreedAmount` tells users without cost access that an outside company's amount exists.
+
 ## Shortage on an open Job Card needs approval (2026-12-30, branch feature/shortage-approval on 36a0f94; no migration, no permission change; not pushed or deployed)
 
 - **Fault (confirmed on the combined build):** with 1 PCS in stock and 4 needed, Process Materials recorded RECEIVED 3 and ISSUED 4 with no approved request and no delivery, from the screen and from the server action. An unapproved request was even marked Issued.
@@ -30,7 +37,8 @@ Update this file after every meaningful implementation or database-state change.
 - **Known limit:** the Manager cannot return a shortage request for correction once stock was issued to that Job Card after the request was made.
 - **Worker rates and salaries** were in the page data (not on screen) for Data Entry, Engineer and Technician. They are now removed on the server: `getActiveWorkerProfilesForAssignment(context)` and `lib/work-orders/hide-labor-costs.ts`. New code that sends worker or labour data to a page must use them.
 - Tests: `tests/integration/shortage-approval.integration.test.ts`, `tests/e2e/shortage-approval.spec.ts`, `tests/unit/hide-labor-costs.test.ts`; outdated selectors updated in the older e2e suites (disposable *_test database only).
-## Edit Job Card > Materials tab layout (2026-12-30, UI only, branch feature/materials-tab-ui from 36a0f94, uncommitted, awaiting visual approval; no migration)
+
+## Edit Job Card > Materials tab layout (2026-12-30, UI only, branch feature/materials-tab-ui from 36a0f94; no migration)
 
 - **Adding:** the controls are above the table. "Add from Inventory" is a search field again (`components/work-orders/edit/inventory-search-field.tsx`, same server search as the picker); **Browse** opens the picker with its filters. Searching is not a change to the Job Card.
 - **Table:** 14 px headings, one row per item from 1280 px, stacked below that. N/A = does not apply (manual lines), Not entered / Not priced yet = missing, Not shown = no price access.
