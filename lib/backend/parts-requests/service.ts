@@ -259,7 +259,7 @@ export async function approvePartsRequest(
       if (jobCard && (jobCard.deleted_at || !isJobCardEditable(jobCard.status))) {
         throw new AppError("The Job Card is closed or waiting for closure approval, so its request cannot change now.", { code: "WORKFLOW_ERROR" });
       }
-      quantityChanged = await applyReviewedQuantities(tx, context, existing, input.quantities, input.comments ?? "");
+      quantityChanged = await applyReviewedQuantities(tx, context, existing, input.quantities, input.comments ?? "", returned);
       if (!pending && !quantityChanged) throw new AppError("The quantities are the same as before. Nothing was changed.", { code: "VALIDATION_ERROR" });
     } else if (!returned) {
       await assertQuantitiesReviewed(tx, existing);

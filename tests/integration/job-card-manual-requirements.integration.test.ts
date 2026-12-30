@@ -120,7 +120,8 @@ describe("Job Card manual materials and outside services (disposable DB)", () =>
     assert.ok(asset, "an asset is required in the test database");
     assetId = asset.id;
     const { balanceItems } = await inventory.getOfflineInventoryBalance();
-    const m = balanceItems.find((b) => b.part_id === null && b.balance > 5 && b.unit.trim()) ?? balanceItems.find((b) => b.part_id === null);
+    // None in stock: only what stock does not cover goes to a Materials Request.
+    const m = balanceItems.find((b) => b.part_id === null && b.balance === 0 && b.unit.trim());
     assert.ok(m, "an Inventory material is required in the test database");
     stockMaterial = { key: m.key, name: m.display_name, unit: m.unit };
     before0 = await stockSnapshot();

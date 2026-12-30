@@ -24,6 +24,7 @@ const { saveJobCardEditAction } = await import("@/app/actions/maintenance");
 const { receiveOfflineMaterialAction } = await import("@/app/actions/offline-inventory");
 const { getJobCardMaterialsModalDataAction } = await import("@/app/actions/daily-activity-materials");
 const { getShortagePrefill } = await import("@/lib/backend/parts-requests/shortage-prefill");
+const { returnRequestForCorrection } = await import("@/lib/backend/parts-requests/correction");
 const { approvePartsRequest, createPartsRequest, issueMaterials } = await import("@/lib/backend/parts-requests/service");
 const { processJobCardMaterials } = await import("@/lib/backend/work-orders/material-processing");
 const { NEW_JOB_CARD_REQUEST_REMARKS } = await import("@/lib/parts-requests/approval-rule");
@@ -416,6 +417,19 @@ describe("Shortage and approval, one rule for every Job Card request (disposable
     assert.match(errorOf(await receive(id, 3)), /already in stock for this Job Card \(4 PCS\).*Nothing was received/);
     assert.equal((await receive(id, 3, undefined, true))?.ok, true, "a real second delivery is still possible");
     assert.equal(await balance(m, "PCS"), 7);
+  });
+
+  it("a returned request whose material was in stock all along: approved without a reason, never received by mistake, issued once", async () => {
+    const m = mat("Returned"); await stock(m, 1, "PCS");
+    const c = await newCard([[m, 4]]);
+    const id = c.requests[0].id;
+    await returnRequestForCorrection(await manager(), { partsRequestId: id, reason: "It is all in stock." });
+    await stock(m, 10, "PCS");
+    assert.deepEqual(await review(id, 3), { ok: true });
+    assert.deepEqual([(await req(id)).status, await items(id)], ["Approved", [[m, 3, 0]]]);
+    assert.match(errorOf(await receive(id, 3)), /already in stock for this Job Card.*Nothing was received/);
+    await process(c.id);
+    assert.deepEqual([(await req(id)).status, await balance(m, "PCS"), await moves(m)], ["Issued", 7, [["RECEIVED", 1], ["RECEIVED", 10], ["ISSUED", 4]]]);
   });
 
   it("Data Entry cannot approve or correct a quantity, also not by a direct call", async () => {

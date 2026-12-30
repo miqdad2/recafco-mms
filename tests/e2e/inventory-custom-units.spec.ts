@@ -194,10 +194,8 @@ test("Job Card: custom-unit materials selected and requested; the one in stock i
     select: { description: true, unit: true },
     orderBy: { description: "asc" },
   });
-  expect(requestItems).toEqual([
-    { description: PACKET, unit: "Packet" },
-    { description: SET4, unit: "Set of 4" },
-  ]);
+  // PACKET is fully in stock, so only the Set of 4 is requested.
+  expect(requestItems).toEqual([{ description: SET4, unit: "Set of 4" }]);
 
   // No conversion: 7 Packet - 2 issued; the Set of 4 line has no stock and is never received by issuing.
   expect(await getOfflineInventoryBalance(PACKET, "Packet")).toBe(5);
