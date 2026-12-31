@@ -2,6 +2,18 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Add Asset / Edit Asset for Data Entry, one shared form (2026-12-30, from feature/asset-form; merged on 56aa639 into release/mms-rc3-20261231 on 2026-12-31 for a local candidate; no migration, no role grant; not pushed or deployed)
+
+- **Access:** `canEditAssetDetails` (`lib/security/permissions.ts`) lets Maintenance Data Entry add assets and edit any asset's details with the `assets.manage` permission its role already holds. `canManageAssets` is unchanged and still off for that role, so import, category administration, Send to Site / Receive Back, site locations and document upload stay closed. Never widen `canManageAssets` for Data Entry: the role also holds `files.upload`.
+- **Read-only for Data Entry:** Status (new assets are Active), and Location while the asset is at a site. The registration date stays read-only for everyone while a current Daftar document sets it.
+- **Saving:** `lib/backend/assets/save-asset.ts` through `saveAssetAction` (`app/actions/assets.ts`) replaces `upsertAssetAction`. An edit writes only changed fields. The old form dropped the other imported notes ("Excel Sr#", "Month", …) on every edit; now only File No. / Colour change. A repeated Add returns the first asset (submission id in the `asset.create` audit row, so keep those rows). An edit made on an older version is refused. Codes use the highest number + 1.
+- **History:** `asset.update` lists each field, before and after; the History tab shows who.
+- **Form:** `components/assets/asset-form-dialog.tsx` + `asset-form-loader.tsx`, a 900 px dialog over the register, the vehicles list or the asset page. /assets/new and /assets/[id]/edit lead to it. "Expires On" is `registration_expiry_date`, now labelled **Registration Expires On**. The register's type, search and filters live in the address (`lib/assets/register-state.ts`).
+- **"+ Add New Asset Type"** (first entry of the Asset Type list, Add and Edit): `canAddAssetType` (Data Entry, Manager, Super Admin) creates one active type under the main category "Other", nothing else; rename, switch off and main categories stay with `canManageAssets`. `lib/backend/assets/asset-types.ts`: one at a time (advisory lock), compared without capitals or extra spaces; an existing type is offered instead. Creator: `audit_logs` `asset_category.create` (entity id = the type). The list = types in use + every active subcategory, so a new type survives a reload; its register card appears with its first asset. Code prefix comes from the type name (`assetCodeToken`); types without a short code used AST-REVIEW before.
+- **Needs Review** is set only by the Excel import for a blank / unknown type: not offered and refused for new assets; an asset that has it keeps it until edited.
+- The vehicles list showed Edit Asset by Job Card permission; it now uses `canEditAssetDetails`.
+- Tests: `tests/unit/asset-form-rules.test.ts`, `tests/integration/asset-form.integration.test.ts`, `tests/e2e/asset-form.spec.ts` (disposable *_test database only).
+
 ## Release blockers: unlisted issues, finished Job Cards, repeated forms (2026-12-30, branch `fix/release-blockers-20261230` on 19e78e3; no migration, no permission change; local only, not merged, pushed or deployed)
 
 - **Add & Issue:** Issue Material for a material that is not on the Job Card first asks, then saves the line, the issue and its charge in one transaction (`lib/backend/store/job-card-added-material.ts`). Never more than the stock on hand: a shortage still goes through Edit Job Card and the Manager's approval. Refused while the Job Card waits for closure approval.

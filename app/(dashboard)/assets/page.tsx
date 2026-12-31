@@ -8,27 +8,30 @@ import { PageHeader } from "@/components/ui/page-header";
 import { PageBackButton } from "@/components/layout/page-back-button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { AssetTypeCards, type AssetTypeCardRow, type AssetTypeMovementCounts } from "@/components/assets/asset-type-cards";
-import { SimpleAssetForm } from "@/components/assets/simple-asset-form";
+import { AssetFormLoader } from "@/components/assets/asset-form-loader";
 import { AssetImportForm } from "@/components/assets/asset-import-form";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { SendToSiteForm, ReceiveBackForm } from "@/components/assets/asset-movement-forms";
 import { requirePermission } from "@/lib/auth/context";
 import { getActiveAssetLocationOptions } from "@/lib/assets/asset-locations";
-import { ASSET_MANAGE_DENIED_MESSAGE, canManageAssetLocations, canManageAssets } from "@/lib/security/permissions";
+import { ASSET_MANAGE_DENIED_MESSAGE, canEditAssetDetails, canManageAssetLocations, canManageAssets } from "@/lib/security/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { getActiveMovementsByAsset } from "@/lib/assets/movements-data";
 import { getMovementBadge, ALL_ASSET_TYPES_KEY } from "@/lib/assets/movement-status";
+import { readRegisterState, registerHref } from "@/lib/assets/register-state";
 // Categories loaded from DB — see asset_categories table
 
 type AssetsPageProps = {
   searchParams?: Promise<{
-    new_asset?: string; import_assets?: string;
+    new_asset?: string; edit_asset?: string; import_assets?: string;
     // Assets Page Card-First Register UI Unit 10G.67, Task 3/4 — which
     // Asset Type popup (a real category, or ALL_ASSET_TYPES_KEY for "View
     // All Assets") should be open on load: set by clicking a card/"View All
     // Assets", and carried through Send to Site / Receive Back links so the
     // redirect after either action reopens the same popup.
     asset_type?: string;
+    // The popup's search and filters (lib/assets/register-state.ts).
+    asset_q?: string; asset_status?: string; asset_movement?: string;
     send_to_site?: string; receive_back?: string;
     // Set when a management page/action refused the user (requireAssetManage).
     error?: string;
@@ -47,6 +50,9 @@ const ACTIVE_MAINTENANCE_JOB_CARD_STATUSES = [
   "Assigned",
   "In Progress",
 ];
+
+const addAssetLink =
+  "focus-ring inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#c9151c]";
 
 type CategoryChip = {
   category: string;
@@ -418,20 +424,15 @@ export default async function AssetsPage({ searchParams }: AssetsPageProps) {
     categoryBucket(row.category).activeMaintenance += 1;
   }
 
-  // Assets & Equipment Data Entry Access Alignment: purely permission-based
-  // (assets.manage), matching every other asset route/action in the app.
-  // Maintenance Data Entry is view-only here (canManageAssets).
+  // Import, categories and site movements. Maintenance Data Entry does not
+  // have these; it may only add assets and edit their details (canEditDetails).
   const canManage = canManageAssets(context);
+  const canEditDetails = canEditAssetDetails(context);
 
-  // New Asset Popup and Add Asset Type Unit 10G.38: "+ New Asset" opens this
-  // page's own LargeFormModal via ?new_asset=1 instead of navigating to
-  // /assets/new (that route is untouched and still works directly).
-  const showNewAssetModal = canManage && params?.new_asset === "1";
-  const canManageAssetTypes =
-    context.role?.slug === "super_admin" || context.role?.slug === "maintenance_manager";
-  // categoryChips already is the exact "one row per real, in-use asset
-  // type" list — no separate query needed for the popup's dropdown.
-  const assetTypesForModal = categoryChips.map((c) => c.category);
+  // Add Asset (?new_asset=1) and Edit Asset (?edit_asset=<id>) open over the
+  // register. /assets/new and /assets/[id]/edit lead to the same dialog.
+  const showNewAssetModal = canEditDetails && params?.new_asset === "1";
+  const editAssetId = canEditDetails && params?.edit_asset ? assetsForTypeCards.find((a) => a.id === params.edit_asset)?.id ?? null : null;
 
   // Import Excel Popup Flow Unit 10G.40: "Import Excel" opens this same
   // LargeFormModal via ?import_assets=1 instead of navigating to
@@ -441,11 +442,11 @@ export default async function AssetsPage({ searchParams }: AssetsPageProps) {
   // Task 3/4 — validate the requested popup against the real category list
   // (or the "View All Assets" sentinel) so a stale/invalid `asset_type`
   // value never silently opens the wrong thing.
-  const requestedType = params?.asset_type ?? null;
-  const initialOpenType =
-    requestedType === ALL_ASSET_TYPES_KEY || categoryChips.some((c) => c.category === requestedType)
-      ? requestedType
-      : null;
+  const requested = readRegisterState(params ?? {});
+  const register = {
+    ...requested,
+    type: requested.type === ALL_ASSET_TYPES_KEY || categoryChips.some((c) => c.category === requested.type) ? requested.type : null,
+  };
 
   // Task 4 — the target asset is always present in `assetsForTypeCards`:
   // the link that opens either modal is only ever rendered from inside a
@@ -463,9 +464,7 @@ export default async function AssetsPage({ searchParams }: AssetsPageProps) {
 
   // Dismissing/completing either modal returns to the same popup the action
   // was started from (Task 3/4) — never a bare, popup-less main page.
-  const movementModalDismissHref = initialOpenType
-    ? `/assets?asset_type=${encodeURIComponent(initialOpenType)}`
-    : "/assets";
+  const movementModalDismissHref = registerHref(register);
 
   return (
     <>
@@ -476,27 +475,25 @@ export default async function AssetsPage({ searchParams }: AssetsPageProps) {
           <>
             <PageBackButton />
             {canManage ? (
-              <>
-                <Link href="/assets?import_assets=1" title="Upload many assets or vehicles from Excel.">
-                  <Button variant="secondary" className="gap-2">
-                    <Upload className="h-4 w-4" aria-hidden="true" />
-                    Import Excel
-                  </Button>
-                </Link>
-                <Link href="/assets?new_asset=1" title="Add one asset or vehicle manually.">
-                  <Button className="gap-2">
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    New Asset
-                  </Button>
-                </Link>
-              </>
+              <Link href="/assets?import_assets=1" title="Upload many assets or vehicles from Excel.">
+                <Button variant="secondary" className="gap-2">
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  Import Excel
+                </Button>
+              </Link>
+            ) : null}
+            {canEditDetails ? (
+              <Link href="/assets?new_asset=1" title="Add one asset or vehicle manually." className={addAssetLink}>
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Asset
+              </Link>
             ) : null}
           </>
         }
       />
 
       <div className="p-4 lg:p-6 space-y-4">
-        {params?.error === "asset-permission-denied" && (
+        {(params?.error === "asset-permission-denied" || ((params?.new_asset || params?.edit_asset) && !canEditDetails)) && (
           <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">
             {ASSET_MANAGE_DENIED_MESSAGE}
           </p>
@@ -573,7 +570,7 @@ export default async function AssetsPage({ searchParams }: AssetsPageProps) {
               activeMovements={Object.fromEntries(activeMovementsByAsset)}
               movementCounts={movementCountsByCategory}
               canManage={canManage}
-              initialOpenType={initialOpenType}
+              canEditDetails={canEditDetails}
             />
             {/* Task 7 — no empty table box left below the cards. */}
             <p className="mt-3 text-center text-xs text-[#9CA3AF]">
@@ -599,11 +596,9 @@ export default async function AssetsPage({ searchParams }: AssetsPageProps) {
                         Import Excel
                       </Button>
                     </Link>
-                    <Link href="/assets?new_asset=1" title="Add one asset or vehicle manually.">
-                      <Button className="gap-2">
-                        <Plus className="h-4 w-4" aria-hidden="true" />
-                        New Asset
-                      </Button>
+                    <Link href="/assets?new_asset=1" title="Add one asset or vehicle manually." className={addAssetLink}>
+                      <Plus className="h-4 w-4" aria-hidden="true" />
+                      Add Asset
                     </Link>
                     <Link href="/admin/settings/asset-categories">
                       <Button variant="secondary" className="gap-2">
@@ -624,19 +619,14 @@ export default async function AssetsPage({ searchParams }: AssetsPageProps) {
 
       </div>
 
-      {showNewAssetModal && (
-        <LargeFormModal
-          title="New Asset"
-          subtitle="Add a new asset to the maintenance register."
-          closeHref="/assets"
-        >
-          <SimpleAssetForm
-            assetTypes={assetTypesForModal}
-            modalMode
-            redirectTo="/assets"
-            canAddAssetType={canManageAssetTypes}
-          />
-        </LargeFormModal>
+      {/* Opened from a type's register, that type is already selected. */}
+      {(showNewAssetModal || editAssetId) && (
+        <AssetFormLoader
+          context={context}
+          assetId={editAssetId}
+          presetType={register.type === ALL_ASSET_TYPES_KEY ? null : register.type}
+          closeHref={registerHref(register)}
+        />
       )}
 
       {showImportModal && (

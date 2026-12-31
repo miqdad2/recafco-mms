@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { hashSessionToken, getSessionToken } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/prisma";
 import { effectivePermissions } from "@/lib/permissions/material-prices";
-import { canManageAssets } from "@/lib/security/permissions";
+import { canEditAssetDetails, canManageAssets } from "@/lib/security/permissions";
 import type { PermissionKey, RoleSlug } from "@/types/database";
 
 type CurrentUserRow = {
@@ -188,6 +188,15 @@ export async function requireUser() {
 export async function requireAssetManage() {
   const context = await requireUser();
   if (!canManageAssets(context)) {
+    redirect("/assets?error=asset-permission-denied");
+  }
+  return context;
+}
+
+// Add Asset / Edit Asset (canEditAssetDetails): also open to Data Entry.
+export async function requireAssetEdit() {
+  const context = await requireUser();
+  if (!canEditAssetDetails(context)) {
     redirect("/assets?error=asset-permission-denied");
   }
   return context;

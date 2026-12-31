@@ -2,10 +2,12 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Search, X } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { Pencil, Plus, Search, X } from "lucide-react";
 
 import { StatusBadge } from "@/components/ui/status-badge";
 import { getMovementBadge, ALL_ASSET_TYPES_KEY, type ActiveMovementInfo } from "@/lib/assets/movement-status";
+import { EMPTY_REGISTER_STATE, assetPageHref, readRegisterState, registerHref, type RegisterState } from "@/lib/assets/register-state";
 
 // Asset Types Card View and Popup Unit 10G.37; rebuilt into the page's only
 // asset register in Assets Page Card-First Register UI Unit 10G.67.
@@ -97,7 +99,7 @@ export function AssetTypeCards({
   activeMovements = {},
   movementCounts = {},
   canManage,
-  initialOpenType = null,
+  canEditDetails,
 }: {
   types: AssetTypeChip[];
   assets: AssetTypeCardRow[];
@@ -107,25 +109,15 @@ export function AssetTypeCards({
   movementCounts?: Record<string, AssetTypeMovementCounts>;
   /** Task 9 — whether this viewer may Send to Site / Receive Back inside the popup. */
   canManage: boolean;
-  /**
-   * Task 3/4 — the category (or ALL_ASSET_TYPES_KEY) to auto-open on load,
-   * driven by the page's own `?asset_type=` query param. Set once per full
-   * navigation (View All Assets, or the redirect back from a Send to
-   * Site / Receive Back action) — not kept in sync afterward, so manually
-   * closing the popup via its own X button is never overridden.
-   */
-  initialOpenType?: string | null;
+  /** Add Asset / Edit Asset inside the popup (canEditAssetDetails). */
+  canEditDetails: boolean;
 }) {
-  const [openType, setOpenType] = useState<string | null>(initialOpenType);
-
-  // React "adjust state during render" pattern — reopens the popup only
-  // when `initialOpenType` itself changes (a real navigation), never on a
-  // plain re-render, and never fights a manual close.
-  const [lastInitialOpenType, setLastInitialOpenType] = useState(initialOpenType);
-  if (initialOpenType !== lastInitialOpenType) {
-    setLastInitialOpenType(initialOpenType);
-    setOpenType(initialOpenType);
-  }
+  // The open popup, its search and its filters live in the address
+  // (register-state.ts): Back, a reload and every return link bring them back.
+  // Changed without a navigation, so nothing is loaded again.
+  const state = readRegisterState(useSearchParams());
+  const openType = state.type === ALL_ASSET_TYPES_KEY || types.some((t) => t.category === state.type) ? state.type : null;
+  const setState = (next: RegisterState) => window.history.replaceState(null, "", registerHref(next));
 
   const isAll = openType === ALL_ASSET_TYPES_KEY;
   const popupAssets = isAll ? assets : assets.filter((a) => a.category === openType);
@@ -139,7 +131,7 @@ export function AssetTypeCards({
             <button
               key={t.category}
               type="button"
-              onClick={() => setOpenType(t.category)}
+              onClick={() => setState({ ...EMPTY_REGISTER_STATE, type: t.category })}
               className="group rounded-md border border-[#E5E7EB] bg-white p-4 text-left shadow-sm transition hover:border-[#ED1C24]/50 hover:shadow-md"
             >
               <p className="truncate text-sm font-bold text-[#111827]">{t.category}</p>
@@ -169,11 +161,15 @@ export function AssetTypeCards({
         <AssetTypePopup
           title={isAll ? "All Assets" : `${openType} Assets`}
           subtitle={isAll ? "Showing all registered assets." : "Showing assets under this type."}
+          key={openType}
           typeKey={openType}
           assets={popupAssets}
           activeMovements={activeMovements}
           canManage={canManage}
-          onClose={() => setOpenType(null)}
+          canEditDetails={canEditDetails}
+          initialState={state}
+          onStateChange={setState}
+          onClose={() => setState(EMPTY_REGISTER_STATE)}
         />
       )}
     </>
@@ -187,6 +183,9 @@ function AssetTypePopup({
   assets,
   activeMovements,
   canManage,
+  canEditDetails,
+  initialState,
+  onStateChange,
   onClose,
 }: {
   title: string;
@@ -196,11 +195,19 @@ function AssetTypePopup({
   assets: AssetTypeCardRow[];
   activeMovements: Record<string, ActiveMovementInfo>;
   canManage: boolean;
+  canEditDetails: boolean;
+  initialState: RegisterState;
+  onStateChange: (next: RegisterState) => void;
   onClose: () => void;
 }) {
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [movementFilter, setMovementFilter] = useState("");
+  const [filters, setFilters] = useState({ q: initialState.q, status: initialState.status, movement: initialState.movement });
+  const { q: search, status: statusFilter, movement: movementFilter } = filters;
+  const state: RegisterState = { type: typeKey, ...filters };
+  function changeFilters(change: Partial<typeof filters>) {
+    const next = { ...filters, ...change };
+    setFilters(next);
+    onStateChange({ type: typeKey, ...next });
+  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -239,14 +246,26 @@ function AssetTypePopup({
               <h2 className="text-xl font-black text-[#111827]">{title}</h2>
               <p className="mt-1 text-sm text-[#4B5563]">{subtitle}</p>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="shrink-0 rounded-md p-1.5 text-[#4B5563] hover:bg-gray-100"
-              aria-label="Close"
-            >
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {canEditDetails && (
+                <Link
+                  href={registerHref(state, { new_asset: "1" })}
+                  scroll={false}
+                  className="focus-ring inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-md bg-[#ED1C24] px-4 text-sm font-bold text-white transition hover:bg-[#c9151c]"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Add Asset
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex h-11 w-11 items-center justify-center rounded-md text-[#4B5563] hover:bg-gray-100"
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
           {/* Body — the only scrolling region */}
@@ -259,7 +278,7 @@ function AssetTypePopup({
                 <input
                   type="text"
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={(e) => changeFilters({ q: e.target.value })}
                   placeholder="Search by asset, plate number, chassis number, location, or driver…"
                   className="focus-ring w-full rounded-md border border-[#E5E7EB] py-2 pl-9 pr-3 text-sm"
                   autoFocus
@@ -267,7 +286,7 @@ function AssetTypePopup({
               </div>
               <select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => changeFilters({ status: e.target.value })}
                 className="focus-ring h-9 min-w-[150px] rounded-md border border-[#E5E7EB] px-3 text-sm font-semibold"
               >
                 <option value="">Status</option>
@@ -277,7 +296,7 @@ function AssetTypePopup({
               </select>
               <select
                 value={movementFilter}
-                onChange={(e) => setMovementFilter(e.target.value)}
+                onChange={(e) => changeFilters({ movement: e.target.value })}
                 className="focus-ring h-9 min-w-[160px] rounded-md border border-[#E5E7EB] px-3 text-sm font-semibold"
                 title="Filter by site movement status"
               >
@@ -289,7 +308,7 @@ function AssetTypePopup({
               {hasFilters && (
                 <button
                   type="button"
-                  onClick={() => { setSearch(""); setStatusFilter(""); setMovementFilter(""); }}
+                  onClick={() => changeFilters({ q: "", status: "", movement: "" })}
                   className="inline-flex h-9 items-center rounded-md border border-[#E5E7EB] px-3 text-sm font-semibold text-[#4B5563] hover:bg-gray-50"
                 >
                   Reset
@@ -369,11 +388,22 @@ function AssetTypePopup({
                             <td className="whitespace-nowrap px-4 py-2.5 text-right">
                               <div className="flex flex-wrap justify-end gap-1.5">
                                 <Link
-                                  href={`/assets/${a.id}`}
+                                  href={assetPageHref(a.id, state)}
                                   className="inline-block whitespace-nowrap rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]"
                                 >
                                   View
                                 </Link>
+                                {canEditDetails && (
+                                  <Link
+                                    href={registerHref(state, { edit_asset: a.id })}
+                                    scroll={false}
+                                    aria-label={`Edit Asset ${a.asset_code}`}
+                                    className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Edit Asset
+                                  </Link>
+                                )}
                                 {/* Task 4/9 — action depends on this row's own
                                     movement state, gated on assets.manage.
                                     `asset_type` carries this popup's own
@@ -383,7 +413,7 @@ function AssetTypePopup({
                                     main page. */}
                                 {canManage && !activeMovement && (
                                   <Link
-                                    href={`/assets?asset_type=${encodeURIComponent(typeKey)}&send_to_site=${a.id}`}
+                                    href={registerHref(state, { send_to_site: a.id })}
                                     className="inline-block whitespace-nowrap rounded-md border border-[#E5E7EB] px-2.5 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]"
                                   >
                                     Send to Site
@@ -391,7 +421,7 @@ function AssetTypePopup({
                                 )}
                                 {canManage && activeMovement && (
                                   <Link
-                                    href={`/assets?asset_type=${encodeURIComponent(typeKey)}&receive_back=${a.id}`}
+                                    href={registerHref(state, { receive_back: a.id })}
                                     className="inline-block whitespace-nowrap rounded-md bg-[#ED1C24] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#c8181e]"
                                   >
                                     Receive Back

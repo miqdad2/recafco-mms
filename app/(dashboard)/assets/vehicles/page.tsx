@@ -1,13 +1,14 @@
 import Link from "next/link";
-import { AlertTriangle, Car, ShieldAlert } from "lucide-react";
+import { AlertTriangle, Car, Plus, ShieldAlert } from "lucide-react";
 
+import { AssetFormLoader } from "@/components/assets/asset-form-loader";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageBreadcrumb } from "@/components/ui/page-breadcrumb";
 import { PageHeader } from "@/components/ui/page-header";
 import { PageBackButton } from "@/components/layout/page-back-button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { requirePermission } from "@/lib/auth/context";
-import { canCreateJobCardFromAsset } from "@/lib/security/permissions";
+import { canCreateJobCardFromAsset, canEditAssetDetails } from "@/lib/security/permissions";
 import { prisma } from "@/lib/db/prisma";
 import { VEHICLE_CATEGORIES } from "@/lib/assets/categories";
 import {
@@ -36,6 +37,8 @@ type SearchParams = {
   page?: string;
   new_job_card?: string;
   asset_id?: string;
+  new_asset?: string;
+  edit_asset?: string;
 };
 
 type VehicleRow = {
@@ -106,6 +109,7 @@ export default async function VehiclesPage({
   const context = await requirePermission("assets.view");
   // "Create Job Card" from a vehicle row — off for view-only Data Entry.
   const canManage = canCreateJobCardFromAsset(context);
+  const canEditDetails = canEditAssetDetails(context);
 
   const params = (await searchParams) ?? {};
   const query = single(params.q)?.trim().replace(/[%,()]/g, " ").slice(0, 80) ?? "";
@@ -116,6 +120,12 @@ export default async function VehiclesPage({
   const insuranceFilter: ExpiryFilterValue = isExpiryValue(insuranceFilterRaw) ? insuranceFilterRaw : "all";
   const registrationFilter: ExpiryFilterValue = isExpiryValue(registrationFilterRaw) ? registrationFilterRaw : "all";
   const page = Math.max(1, Number(single(params.page) ?? 1) || 1);
+
+  // Add Asset / Edit Asset open over this list and return to it as it was.
+  const here = listHref({ q: query, category, status, insurance: insuranceFilter, registration: registrationFilter, page });
+  const assetFormHref = (key: "new_asset" | "edit_asset", value: string) => `${here}${here.includes("?") ? "&" : "?"}${key}=${value}`;
+  const editAssetId = canEditDetails && /^[0-9a-f-]{36}$/i.test(single(params.edit_asset) ?? "") ? single(params.edit_asset)! : null;
+  const showAssetForm = editAssetId !== null || (canEditDetails && single(params.new_asset) === "1");
 
   // New Job Card Modal Wizard Refactor: opened via ?new_job_card=1 as an
   // overlay on top of this list, preselecting whichever vehicle row it was
@@ -257,6 +267,7 @@ export default async function VehiclesPage({
           canAssignAtCreation={canAssignAtCreation}
         />
       )}
+      {showAssetForm && <AssetFormLoader context={context} assetId={editAssetId} presetType={category || null} closeHref={here} />}
       <PageHeader
         title="Vehicles & Mobile Equipment"
         description="Manage company vehicles, mobile equipment, expiry dates, renewals, and repair history."
@@ -265,7 +276,17 @@ export default async function VehiclesPage({
             items={[{ label: "Assets & Equipment", href: "/assets" }, { label: "Vehicles & Mobile Equipment" }]}
           />
         }
-        actions={<PageBackButton fallbackHref="/assets" />}
+        actions={
+          <>
+            <PageBackButton fallbackHref="/assets" />
+            {canEditDetails && (
+              <Link href={assetFormHref("new_asset", "1")} scroll={false} className="focus-ring inline-flex min-h-10 items-center gap-2 rounded-md bg-[#ED1C24] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#c9151c]">
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Asset
+              </Link>
+            )}
+          </>
+        }
       />
 
       <div className="space-y-4 p-4 lg:p-6">
@@ -453,6 +474,11 @@ export default async function VehiclesPage({
                             <Link href={`/assets/${v.id}`} className="rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]">
                               View
                             </Link>
+                            {canEditDetails && (
+                              <Link href={assetFormHref("edit_asset", v.id)} scroll={false} className="rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]">
+                                Edit Asset
+                              </Link>
+                            )}
                             {canManage && (
                               <Link href={newJobCardHref(v.id, { q: query, category, status, insurance: insuranceFilter, registration: registrationFilter, page })} className="rounded-md bg-[#111827] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#2b2b2b]">
                                 Open Job Card
@@ -538,8 +564,8 @@ export default async function VehiclesPage({
                           <Link href={`/assets/${r.assetId}`} className="rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]">
                             View Asset
                           </Link>
-                          {canManage && (
-                            <Link href={`/assets/${r.assetId}/edit`} className="rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]">
+                          {canEditDetails && (
+                            <Link href={assetFormHref("edit_asset", r.assetId)} scroll={false} className="rounded-md border border-[#E5E7EB] px-3 py-1.5 text-xs font-bold text-[#111827] hover:border-[#ED1C24] hover:text-[#ED1C24]">
                               Edit Asset
                             </Link>
                           )}

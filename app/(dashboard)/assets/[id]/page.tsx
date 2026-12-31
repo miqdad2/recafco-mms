@@ -20,6 +20,8 @@ import { getAssetDocuments } from "@/lib/backend/assets/documents";
 import { isDocumentCategory, kuwaitDateKey } from "@/lib/assets/document-rules";
 import { getFileSecuritySettings } from "@/lib/files/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { AssetFormLoader } from "@/components/assets/asset-form-loader";
+import { assetPageHref, readRegisterState, registerHref } from "@/lib/assets/register-state";
 import { LargeFormModal } from "@/components/ui/large-form-modal";
 import { SendToSiteForm, ReceiveBackForm } from "@/components/assets/asset-movement-forms";
 import { getActiveAssetLocationOptions } from "@/lib/assets/asset-locations";
@@ -28,7 +30,7 @@ import {
   ASSET_MANAGE_DENIED_MESSAGE,
   canCreateJobCardFromAsset,
   canManageAssetLocations,
-  canManageAssets,
+  canEditAssetDetails,
   canManageAssetDocuments,
   canManageServiceContracts,
   canMoveAssets,
@@ -189,9 +191,13 @@ export default async function AssetDetailPage({
   };
 
   // Permissions
-  // Maintenance Data Entry is view-only in Assets & Equipment: every flag
-  // below is false for that role (see lib/security/permissions.ts).
-  const canEdit = canManageAssets(context);
+  // Maintenance Data Entry may edit an asset's details, nothing else on this
+  // page (see lib/security/permissions.ts).
+  const canEdit = canEditAssetDetails(context) && !rawAsset.deleted_at;
+  // The register this asset was opened from (type, search, filters): Back
+  // returns to it, and the tabs and dialogs on this page keep it.
+  const register = readRegisterState(sp);
+  const pageHref = (extra: Record<string, string | null> = {}) => assetPageHref(id, register, extra);
   // Service Contracts & Warranty has its own write permission (Data Entry may
   // keep these records without asset-register edit rights).
   const canEditContracts = canManageServiceContracts(context);
@@ -209,7 +215,7 @@ export default async function AssetDetailPage({
   const showReceiveBackModal = sp.receive_back === "1" && canManageMovements && !!activeMovement;
   // Asset Location Master — the Send to Site dropdown's active locations.
   const sendToSiteLocations = showSendToSiteModal ? await getActiveAssetLocationOptions() : [];
-  const movementDismissHref = `/assets/${id}?tab=movements`;
+  const movementDismissHref = pageHref({ tab: "movements" });
 
   // New Job Card Modal Wizard Refactor: opened via ?new_job_card=1 as an
   // overlay on top of this asset's own detail page, preselecting this asset.
@@ -220,7 +226,8 @@ export default async function AssetDetailPage({
     context.role?.slug === "super_admin" || context.permissions.includes("work_orders.assign");
   const newJobCardActiveWorkers =
     showNewJobCardModal && canAssignAtCreation ? await getActiveWorkerProfilesForAssignment(context) : [];
-  const newJobCardDismissHref = activeTab && activeTab !== "overview" ? `/assets/${id}?tab=${activeTab}` : `/assets/${id}`;
+  const tabHref = pageHref({ tab: activeTab !== "overview" ? activeTab : null });
+  const newJobCardDismissHref = tabHref;
 
   // Maintenance summary
   const {
@@ -252,7 +259,7 @@ export default async function AssetDetailPage({
       },
       orderBy: { created_at: "desc" },
       take: 60,
-      select: { id: true, action: true, summary: true, created_at: true },
+      select: { id: true, action: true, summary: true, created_at: true, entity_type: true, actor_id: true },
     }),
     workOrderIds.length
       ? prisma.offline_inventory_movements.findMany({
@@ -273,9 +280,16 @@ export default async function AssetDetailPage({
 
   // Merge audit-log events and Store issue events into one plain-language,
   // asset-scoped timeline (no raw JSON, no legacy statuses).
-  type HistoryEvent = { id: string; text: string; date: Date };
+  // Who added or edited the asset is shown with its own events.
+  const auditNames = await getUserNamesByIds(auditLogs.filter((log) => log.entity_type === "asset").map((log) => log.actor_id));
+  type HistoryEvent = { id: string; text: string; date: Date; by?: string };
   const historyEvents: HistoryEvent[] = [
-    ...auditLogs.map((log) => ({ id: `audit-${log.id}`, text: log.summary, date: log.created_at })),
+    ...auditLogs.map((log) => ({
+      id: `audit-${log.id}`,
+      text: log.summary,
+      date: log.created_at,
+      by: log.entity_type === "asset" && log.actor_id ? auditNames.get(log.actor_id) : undefined,
+    })),
     ...materialIssueEvents.map((mv) => ({
       id: `issue-${mv.id}`,
       text: `Materials issued: ${mv.parts?.part_name ?? mv.manual_material_name ?? "Material"} (Qty ${Number(mv.quantity)})${
@@ -339,6 +353,10 @@ export default async function AssetDetailPage({
         />
       )}
 
+      {sp.edit_asset && canEdit && (
+        <AssetFormLoader context={context} assetId={asset.id} closeHref={tabHref} showViewAsset={false} />
+      )}
+
       {/* Asset Site Movement / Deployment Tracking Unit 10G.65, Task 2/3 —
           same ?query=1 modal-overlay convention as the New Job Card wizard
           above. */}
@@ -384,7 +402,7 @@ export default async function AssetDetailPage({
           items={[{ label: "Assets & Equipment", href: "/assets" }, { label: "Asset Details" }]}
         />
         <div className="mb-3">
-          <BackLink href="/assets" label="Back to Assets & Equipment" variant="text" />
+          <BackLink href={registerHref(register)} label="Back to Assets & Equipment" variant="text" />
         </div>
         {(sp.error === "asset-permission-denied" || sp.error === "upload-permission") && (
           <p role="alert" className="mb-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">
@@ -420,7 +438,7 @@ export default async function AssetDetailPage({
           <div className="flex flex-wrap gap-2 pb-2">
             {canManageMovements && !activeMovement && (
               <Link
-                href={`?send_to_site=1${activeTab ? `&tab=${activeTab}` : ""}`}
+                href={pageHref({ send_to_site: "1", tab: activeTab })}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm font-bold text-[#111827] transition hover:border-[#ED1C24] hover:text-[#ED1C24]"
               >
                 <MapPin className="h-4 w-4" aria-hidden="true" />
@@ -429,7 +447,7 @@ export default async function AssetDetailPage({
             )}
             {canManageMovements && activeMovement && (
               <Link
-                href={`?receive_back=1${activeTab ? `&tab=${activeTab}` : ""}`}
+                href={pageHref({ receive_back: "1", tab: activeTab })}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm font-bold text-[#111827] transition hover:border-[#ED1C24] hover:text-[#ED1C24]"
               >
                 <MapPin className="h-4 w-4" aria-hidden="true" />
@@ -447,11 +465,12 @@ export default async function AssetDetailPage({
             )}
             {canEdit && (
               <Link
-                href={`/assets/${asset.id}/edit`}
+                href={pageHref({ edit_asset: "1", tab: activeTab !== "overview" ? activeTab : null })}
+                scroll={false}
                 className="inline-flex items-center gap-1.5 rounded-md border border-[#E5E7EB] bg-white px-3 py-2 text-sm font-semibold text-[#111827] transition hover:bg-gray-50"
               >
                 <Pencil className="h-4 w-4" aria-hidden="true" />
-                Edit
+                Edit Asset
               </Link>
             )}
             {canPrint && (
@@ -472,7 +491,7 @@ export default async function AssetDetailPage({
             label="Asset sections"
             tabs={TABS}
             activeTab={activeTab}
-            hrefFor={Object.fromEntries(TABS.map((t) => [t.id, `/assets/${id}?tab=${t.id}`]))}
+            hrefFor={Object.fromEntries(TABS.map((t) => [t.id, pageHref({ tab: t.id })]))}
           />
         </div>
       </div>
@@ -594,7 +613,7 @@ export default async function AssetDetailPage({
                 <InfoRow label="Plate No." value={asset.plate_number} />
                 <InfoRow label="Chassis No." value={asset.chassis_number} />
                 <div>
-                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#6B7280]">Expires On</dt>
+                  <dt className="text-xs font-semibold uppercase tracking-wide text-[#6B7280]">Registration Expires On</dt>
                   <dd className="mt-1 flex items-center gap-2 text-sm font-semibold text-[#111827]">
                     {rawAsset.registration_expiry_date ? (
                       <>
@@ -1335,6 +1354,7 @@ export default async function AssetDetailPage({
                           day: "numeric",
                           year: "numeric",
                         })}
+                        {event.by ? ` · by ${event.by}` : ""}
                       </p>
                     </div>
                   </div>

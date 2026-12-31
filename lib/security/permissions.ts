@@ -158,9 +158,9 @@ export function canManageJobCardIndirectCostSetting(context: CurrentUserContext)
 // Assets & Equipment Data Entry View-Only Access — the Assets module's own
 // permission vocabulary. Maintenance Data Entry's role still holds
 // assets.manage / work_orders.manage (other modules rely on them), so the
-// raw permission is not enough here: inside Assets & Equipment that role is
-// view-only, and every page, button and server action asks these helpers
-// instead. Super Admin always passes; Manager and the other roles keep
+// raw permission is not enough here: inside Assets & Equipment that role may
+// only add assets and edit their details (canEditAssetDetails), and every
+// page, button and server action asks these helpers instead. Super Admin always passes; Manager and the other roles keep
 // exactly what their permissions already gave them.
 export const ASSET_MANAGE_DENIED_MESSAGE = "You do not have permission to manage assets.";
 
@@ -172,7 +172,28 @@ export function canViewAssets(context: CurrentUserContext): boolean {
   return context.role?.slug === "super_admin" || context.permissions.includes("assets.view");
 }
 
-// Create / edit assets, manage categories, upload asset documents.
+// Add an asset, and edit an existing asset's own details (Add Asset / Edit
+// Asset). Maintenance Data Entry may do this with the assets.manage permission
+// its role already holds; canManageAssets below stays off for that role, so
+// import, categories, Send to Site / Receive Back, documents and the
+// operational status (canSetAssetStatus) are not opened by it.
+export function canEditAssetDetails(context: CurrentUserContext): boolean {
+  return canManageAssets(context) || (canViewAssets(context) && context.permissions.includes("assets.manage"));
+}
+
+// "+ Add New Asset Type" in the asset form: create one missing type, nothing
+// more. Renaming, switching off and main categories stay with canManageAssets.
+export function canAddAssetType(context: CurrentUserContext): boolean {
+  return canEditAssetDetails(context);
+}
+
+// Status drives maintenance and risk screens; without this right it is shown
+// read-only in the form and a changed value is refused by the server.
+export function canSetAssetStatus(context: CurrentUserContext): boolean {
+  return canManageAssets(context);
+}
+
+// Manage categories, import, move assets, upload asset documents.
 export function canManageAssets(context: CurrentUserContext): boolean {
   if (context.role?.slug === "super_admin") return true;
   if (isAssetViewOnlyRole(context)) return false;
