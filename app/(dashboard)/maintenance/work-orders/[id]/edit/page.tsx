@@ -10,6 +10,7 @@ import { JobCardEditForm, type JobCardEditRelated } from "@/components/work-orde
 import { editTabFrom } from "@/lib/work-orders/job-card-edit-tabs";
 import { WorkTimeTracking } from "@/components/work-orders/work-time-tracking";
 import { requirePermission } from "@/lib/auth/context";
+import { getJobCardAssetChoices } from "@/lib/backend/work-orders/job-card-asset";
 import { canRequestTimeCorrection, canReviewTimeCorrection, getTimeCorrectionsForWorkOrder } from "@/lib/backend/work-orders/work-time-corrections";
 import { ACTIVE_MATERIALS_REQUEST_STATUSES } from "@/lib/backend/parts-requests/repository";
 import { getActiveRequestFacts, getMaterialsLock, getOpenClosureReturn } from "@/lib/backend/parts-requests/correction-state";
@@ -75,7 +76,7 @@ export default async function EditWorkOrderPage({
     await Promise.all([
       prisma.work_orders.findUnique({ where: { id } }),
       prisma.departments.findMany({ where: { is_active: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
-      prisma.assets.findMany({ where: { deleted_at: null }, select: { id: true, asset_code: true, asset_name: true }, orderBy: { asset_code: "asc" } }),
+      getJobCardAssetChoices(prisma, { deleted_at: null }),
       prisma.work_order_attachments.findMany({ where: { work_order_id: id }, orderBy: { created_at: "desc" } }),
       getMaterialFulfillmentForWorkOrder(prisma, id),
       prisma.workOrderWorkerAssignment.findMany({
@@ -108,6 +109,10 @@ export default async function EditWorkOrderPage({
     ]);
   if (!rawWorkOrder) notFound();
   const { timing } = await getJobCardTiming(prisma, rawWorkOrder);
+  // The Job Card keeps its asset even when that asset was removed from the register since.
+  const savedAsset = rawWorkOrder.asset_id
+    ? assets.find((a) => a.id === rawWorkOrder.asset_id) ?? (await getJobCardAssetChoices(prisma, { id: rawWorkOrder.asset_id }))[0] ?? null
+    : null;
 
   const workOrder = {
     ...rawWorkOrder,
@@ -356,6 +361,7 @@ export default async function EditWorkOrderPage({
           workOrder={workOrder}
           departments={departments}
           assets={assets}
+          savedAsset={savedAsset}
           related={related}
           cancelHref={cancelHref}
           dailyActivityFilters={returnFilters}

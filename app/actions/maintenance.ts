@@ -23,6 +23,8 @@ import { parsePendingAttachments, saveAttachmentBatch } from "@/lib/files/attach
 import { MAX_ATTACHMENT_ROWS } from "@/lib/files/attachment-constants";
 import { createJobCardFromForm } from "@/lib/backend/work-orders/job-card-creation";
 import { lockJobCardActivity } from "@/lib/backend/work-orders/repository";
+import { getJobCardAssetChoices } from "@/lib/backend/work-orders/job-card-asset";
+import { assetSeen, copiedFromAsset, type JobCardAssetChoice } from "@/lib/work-orders/job-card-asset";
 import { supersedeRequirementConfirmation } from "@/lib/backend/work-orders/closure-requirements";
 import { ON_TEAM_ASSIGNMENT_STATUSES } from "@/lib/backend/workers/constants";
 import { formatKuwaitDateTime, toKuwaitInputValue } from "@/lib/format/kuwait-time";
@@ -282,9 +284,9 @@ export async function upsertWorkOrderAction(formData: FormData) {
 
 type JobCardEditOutcome =
   | { ok: true; href: string }
-  | { ok: false; redirectTo: string; problem?: never; field?: never; defaultPriceConflicts?: never }
+  | { ok: false; redirectTo: string; problem?: never; field?: never; defaultPriceConflicts?: never; freshAsset?: never }
   | EditProblem;
-type EditProblem = { ok: false; redirectTo?: undefined; problem: string; field: string | null; defaultPriceConflicts?: DefaultPriceConflict[] };
+type EditProblem = { ok: false; redirectTo?: undefined; problem: string; field: string | null; defaultPriceConflicts?: DefaultPriceConflict[]; freshAsset?: JobCardAssetChoice };
 
 function editProblem(problem: string, field: string | null): EditProblem {
   return { ok: false, problem, field };
@@ -400,9 +402,10 @@ async function saveJobCardEdit(
 
   let data: { id: string; work_order_number: string | null } | null = null;
   // Set inside the transaction callback (a cast so TS doesn't narrow it to null).
-  let refused = null as "not-found" | "not-editable" | "invalid-quantity" | "manual-stale" | "changed-elsewhere" | "materials" | null;
+  let refused = null as "not-found" | "not-editable" | "invalid-quantity" | "manual-stale" | "changed-elsewhere" | "materials" | "asset" | null;
   let refusedMessage = "";
   let correctedRequest = null as SyncedRequest | null;
+  let freshAsset = null as JobCardAssetChoice | null;
   // The Job Card version the form was opened with (updated_at), when posted.
   const postedVersion = String(formData.get("edit_version") ?? "").trim();
   try {
@@ -418,7 +421,7 @@ async function saveJobCardEdit(
       await lockJobCardActivity(tx, id);
       const before = await tx.work_orders.findFirst({
         where: { AND: [{ id, deleted_at: null }, visibilityFilter] },
-        select: { status: true, updated_at: true, ...JOB_CARD_EDIT_SNAPSHOT_SELECT },
+        select: { status: true, updated_at: true, asset_id: true, ...JOB_CARD_EDIT_SNAPSHOT_SELECT },
       });
       if (!before) {
         refused = "not-found";
@@ -432,6 +435,39 @@ async function saveJobCardEdit(
       if (postedVersion && before.updated_at.toISOString() !== postedVersion) {
         refused = "changed-elsewhere";
         return null;
+      }
+
+      // Another asset: its details are read here, never taken from the form,
+      // and saved with the link. The same asset keeps what the Job Card has.
+      let assetDetails: { asset_category: string | null; serial_number: string | null; plate_number: string | null } | null = null;
+      const newAssetId = values.asset_id ?? null;
+      if (newAssetId !== before.asset_id) {
+        if (newAssetId) await tx.$queryRaw`SELECT id FROM public.assets WHERE id = ${newAssetId}::uuid FOR SHARE`;
+        const [asset] = newAssetId ? await getJobCardAssetChoices(tx, { id: newAssetId, deleted_at: null }) : [];
+        if (newAssetId && !asset) {
+          refused = "asset";
+          refusedMessage = "The selected asset is no longer available. Choose another asset.";
+          return null;
+        }
+        const seen = formData.get("asset_seen");
+        if (asset && typeof seen === "string" && seen !== assetSeen(asset)) {
+          refused = "asset";
+          refusedMessage = `The details of ${asset.code} changed since you opened this page. The latest details are now shown: check them and save again.`;
+          freshAsset = asset;
+          return null;
+        }
+        if (asset) {
+          const copied = copiedFromAsset(asset);
+          assetDetails = { asset_category: copied.category || null, serial_number: copied.serial || null, plate_number: copied.plate || null };
+        } else {
+          // No asset any more: its own identifiers do not stay behind.
+          const typed = (value: string | undefined, old: string | null) => (value && value !== old?.trim() ? value : null);
+          assetDetails = {
+            asset_category: typed(values.asset_category, before.asset_category),
+            serial_number: typed(values.serial_number, before.serial_number),
+            plate_number: typed(values.plate_number, before.plate_number),
+          };
+        }
       }
 
       // Line items: replace a table only if the user changed what the form
@@ -517,6 +553,7 @@ async function saveJobCardEdit(
         where: { id },
         data: {
           ...(keepStoredEstimate ? payloadWithoutEstimate : { ...payloadWithoutEstimate, estimated_labor_hours: postedEstimate }),
+          ...assetDetails,
           total_labor_cost: totalLabor,
           total_material_cost: totalMaterials,
         },
@@ -709,6 +746,7 @@ async function saveJobCardEdit(
   if (refused === "manual-stale") return editProblem("This Job Card's manual materials changed since you opened it. Reload the page and try again.", null);
   if (refused === "changed-elsewhere") return editProblem("Someone else saved this Job Card after you opened it. Reload the page to see the latest version, then make your changes again.", null);
   if (refused === "materials") return editProblem(refusedMessage, "materials");
+  if (refused === "asset") return { ...editProblem(refusedMessage, "asset_id"), ...(freshAsset ? { freshAsset } : {}) };
   if (!data) return editProblem("save-failed", null);
   if (correctedRequest) await notifyRequestCorrected(context, correctedRequest, id, data.work_order_number);
 
@@ -781,7 +819,7 @@ async function saveJobCardEdit(
   };
 }
 
-export type JobCardEditState = { error: string; field: string | null; pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[] } | null;
+export type JobCardEditState = { error: string; field: string | null; pricePermissionChanged?: true; defaultPriceConflicts?: DefaultPriceConflict[]; freshAsset?: JobCardAssetChoice } | null;
 
 /** Edit Job Card form: same save as upsertWorkOrderAction, problems shown in the form. */
 export async function saveJobCardEditAction(_prev: JobCardEditState, formData: FormData): Promise<JobCardEditState> {
@@ -796,7 +834,7 @@ export async function saveJobCardEditAction(_prev: JobCardEditState, formData: F
   const problem = outcome.problem ?? "save-failed";
   if (problem === PRICE_PERMISSION_CHANGED_MESSAGE || problem === KNOWN_COST_MESSAGE) return { error: problem, field: "materials", pricePermissionChanged: true };
   const message = resolveToastMessage({ error: problem });
-  return { error: message ? [message.title, message.description].filter(Boolean).join(". ") : problem, field: outcome.field ?? null, ...(outcome.defaultPriceConflicts ? { defaultPriceConflicts: outcome.defaultPriceConflicts } : {}) };
+  return { error: message ? [message.title, message.description].filter(Boolean).join(". ") : problem, field: outcome.field ?? null, ...(outcome.defaultPriceConflicts ? { defaultPriceConflicts: outcome.defaultPriceConflicts } : {}), ...(outcome.freshAsset ? { freshAsset: outcome.freshAsset } : {}) };
 }
 
 // ── Record a material / part used on an existing work order ───────────────────

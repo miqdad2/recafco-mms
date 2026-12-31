@@ -8,9 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { FormSection } from "@/components/ui/form-section";
 import { CancelEditButton } from "@/components/work-orders/cancel-edit-button";
+import { ASSET_FIELD_ID } from "@/components/work-orders/edit/asset-combobox";
+import { JobCardAssetFields } from "@/components/work-orders/edit/job-card-asset-fields";
 import { JobCardMaterialsEditor, type EditInventoryLine, type EditManualLine, type EditOpenRequest } from "@/components/work-orders/edit/job-card-materials-editor";
 import { DEFAULT_MAINTENANCE_TYPE, MAINTENANCE_TYPES } from "@/lib/work-orders/maintenance-types";
 import { formatKuwaitDateTime } from "@/lib/format/kuwait-time";
+import type { JobCardAssetChoice } from "@/lib/work-orders/job-card-asset";
 import type { EditTab } from "@/lib/work-orders/job-card-edit-tabs";
 import { FROM_DAILY_ACTIVITY, type DailyActivityFilters } from "@/lib/work-orders/daily-activity-return";
 
@@ -29,7 +32,6 @@ import type { MaterialPriceFlags } from "@/lib/permissions/material-prices";
 
 type FormRecord = Record<string, string | number | null | undefined>;
 type Option = { id: string; name: string };
-type AssetOption = { id: string; asset_code: string; asset_name: string };
 
 export type JobCardEditRelated = {
   detailHref: string;
@@ -89,6 +91,7 @@ export function JobCardEditForm({
   workOrder,
   departments,
   assets,
+  savedAsset,
   related,
   cancelHref,
   dailyActivityFilters = null,
@@ -102,7 +105,8 @@ export function JobCardEditForm({
 }: {
   workOrder: FormRecord;
   departments: Option[];
-  assets: AssetOption[];
+  assets: JobCardAssetChoice[];
+  savedAsset: JobCardAssetChoice | null;
   related: JobCardEditRelated;
   cancelHref: string;
   /** Opened from Daily Activity: its filters, so Save Changes goes back there. */
@@ -143,7 +147,7 @@ export function JobCardEditForm({
     submittingRef.current = false;
     requestAnimationFrame(() => {
       errorRef.current?.scrollIntoView({ block: "center" });
-      const field = state.field ? formRef.current?.elements.namedItem(state.field) : null;
+      const field = state.field === "asset_id" ? document.getElementById(ASSET_FIELD_ID) : state.field ? formRef.current?.elements.namedItem(state.field) : null;
       if (field instanceof HTMLElement) field.focus();
     });
   }, [state]);
@@ -281,23 +285,19 @@ export function JobCardEditForm({
                 ))}
               </select>
             </Field>
-            <Field label="Machine / Asset" name="asset_id">
-              <select className={select} name="asset_id" defaultValue={workOrder.asset_id ?? ""}>
-                <option value="">No asset selected</option>
-                {assets.map((a) => (
-                  <option key={a.id} value={a.id}>{a.asset_code} - {a.asset_name}</option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Job location" name="job_location" defaultValue={workOrder.job_location} />
-            <div className="grid gap-4 sm:grid-cols-3 md:col-span-2">
-              <Field label="Asset category" name="asset_category" defaultValue={workOrder.asset_category} />
-              <Field label="Serial number" name="serial_number" defaultValue={workOrder.serial_number} />
-              <Field label="Plate number" name="plate_number" defaultValue={workOrder.plate_number} />
-              <p className={`${help} sm:col-span-3 -mt-2`}>
-                Copied onto this Job Card when it was created. Changing them here does not change the asset record, and choosing another asset does not update them.
-              </p>
-            </div>
+            <JobCardAssetFields
+              saved={{
+                assetId: String(workOrder.asset_id ?? ""),
+                category: String(workOrder.asset_category ?? ""),
+                serial: String(workOrder.serial_number ?? ""),
+                plate: String(workOrder.plate_number ?? ""),
+                location: String(workOrder.job_location ?? ""),
+              }}
+              assets={assets}
+              savedAsset={savedAsset}
+              freshAsset={state?.freshAsset ?? null}
+              onDirty={markDirty}
+            />
             <Field label="Maintenance type" name="maintenance_type">
               <select className={select} name="maintenance_type" defaultValue={workOrder.maintenance_type ?? DEFAULT_MAINTENANCE_TYPE}>
                 {legacyMaintenance ? <option value={legacyMaintenance}>{legacyMaintenance} (older value)</option> : null}

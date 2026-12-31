@@ -2,6 +2,14 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Edit Job Card: searchable Machine / Asset (2026-12-31, branch `fix/job-card-asset-search` on 4a19fa1; no migration, no permission change; not merged or deployed)
+
+- **Picker:** `components/work-orders/edit/asset-combobox.tsx` replaces the long dropdown: click and type (code, name, make, plate, serial, chassis, File No.); results show plate and current location.
+- **Another asset** fills category, serial, plate and Job location in the form at once (`chooseAsset`, `lib/work-orders/job-card-asset.ts`), as New Job Card does. The serial comes from `assets.serial_number` only, never the chassis number; a missing value is cleared. The location is the active site, else the asset's location or department; one typed by staff is kept, with Keep job location / Use asset location.
+- **Saving:** `saveJobCardEdit` reads category, serial and plate from the asset in the saving transaction when the asset changes and ignores the posted ones. A removed asset, or details that changed since the page was opened (`asset_seen`), is refused. The same asset keeps the Job Card's own copy. No asset: the old identifiers are cleared, after a confirmation.
+- **Not changed:** asset records, movements, costs, workers, requests. Running hours and kilometers are typed readings and stay.
+- **Tests:** `tests/unit/job-card-asset.test.ts`, `tests/integration/job-card-asset-change.integration.test.ts`, `tests/e2e/job-card-asset-search.spec.ts` (disposable *_test databases).
+
 ## Files on a Materials Request made from a Job Card (2026-12-31, `release/mms-rc3-20261231`; no migration, no permission change; not pushed or deployed)
 
 - **Fault (since 93cc810):** on `/store/parts-requests/new?repair_order_id=` the saved request was itself found as the Job Card's open request, so the refreshed page swapped the form for the "already has an open request" notice while the files were still being sent. The upload was cancelled; the request was saved without its file. The popup form was not affected.
