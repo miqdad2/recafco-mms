@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { OpenRequestGate } from "@/components/store/open-request-gate";
 import { PartsRequestWizard } from "@/components/store/parts-request-wizard";
 import type { WorkOrderOption } from "@/components/store/parts-request-wizard";
 import { GeneralInventoryRequestForm } from "@/components/store/general-inventory-request-form";
@@ -179,7 +180,10 @@ export default async function NewPartsRequestPage({
         actions={<BackLink href="/store/parts-requests" label="Back to Materials Requests" />}
       />
       <div className="p-4 lg:p-6">
-        {openRequest ? (
+        <OpenRequestGate
+          key={preselectedId || "any"}
+          hasOpenRequest={Boolean(openRequest)}
+          notice={openRequest && (
           <section role="status" className="mx-auto max-w-3xl rounded-md border border-amber-300 bg-amber-50 p-5">
             <h2 className="text-lg font-bold text-[#92400E]">This Job Card already has an open request</h2>
             <p className="mt-1 text-sm text-[#111827]">
@@ -189,14 +193,15 @@ export default async function NewPartsRequestPage({
               View Request
             </Link>
           </section>
-        ) : (
+          )}
+        >
         <PartsRequestWizard
           shortage={shortage}
           workOrders={workOrders}
           preselectedWorkOrderId={preselectedId || undefined}
           preselectedWorkOrder={preselectedWorkOrder}
         />
-        )}
+        </OpenRequestGate>
       </div>
     </>
   );

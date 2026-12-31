@@ -2,6 +2,12 @@
 
 Update this file after every meaningful implementation or database-state change.
 
+## Files on a Materials Request made from a Job Card (2026-12-31, `release/mms-rc3-20261231`; no migration, no permission change; not pushed or deployed)
+
+- **Fault (since 93cc810):** on `/store/parts-requests/new?repair_order_id=` the saved request was itself found as the Job Card's open request, so the refreshed page swapped the form for the "already has an open request" notice while the files were still being sent. The upload was cancelled; the request was saved without its file. The popup form was not affected.
+- **Fix:** `components/store/open-request-gate.tsx` shows the notice only to someone who arrives while a request is open; a form already shown stays until its files arrive. The server still refuses a second open request.
+- **Test:** `tests/e2e/materials-request-attachment.spec.ts` (isolated `recafco_upload_test`, port 3217): slow files, lost answers and retry, second open form, contents after saving and reloading. Fails on b8fe09b, passes with the fix.
+
 ## Add Asset / Edit Asset for Data Entry, one shared form (2026-12-30, from feature/asset-form; merged on 56aa639 into release/mms-rc3-20261231 on 2026-12-31 for a local candidate; no migration, no role grant; not pushed or deployed)
 
 - **Access:** `canEditAssetDetails` (`lib/security/permissions.ts`) lets Maintenance Data Entry add assets and edit any asset's details with the `assets.manage` permission its role already holds. `canManageAssets` is unchanged and still off for that role, so import, category administration, Send to Site / Receive Back, site locations and document upload stay closed. Never widen `canManageAssets` for Data Entry: the role also holds `files.upload`.
